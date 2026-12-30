@@ -1898,7 +1898,8 @@ async fn an_injected_automatic_task_allowed_to_call_runs_the_exact_call_once() {
         let task = run_injected_task(&host, "wf-injected").await;
         assert_eq!(task["state"], "done", "{case}: {task}");
         assert_eq!(task["result"]["answer"], "done", "{case}: {task}");
-        assert_eq!(task["creator"]["kind"], "workflow", "{case}: {task}");
+        let creator = json!({"kind": "workflow", "id": "budget"});
+        assert_eq!(task["creator"], creator, "{case}: {task}");
         assert_eq!(
             support::calls_with_arguments(&mcp).await,
             [(support::SEARCH.to_owned(), json!({"text": "lamp"}))],
@@ -2094,7 +2095,8 @@ async fn the_loop_runs_a_task_the_bosco_creates_in_the_owners_conversation() {
         task["state"] == "done"
     })
     .await;
-    assert_eq!(done["creator"]["id"], "bosco", "{done}");
+    let creator = json!({"kind": "persona", "id": "bosco"});
+    assert_eq!(done["creator"], creator, "{done}");
     let requests = support::model_requests(&host.provider).await;
     let prompt = last_user_prompt(requests.last().unwrap());
     assert!(

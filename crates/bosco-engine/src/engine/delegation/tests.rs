@@ -2020,6 +2020,13 @@ async fn claims_skip_a_task_until_its_predecessor_is_done() {
         .unwrap()
         .item
         .id;
+    let predecessor_is = |state: &str| {
+        format!("UPDATE task SET state='{state}', ever_terminal=1 WHERE id='{manual_predecessor}'")
+    };
+    let store = &engine.store;
+    store
+        .execute_batch_for_test(predecessor_is("failure"))
+        .await;
     assert!(
         engine
             .claim_owner_task(
@@ -2033,22 +2040,24 @@ async fn claims_skip_a_task_until_its_predecessor_is_done() {
             .unwrap()
             .is_none()
     );
-    engine
-        .finish_task_as_owner(&manual_predecessor, 0)
+    store.execute_batch_for_test(predecessor_is("done")).await;
+    let (lock, started) = engine
+        .claim_owner_task(
+            &manual_dependent,
+            0,
+            "shopper",
+            "manual-2",
+            Duration::from_secs(60),
+        )
         .await
+        .unwrap()
         .unwrap();
+    close_done(&engine, &manual_dependent, &lock, started.generation).await;
+    let done = engine.task(&manual_dependent).unwrap().unwrap();
     assert!(
-        engine
-            .claim_owner_task(
-                &manual_dependent,
-                0,
-                "shopper",
-                "manual-2",
-                Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-            .is_some()
+        done.evidence.is_empty(),
+        "no board mark: {:?}",
+        done.evidence
     );
 }
 

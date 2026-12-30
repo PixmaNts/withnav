@@ -14,7 +14,7 @@ use std::sync::{Arc, RwLock};
 
 use bosco_engine::{AutoTaskLimits, Engine, PersonaAutoTaskLimits};
 use withnav_client_api::command::ContentBlock;
-use withnav_harness::agent::definitions::{AgentDefinition, AgentId, Agents};
+use withnav_harness::agent::definitions::{AgentDefinition, AgentId, AgentMode, Agents};
 use withnav_harness::agent::host::HostComposition;
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
@@ -951,7 +951,16 @@ pub(crate) fn service_composition(
             id: AgentId::parse(crate::profile::AGENT).expect("a valid agent id"),
             ..(*own).clone()
         };
-        host.agents = Some(Arc::new(Agents::from_definitions([(*own).clone(), alias])));
+        // The built-in helpers `task` may start, as subagents only; the persona's grants bound
+        // their tools.
+        let builtin = Agents::builtin();
+        let helpers = ["vigie", "lux"].map(|id| AgentDefinition {
+            mode: AgentMode::Subagent,
+            ..(**builtin.get(id).expect("a built-in agent")).clone()
+        });
+        host.agents = Some(Arc::new(Agents::from_definitions(
+            [(*own).clone(), alias].into_iter().chain(helpers),
+        )));
     }
     Arc::new(host)
 }

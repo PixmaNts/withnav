@@ -3181,6 +3181,51 @@ async fn the_bosco_delegates_a_web_comparison_to_shopper() {
     host.personas.close().await;
 }
 
+// Given Shopper granted `task` and `read`
+// When in the owner's conversation its model starts the helper Vigie
+// Then Vigie runs, with its own prompt and only tools Shopper holds
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_granted_task_can_start_a_built_in_helper() {
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body = String::from_utf8_lossy(&request.body);
+            if body.contains("The Lookout") || body.contains("tool_call_id") {
+                return support::text("done");
+            }
+            support::call_tool("task", &json!({"agent": "vigie", "prompt": "FIND-IT"}))
+        })
+        .mount(&model)
+        .await;
+    let shopper =
+        include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  task: true\n");
+    let host = Host::build(model, None, &[("shopper.md", &shopper)], false).await;
+    let id = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &id, "go").await;
+    let started = tool_result(requests.last().unwrap());
+    assert!(started.contains("child_id"), "{started}");
+    let helper = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let requests = support::model_requests(&host.provider).await;
+            if let Some(helper) = requests
+                .iter()
+                .find(|r| r.to_string().contains("The Lookout"))
+            {
+                break helper.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (_, tools, _) = request_parts(&helper);
+    assert!(tools.contains(&"read".to_owned()), "{tools:?}");
+    for not_his in ["bash", "fetch", "write", "task"] {
+        assert!(!tools.contains(&not_his.to_owned()), "{tools:?}");
+    }
+    host.personas.close().await;
+}
+
 /// A model that, for Bosco, calls persona_delegate with the JSON argument the owner's
 /// message carries, and ends the delegated persona's turn with no text at all.
 async fn model_with_an_empty_delegated_answer() -> MockServer {

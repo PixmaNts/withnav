@@ -44,6 +44,8 @@ requests land in `develop`.
 - nav and Bosco: a turn whose conversation could not be saved says so instead of passing for kept.
 - **Bosco**: an answer sent on Telegram no longer asks for a preview of its links, which made
   Telegram open them.
+- **Bosco**: a persona granted `task` can start the helpers Vigie and Lux, in your own
+  conversations; it failed with « unknown agent ».
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
   An app's call that got no answer says so too.

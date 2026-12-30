@@ -1093,11 +1093,12 @@ fn each_service_composition_is_its_personas_alone() {
         assert_eq!(host.tools, crate::workflow_tools::widen(own.tools.clone()));
         let agents = host.agents.as_ref().unwrap();
         let names: Vec<_> = agents.all().map(|a| a.id.to_string()).collect();
-        // The alias is the persona's own agent for Bosco itself: one name, not two.
+        // The alias is the persona's own agent for Bosco itself: one name, not two. The other two
+        // are the helpers Vigie and Lux.
         let names_expected = if persona.id() == crate::profile::AGENT {
-            1
+            3
         } else {
-            2
+            4
         };
         assert_eq!(names.len(), names_expected, "{names:?}");
         let alias = agents.get(crate::profile::AGENT).unwrap();

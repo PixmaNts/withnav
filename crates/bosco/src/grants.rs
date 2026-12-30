@@ -63,6 +63,9 @@ pub struct Confinement {
     protected: Vec<PathBuf>,
 }
 
+/// The harness tool that starts a built-in helper.
+const HELPER: &str = "task";
+
 /// What the decision would really accept after `by`. Nothing here may promise a way the judge
 /// cannot verify, nor suggest reaching the same effect in pieces.
 fn accepted(by: &RefusedBy) -> &'static str {
@@ -638,6 +641,8 @@ fn session_refusal(
     }
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)
+        // A helper's own conversation is not known as part of an unattended turn.
+        || query.tool == HELPER
         || query.tool == crate::agent_work::AGENT_DELEGATE
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
@@ -994,7 +999,7 @@ mod tests {
             ("b", "mcp__test__lookup", ToolResult::ok("lookup")),
             ("c", "read", ToolResult::not_started()),
             ("a", "fetch", ToolResult::ok("fetched")),
-            ("a", "task", ToolResult::ok("child started")),
+            ("a", "mcp__test__lookup", ToolResult::ok("sent")),
         ] {
             assert_eq!(check("delegated", id, tool), GateVerdict::Run);
             assert_eq!(rows().last().unwrap().3, None);
@@ -1020,7 +1025,12 @@ mod tests {
                 ),
                 ("c".into(), "read".into(), true, Some("not_started".into())),
                 ("a".into(), "fetch".into(), true, Some("ok".into())),
-                ("a".into(), "task".into(), false, Some("interrupted".into())),
+                (
+                    "a".into(),
+                    "mcp__test__lookup".into(),
+                    false,
+                    Some("ok".into())
+                ),
             ]
         );
         // After the host stops waiting, a late outside call cannot bypass the journal.
@@ -1445,5 +1455,26 @@ mod tests {
             );
             assert_eq!(check("own"), GateVerdict::Run, "{tool}");
         }
+    }
+
+    // Given a running task turn, and the owner's own conversation
+    // When the helper tool is offered in each
+    // Then the turn is refused it and the conversation is not
+    #[test]
+    fn a_helper_starts_only_in_the_owners_own_conversation() {
+        let args = json!({});
+        let query = GateQuery {
+            session: "s",
+            agent: None,
+            point: GatePoint::Dispatch,
+            call_id: Some("call"),
+            tool: HELPER,
+            only_reads: false,
+            args: &args,
+            target: None,
+        };
+        let turn = session_refusal(true, Some(Standing::Running), &query);
+        assert!(turn.is_some_and(|reason| reason.contains("own conversations")));
+        assert_eq!(session_refusal(true, None, &query), None);
     }
 }

@@ -851,3 +851,10 @@ it("sets the text size the setting asks for, and asks the host to open a picture
   await click(shown().querySelector(".thumb"));
   expect(posts("openImage")).toEqual([{ type: "openImage", attachmentId: "att", name: "shot.png" }]);
 });
+
+it("links a root file with its line, nests no button, and survives a link nothing can decode", async () => {
+  nav.conversation("A", "[main](main.py:6), [`src/a.py`](src/a.py#L2) and [odd](a%FF.md)");
+  await open({ sessions: ["A"], active: 0 });
+  expect([...shown().querySelectorAll<HTMLButtonElement>(".file-link")].map((link) => link.title)).toEqual(["Open main.py:6", "Open src/a.py:2", "Open a%FF.md"]);
+  expect(shown().querySelector("button button")).toBeNull();
+});

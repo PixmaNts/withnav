@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useState, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useChatWords } from "../session/labels";
 
@@ -21,9 +21,23 @@ export function FileLink({ path, line, children }: { path: string; line?: number
   if (!open) return <>{children}</>;
   return (
     <button type="button" className="link-btn file-link" title={`Open ${path}${line ? `:${line}` : ""}`} onClick={() => open(path, line)}>
-      {children}
+      <Plain>{children}</Plain>
     </button>
   );
+}
+
+/** Inside a link or a button, a path is not a second one. */
+function Plain({ children }: { children?: ReactNode }) {
+  return <OpenFileContext.Provider value={null}>{children}</OpenFileContext.Provider>;
+}
+
+/** The address as written: react-markdown percent-encodes it, not always into something decodable. */
+function written(href: string): string {
+  try {
+    return decodeURI(href);
+  } catch {
+    return href;
+  }
 }
 
 /** A path in running text or in inline code: it has a folder, so that `e.g.` or `v0.7.1` is none. */
@@ -94,11 +108,11 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 const components: Components = {
   pre: CodeBlock,
   a: function Link({ href, children }) {
-    const file = useContext(OpenFileContext) && href ? fileRef(decodeURI(href)) : null;
+    const file = useContext(OpenFileContext) && href ? fileRef(written(href)) : null;
     if (file) return <FileLink {...file}>{children}</FileLink>;
     return (
       <a href={href} target="_blank" rel="noopener noreferrer">
-        {children}
+        <Plain>{children}</Plain>
       </a>
     );
   },
@@ -113,7 +127,13 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const linked = !!useContext(OpenFileContext);
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={linked ? [remarkGfm, linkPaths] : [remarkGfm]} components={components} skipHtml>
+      <ReactMarkdown
+        remarkPlugins={linked ? [remarkGfm, linkPaths] : [remarkGfm]}
+        // `main.py:6` reads as a scheme and would be emptied.
+        urlTransform={(url) => (linked && fileRef(url) ? url : defaultUrlTransform(url))}
+        components={components}
+        skipHtml
+      >
         {text}
       </ReactMarkdown>
     </div>

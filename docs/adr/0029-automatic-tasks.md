@@ -158,12 +158,16 @@ model. That is the trade the owner made.
 The owner decided that a scheduled task uses the `bash` and `fetch` its persona holds, under the same
 rule as a task of the board: the permission flow judges each call, a written deny is final, three
 refusals are the budget of a turn, and the task keeps the trace. The exception of 2026-12-27 is
-removed. It protected nothing: a granted MCP tool that sends was already open to a scheduled task.
+removed. It protected little: a granted MCP tool that sends was already open to a scheduled task,
+though only a send a written rule covered left, since the judge was given no request for such a task.
 
 - **What the judge reads as the request** is the title and goal of the scheduled task, nothing else;
   Bosco's opening to the persona never reaches it. Only the owner schedules a persona's turn: by his
   form, or by accepting a proposal he reads and may correct. An app's trigger and a kept answer run
   no persona turn. His rights are given and his words validated when the task is created.
+- **Accepted limit.** Past 8 KiB of title and goal together, the judge reads neither: the owner's
+  words are never cut, and with the goal capped at 4,000 characters only mostly non-Latin text or
+  emoji gets that far.
 - **Against a trapped text** the protection is the hand-over by tasks: a card a persona creates does
   not carry its creator's authority, and its turn runs in a context of its own. Examining text that
   came from outside, before a persona reads it, is not built yet; it is planned for a later version.

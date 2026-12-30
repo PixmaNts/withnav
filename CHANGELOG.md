@@ -9,8 +9,10 @@ requests land in `develop`.
 ### Changed
 
 - **Bosco**: a scheduled task now uses the `bash` and `fetch` its persona is granted, judged like a
-  task of the board, including tasks you scheduled before. Its title and goal are what the judge
-  reads as your request. Check the rights of the personas your scheduled tasks run.
+  task of the board. Its title and goal are also what the « Décision » model now reads as your
+  request: a send by a tool of an MCP server, which needed a rule such as « Toujours autoriser », can
+  now leave without one when that model finds you asked for it. Both hold for tasks you scheduled
+  before. Check the goals of your scheduled tasks and the rights of the personas they run.
 
 ### Removed
 

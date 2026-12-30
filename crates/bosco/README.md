@@ -1072,7 +1072,9 @@ Administration › Réglages also holds:
   conversations. The decision model of workflows is a separate setting (`workflow_decision`, a
   `systemone` model): a `decide` step proposed without a model gets it, and the approved version
   keeps it, so changing the setting never alters an approved workflow. Unset, the built-in default
-  applies.
+  applies. Accepted limit: a conversation already open keeps the decision model it started with,
+  while a helper it starts afterwards takes the new one; the model is rarely changed, and a restart
+  settles it.
 - **Refusals are total.** A save sends the whole document with the revision it read. A moved
   revision is a conflict with nothing written, and a document the runtime would refuse is refused
   with a diagnostic and nothing is written. A model a persona's own definition or an approved

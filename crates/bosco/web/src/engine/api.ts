@@ -560,7 +560,9 @@ export type RunDetail = RunItem & {
     /** The step kept only the beginning of the tool's text, as its definition says. */
     text_truncated?: boolean
     /** The `fetch` rule that would let a refused address be read. */
-    needed_rule?: string }[]
+    needed_rule?: string
+    /** The call failed because no answer came: nothing says the other side rejected it. */
+    unanswered?: boolean }[]
 }
 
 function workflowItem(v: unknown): WorkflowItem {

@@ -46,6 +46,7 @@ requests land in `develop`.
   Telegram open them.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
+  An app's call that got no answer says so too.
 
 ## [0.16.1] - 2026-12-30
 

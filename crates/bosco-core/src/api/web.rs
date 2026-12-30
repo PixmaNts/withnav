@@ -1335,6 +1335,9 @@ pub struct RunEffect {
     /// `fetch` rule that would.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needed_rule: Option<String>,
+    /// The call failed because no answer came: nothing says the other side rejected it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
 }
 
 /// One run with its path, outputs and effects.
@@ -1620,6 +1623,7 @@ mod tests {
             incident_task_id: None,
             text_truncated: false,
             needed_rule: None,
+            unanswered: false,
         };
         assert_eq!(
             serde_json::to_value(effect).unwrap(),

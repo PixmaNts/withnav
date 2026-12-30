@@ -14,7 +14,7 @@ use crate::ports::tools::{
     TextAnswer as TextReply, ToolAnswer, ToolFailure, ToolRequest, declared_result,
 };
 use crate::run::END_NODE;
-use crate::store::effects::{NEEDS_RULE, TEXT_TRUNCATED, ToolSettlement};
+use crate::store::effects::{APP_NO_ANSWER, NEEDS_RULE, TEXT_TRUNCATED, ToolSettlement};
 use crate::store::runs::FinishOutcome;
 use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::rights;
@@ -271,10 +271,9 @@ fn settle<'d>(
             Failed,
         ),
         // The app runs here and keeps a write once: nothing to ask the owner about.
-        EffectOutcome::InDoubt if is_app(call.tool) => (
-            Settled::Failed("the app gave no answer in time".into()),
-            Failed,
-        ),
+        EffectOutcome::InDoubt if is_app(call.tool) => {
+            (Settled::Failed(APP_NO_ANSWER.into()), Failed)
+        }
         EffectOutcome::InDoubt => {
             let settlement = Settled::Unknown {
                 reason: "MCP tool call outcome unknown; it is never sent again".into(),

@@ -5,7 +5,7 @@
 //! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
 #![allow(clippy::disallowed_macros)]
 
-use super::effects::{NEEDS_RULE, TEXT_TRUNCATED};
+use super::effects::{APP_NO_ANSWER, NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
@@ -476,16 +476,20 @@ fn declared_outputs(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<RunO
 }
 
 fn effects_of(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<RunEffect>> {
-    tx.prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome FROM effect WHERE run_id=?1 ORDER BY rowid")?
+    // A run that ends on an outside service that did not answer ends on that call.
+    tx.prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome,EXISTS(SELECT 1 FROM run r WHERE r.id=effect.run_id AND r.failure_cause='outside_service_unavailable') FROM effect WHERE run_id=?1 ORDER BY rowid")?
         .query_map([id], |row| {
             let outcome: Option<String> = row.get(6)?;
             let outcome = outcome.as_deref();
+            let state: String = row.get(4)?;
+            let unreachable: bool = row.get(7)?;
             Ok(RunEffect {
+                unanswered: state == "failed" && (unreachable || outcome == Some(APP_NO_ANSWER)),
                 node_id: row.get(0)?,
                 iteration: unsigned(row, 1)?,
                 attempt: unsigned(row, 2)?,
                 class: row.get(3)?,
-                state: row.get(4)?,
+                state,
                 incident_task_id: row.get(5)?,
                 text_truncated: outcome == Some(TEXT_TRUNCATED),
                 needed_rule: outcome

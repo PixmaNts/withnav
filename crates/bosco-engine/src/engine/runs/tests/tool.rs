@@ -690,6 +690,9 @@ async fn a_read_does_not_leave_again_once_its_tool_may_act() {
             "stopped: {stopped}"
         );
         assert_eq!(text(&engine, INCIDENTS), "0", "stopped: {stopped}");
+        // The run's page says that no answer came, never that the server rejected the call.
+        let detail = engine.run(&run.id).unwrap().unwrap();
+        assert!(detail.effects[0].unanswered, "stopped: {stopped}");
     }
 }
 

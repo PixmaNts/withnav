@@ -461,11 +461,10 @@ const EFFECT_STATE: Record<string, string> = {
   intent: "prévu", dispatching: "en cours d’envoi", sent: "parti", failed: "échoué", refused: "refusé", unknown: "issue inconnue",
 }
 /** An effect in words; an MCP call's says what its state does and does not prove. */
-const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number], run: RunDetail) => {
+const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number]) => {
   if (kind !== "tool") return `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
   if (effect.needed_rule) return neededRule(effect.needed_rule)
-  // A call recorded as failed in a run that ended on an unreachable service got no answer: nothing rejected it.
-  const said = effect.state === "failed" && run.failure_cause === "outside_service_unavailable" ? "appel échoué : aucune réponse n’est venue" : TOOL_EFFECT[effect.state] ?? effect.state
+  const said = TOOL_EFFECT[effect.unanswered ? "unanswered" : effect.state] ?? effect.state
   return `${said}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}${effect.text_truncated ? " ; texte coupé à la taille déclarée" : ""}`
 }
 
@@ -590,7 +589,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
               {checkpoint.iteration > 0 ? `Tour ${checkpoint.iteration}` : "Passage enregistré"}{checkpoint.duration_ms !== undefined && ` · ${checkpoint.duration_ms} ms`}
             </p>)}
             {values.length > 0 && <p className="m-0 text-muted-foreground">Sorties de l’exécution : {values.map((value) => value.name).join(", ")}</p>}
-            {effects.map((effect, i) => <p key={i} data-effect-state={effect.state} className={cn("m-0", ["failed", "refused", "unknown"].includes(effect.state) ? "text-destructive" : "text-muted-foreground")}>{effectWords(node.kind, effect, run!)}</p>)}
+            {effects.map((effect, i) => <p key={i} data-effect-state={effect.state} className={cn("m-0", ["failed", "refused", "unknown"].includes(effect.state) ? "text-destructive" : "text-muted-foreground")}>{effectWords(node.kind, effect)}</p>)}
           </Part>}
         </> : <>
           <h2 className="m-0 font-heading text-base font-semibold">{w.id}</h2>
@@ -740,7 +739,7 @@ function Run({ run, workflow, onChanged }: { run: RunDetail; workflow: WorkflowD
       {run.outputs.length > 0 && <Part title="Sorties">{external ? <Observed label="Valeurs calculées à partir d’un événement externe" compact>{outputs}</Observed> : outputs}</Part>}
       <Part title="Effets">
         {run.effects.length === 0 ? <p className="m-0">Aucun effet enregistré.</p>
-          : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{run.effects.map((e) => <li key={`${e.node_id}-${e.iteration}-${e.attempt}`} data-effect-state={e.state}><code className="font-mono">{e.node_id}</code> · {effectWords(kinds.get(e.node_id), e, run)}</li>)}</ul>}
+          : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{run.effects.map((e) => <li key={`${e.node_id}-${e.iteration}-${e.attempt}`} data-effect-state={e.state}><code className="font-mono">{e.node_id}</code> · {effectWords(kinds.get(e.node_id), e)}</li>)}</ul>}
       </Part>
     </article>
   )

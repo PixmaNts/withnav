@@ -98,11 +98,21 @@ pub(super) async fn agent_step<'d>(
             );
         }
     }
-    if deadline <= Instant::now() {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
         return Ok(timed_out(step));
     }
 
-    let (answer, refused) = ask(step, agent, agents, data, deadline).await;
+    let instruction = agent.result.as_deref().map(answer::instruction);
+    let turn = AgentRequest {
+        persona: step.origin.persona.to_owned(),
+        goal: format!("{}{}", agent.goal, instruction.unwrap_or_default()),
+        data,
+        max_output_tokens: u64::try_from(agent.max_output_tokens).unwrap_or(1),
+        max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
+        timeout,
+    };
+    let (answer, refused) = ask(step, agent, agents, turn, deadline).await;
     if let Some(reason) = refused {
         return after_refused_call(step, reason);
     }
@@ -143,19 +153,10 @@ async fn ask(
     step: &Step<'_, '_>,
     agent: &Agent,
     agents: &dyn PersonaAgents,
-    data: String,
+    turn: AgentRequest,
     deadline: Instant,
 ) -> (Result<String, AgentFailure>, Option<Pinned>) {
     let declared = agent.result.as_deref();
-    let instruction = declared.map(answer::instruction);
-    let turn = AgentRequest {
-        persona: step.origin.persona.to_owned(),
-        goal: format!("{}{}", agent.goal, instruction.unwrap_or_default()),
-        data,
-        max_output_tokens: u64::try_from(agent.max_output_tokens).unwrap_or(1),
-        max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
-        timeout: deadline.saturating_duration_since(Instant::now()),
-    };
     let journal = is_bounded(agent).then(|| {
         Arc::new(Journal {
             store: step.store.clone(),

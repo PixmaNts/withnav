@@ -1215,7 +1215,7 @@ impl PersonaEditor {
             description: definition.agent.description.clone(),
             role: definition.contract.clone(),
             role_note: ROLE_NOTE,
-            model: self.model_view(persona, definition),
+            model: self.core.model_view(persona, definition),
             access: match definition.agent.access {
                 AgentAccess::Full => "full",
                 AgentAccess::ReadOnly => "read-only",
@@ -1279,10 +1279,6 @@ impl PersonaEditor {
     pub(crate) fn on_disk(&self, persona: &Persona) -> Result<Definition, EditError> {
         let (text, _) = self.read(persona)?;
         parse_definition(persona, &self.file(persona), &text).map_err(EditError::OnDisk)
-    }
-
-    pub(crate) fn model_view(&self, persona: &Persona, definition: &Definition) -> ModelView {
-        self.core.model_view(persona, definition)
     }
 
     fn mcp_view(

@@ -25,7 +25,7 @@ use withnav_harness::session::{SessionId, StartedSession};
 
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::HostCore;
-use crate::personas::{Header, Persona};
+use crate::personas::{Header, Persona, Roster};
 use crate::proposals::{self, persona};
 use crate::tools::{Failure, HostSession, no_args, ok_json, unasked};
 use withnav_harness::tools::ToolResult;
@@ -139,7 +139,7 @@ fn personas(host: &Arc<HostCore>) -> Value {
         .personas()
         .filter_map(|persona| {
             let definition = live.definition(persona)?;
-            let model = editor.model_view(persona, definition);
+            let model = host.model_view(persona, definition);
             let pending = match editor.on_disk(persona) {
                 Ok(on_disk) => json!(editor.pending_restart(persona, &on_disk)),
                 Err(_) => json!(["definition file unreadable: the running one stays in effect"]),
@@ -165,16 +165,15 @@ fn personas(host: &Arc<HostCore>) -> Value {
 pub(crate) fn model_of(host: &Arc<HostCore>, persona: &Persona) -> Option<String> {
     let live = host.live.current();
     let definition = live.definition(persona)?;
-    editor(host).model_view(persona, definition).effective
+    host.model_view(persona, definition).effective
 }
 
 async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
-    let editor = editor(host);
     let live = host.live.current();
     let defaults: Vec<Value> = live
         .personas()
         .filter_map(|persona| {
-            let model = editor.model_view(persona, live.definition(persona)?);
+            let model = host.model_view(persona, live.definition(persona)?);
             Some(json!({"persona": persona.id(), "model": model.effective, "source": model.source}))
         })
         .collect();
@@ -221,7 +220,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
         ids.extend(&definition.header.mcp_servers);
         ids.extend(definition.header.mcp.iter().map(|grant| &grant.server));
     }
-    let callable = callable_now(host);
+    let callable = callable_now(host, &live);
     let list: Vec<Value> = ids
         .into_iter()
         .map(|id| {
@@ -268,8 +267,7 @@ struct Callable {
 /// What each persona can call now: the tools its own service's ready servers admit (what its
 /// sessions are given), still permitted by its grants in effect, as its gate checks them. A
 /// server not connected adds nothing here.
-fn callable_now(host: &HostCore) -> Vec<Callable> {
-    let live = host.live.current();
+fn callable_now(host: &HostCore, live: &Roster) -> Vec<Callable> {
     live.personas()
         .filter_map(|persona| Some((persona, host.service(persona)?)))
         .flat_map(|(persona, service)| {

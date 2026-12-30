@@ -25,15 +25,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// What a tool call needs besides the step: its `tool` object, where the run goes after it
-/// (node and iteration) and when the claim expires.
+/// A tool call: its `tool` object and where the run goes after it.
 struct ToolCall<'a> {
     tool: &'a Tool,
     next_node: String,
     next_iteration: i64,
-    expires_at: i64,
-    /// The sites the run's definition writes for its `fetch` steps.
-    sites: BTreeSet<String>,
 }
 
 /// The most a step's stored result takes, serialised.
@@ -126,10 +122,9 @@ pub(super) async fn tool_step<'d>(
         tool,
         next_node: next.unwrap_or(END_NODE).to_owned(),
         next_iteration,
-        expires_at,
-        sites: rights::fetched_sites(steps).into_iter().flatten().collect(),
     };
-    call_tool(step, call).await
+    let sites = rights::fetched_sites(steps).into_iter().flatten().collect();
+    call_tool(step, call, expires_at, sites).await
 }
 
 /// Run one tool step: evaluate its arguments, record the call as dispatching under the run's
@@ -142,10 +137,12 @@ pub(super) async fn tool_step<'d>(
 /// the workflow's failure streak alone), and `Failed` otherwise (an argument, an error answer, an
 /// answer without the declared result), under a code when the answer's text is not one the step
 /// declared. When the outcome is unknown the run is stopped with an incident and the call is
-/// never resent.
+/// never resent. `sites` are those the run's definition writes for its `fetch` steps.
 async fn call_tool<'d>(
     step: &Step<'_, 'd>,
-    mut call: ToolCall<'_>,
+    call: ToolCall<'_>,
+    expires_at: i64,
+    sites: BTreeSet<String>,
 ) -> Result<StepEnd<'d>, EngineError> {
     let refuse = |outcome: FinishOutcome, reason: &str| {
         tracing::warn!(
@@ -171,7 +168,7 @@ async fn call_tool<'d>(
     let budget = step
         .at
         .remaining_ms
-        .min(lease_left(call.expires_at, step.now()?));
+        .min(lease_left(expires_at, step.now()?));
     let Some(budget) = u64::try_from(budget).ok().filter(|ms| *ms > 0) else {
         return refuse(
             FinishOutcome::Failed,
@@ -207,7 +204,6 @@ async fn call_tool<'d>(
         Err(error) => return Err(run_error(error)),
     };
 
-    let started = step.clock.monotonic_now();
     let request = ToolRequest {
         persona: step.origin.persona.to_owned(),
         requester: step.token.run_id().to_owned(),
@@ -215,9 +211,10 @@ async fn call_tool<'d>(
         name: call.tool.name.clone(),
         step: (Destination::of(call.tool) == Destination::App).then(|| call.tool.declared.clone()),
         arguments,
-        sites: std::mem::take(&mut call.sites),
+        sites,
         timeout: Duration::from_millis(budget),
     };
+    let started = step.clock.monotonic_now();
     let outcome = send(tools, permit, request, call.tool).await;
     let elapsed = step
         .clock

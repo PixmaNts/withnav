@@ -51,6 +51,15 @@ fn config(public_origin: Option<&str>) -> HostConfig {
     }
 }
 
+/// The headers of the owner's own page, paired as `cookie`, on a route that acts.
+fn page(cookie: &str) -> [(&str, &str); 3] {
+    [
+        ("cookie", cookie),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+    ]
+}
+
 impl Host {
     async fn new() -> Self {
         Self::with(config(None), |state| state).await
@@ -225,11 +234,7 @@ async fn mcp_http_redacts_and_preserves_references_and_refuses_invalid_files() {
     })
     .await;
     let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(&cookie);
     let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let references = json!({"Authorization": "Bearer {env:ONE}"});
     let draft = json!({"revision": revision, "id": "remote",
@@ -314,11 +319,7 @@ async fn mcp_command_confirmation_and_exact_argv() {
     })
     .await;
     let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(&cookie);
     let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let argv = json!(["/bin/echo", "with spaces", "$NOT_EXPANDED"]);
     let mut command = json!({"revision": revision, "id": "local",
@@ -363,11 +364,7 @@ async fn mcp_admin_owner_and_revision() {
     })
     .await;
     let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(&cookie);
     let response = host.get(MCP_ADMIN, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     let first = json_body(response).await;
@@ -413,11 +410,7 @@ async fn mcp_write(
     path: &str,
     mut body: Value,
 ) -> (StatusCode, Value) {
-    let headers = [
-        ("cookie", cookie),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(cookie);
     body["revision"] = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let response = host.send(method, path, &body.to_string(), &headers).await;
     (response.status(), json_body(response).await)
@@ -1730,11 +1723,7 @@ async fn workflows_and_runs_are_read_by_a_paired_browser() {
 async fn the_owner_reads_a_workflows_stored_definition() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
     approve(&host, &owner, &proposed).await;
     let with = [("cookie", cookie.as_str())];
@@ -1787,11 +1776,7 @@ async fn the_owner_reads_a_workflows_stored_definition() {
 async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let definition = json!({
         "lang": 1, "kind": "workflow", "id": "classeur", "persona": "budget", "mode": "parallel",
         "sensitivity": "private", "inputs": [], "subscribe": [],
@@ -1865,11 +1850,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
 async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let definition = json!({
         "lang": 1, "kind": "workflow", "id": "memoire-factures", "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
@@ -1904,11 +1885,7 @@ async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
 async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
@@ -1989,11 +1966,7 @@ async fn approve(host: &Host, owner: &[(&str, &str)], id: &str) {
 async fn the_owner_proposes_a_return_to_an_earlier_version() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
@@ -2125,11 +2098,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version() {
 async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
@@ -2187,11 +2156,7 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
     let cookie = host.pair().await;
     let path = "/api/v1/tasks/demo-task-edf/done";
     let owner = |extra: &'static [(&'static str, &'static str)]| {
-        let mut headers = vec![
-            ("cookie", cookie.as_str()),
-            ("x-bosco-request", "1"),
-            ("origin", ORIGIN),
-        ];
+        let mut headers = page(&cookie).to_vec();
         headers.extend_from_slice(extra);
         headers
     };
@@ -2302,11 +2267,7 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
 async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_preconditions() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,result,ever_terminal,revision,last_lock_generation) VALUES
@@ -2480,11 +2441,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
 async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let created = host
         .send(
             "POST",
@@ -2635,11 +2592,7 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
 async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for)
@@ -2670,11 +2623,7 @@ async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
 async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
@@ -2748,11 +2697,7 @@ async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
 async fn the_owner_finishes_a_workflow_wait_by_post_done() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
@@ -3029,11 +2974,7 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     let cookie = host.pair().await;
     let id = host.propose("matin", "dates.hour(now) < 12").await;
     let path = format!("/api/v1/proposals/{id}/answer");
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let shown = host.proposal(&owner, &id).await["shown"]
         .as_str()
         .unwrap()
@@ -3111,11 +3052,7 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
 async fn a_refusal_a_replaced_proposal_and_a_moved_base_apply_nothing() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
 
     let soir = host.propose("soir", "dates.hour(now) >= 18").await;
     let refused = host.answer(&owner, &soir, "refuse").await;
@@ -3165,11 +3102,7 @@ async fn an_activation_survives_a_restart() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     approve(&host, &owner, &proposed).await;
     let Host {
         dir,
@@ -3216,11 +3149,7 @@ async fn a_step_question_answer_is_recorded_only() {
         rusqlite::params![run, binding],
     )
     .unwrap();
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let path = "/api/v1/questions/run:step";
     let approve = json!({"reply": "option", "option": "approve"}).to_string();
     assert_problem(

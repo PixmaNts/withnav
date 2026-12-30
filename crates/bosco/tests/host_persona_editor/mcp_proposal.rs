@@ -526,8 +526,9 @@ async fn an_acceptance_cut_after_the_declaration_is_finished_by_accepting_again(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_administration_form_takes_a_token_and_names_it() {
     let (host, _) = bosco().await;
-    let body = json!({"revision": revision(&host).await, "id": "camofox", "type": "http",
-        "url": "https://camofox.example/mcp",
+    let server = |url: &str| json!({"type": "http", "url": url, "enabled": true});
+    let body = json!({"revision": revision(&host).await, "id": "camofox",
+        "server": server("https://camofox.example/mcp"),
         "token": {"header": "Authorization", "value": TOKEN_TYPED}});
     let (status, saved) = answer(&host, MCP, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{saved}");
@@ -540,7 +541,9 @@ async fn the_administration_form_takes_a_token_and_names_it() {
     assert_eq!(secret_names(&host), ["mcp_camofox"]);
 
     let before = declarations(&host);
-    let moved = json!({"revision": revision(&host).await, "url": "https://other.example/mcp",
+    let mut kept = server("https://other.example/mcp");
+    kept["headers"] = json!({"Authorization": "Bearer {secret:mcp_camofox}"});
+    let moved = json!({"revision": revision(&host).await, "server": kept,
         "token": {"header": "X-Api-Key", "value": "other-token"}});
     let response = host.owner("PUT", &format!("{MCP}/camofox"), &moved).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);

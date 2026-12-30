@@ -4,13 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { McpScreen } from "./mcp"
 
 const http = {
-  id: "remote", type: "http", enabled: true, origin: "https://one.test", program: null, command: null,
-  headers: [{ name: "Authorization", set: true }, { name: "X-Team", set: true }], env: [], startup_timeout_ms: null, call_timeout_ms: 5000,
+  id: "remote", type: "http", enabled: true, origin: "https://one.test", command: null,
+  headers: { Authorization: "Bearer {secret:jeton}", "X-Team": null }, env: {}, startup_timeout_ms: null, call_timeout_ms: 5000,
 }
 const local = {
-  id: "local", type: "stdio", enabled: false, origin: null, program: "echo", command: ["/bin/echo", "with spaces", "$LITERAL"],
-  headers: [], env: [{ name: "TOKEN", set: true }, { name: "MODE", set: true }], startup_timeout_ms: null, call_timeout_ms: null,
+  id: "local", type: "stdio", enabled: false, origin: null, command: ["/bin/echo", "with spaces", "$LITERAL"],
+  headers: {}, env: { TOKEN: "{env:TOKEN}", MODE: "{env:MODE}" }, startup_timeout_ms: null, call_timeout_ms: null,
 }
+/** A listed server as the page sends it back whole. */
+const whole = ({ id: _id, origin: _origin, ...declaration }: typeof http | typeof local) => declaration
 const listing = (servers: object[] = [http, local], revision = "first") => ({ revision, applies: "next_message", servers })
 const reply = (value: object, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
 /** A refusal exactly as the service writes it: an RFC 9457 problem whose `errors` hold the reason or the users. */
@@ -70,7 +72,7 @@ describe("the list", () => {
     ["a delete character", "a\u007fb", "a\\u007fb"],
     ["French text as it is", "été Œuvre ça ~", "été Œuvre ça ~"],
   ])("writes %s visibly in the program, the arguments and the variable names", async (_, raw, shown) => {
-    await open(reply(listing([{ ...local, command: [`/bin/${raw}`, raw], env: [{ name: raw, set: true }] }])), refusal(409, "mcp_confirm_command"))
+    await open(reply(listing([{ ...local, command: [`/bin/${raw}`, raw], env: { [raw]: "{env:X}" } }])), refusal(409, "mcp_confirm_command"))
     const argv = `["/bin/${shown}","${shown}"]`
     expect(screen.getByRole("listitem").textContent).toContain(argv)
     expect(screen.getByRole("listitem").textContent).toContain(`Variables définies : ${shown}`)
@@ -79,8 +81,6 @@ describe("the list", () => {
     expect(asked.getByText((text) => text === argv)).toBeTruthy()
     expect(asked.getByText((text) => text === `Variables transmises : ${shown}.`)).toBeTruthy()
     fireEvent.click(asked.getByRole("button", { name: "Annuler" }))
-    click("Modifier local")
-    expect(screen.getByRole("checkbox", { name: (name) => name === `Retirer ${shown}` })).toBeTruthy()
   })
 
   it("marks the server whose reference cannot be resolved, by name, and lets it be disabled and removed", async () => {
@@ -95,7 +95,7 @@ describe("the list", () => {
     expect((screen.getByRole("button", { name: "Supprimer remote" }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
     await waitFor(() => expect(notify).toHaveBeenCalledWith({ tone: "warn", text: "Enregistré, mais une référence de secret reste à corriger." }))
-    expect(sent(1).body).toEqual({ revision: "first", enabled: false })
+    expect(sent(1).body).toEqual({ revision: "first", server: { ...whole(http), enabled: false } })
   })
 
   it.each([
@@ -145,27 +145,29 @@ describe("an HTTP server", () => {
     click("Ajouter un serveur HTTP")
     type("Identifiant", "remote")
     type("Adresse", "https://one.test/mcp?k=v")
-    type("En-têtes à ajouter ou remplacer", "Authorization=Bearer {secret:jeton}\n\nX-Pair={env:A=B}")
+    type("En-têtes", "Authorization=Bearer {secret:jeton}\n\nX-Pair={env:A=B}")
     type("Délai d’appel (ms)", "5000")
     click("Enregistrer")
     expect(await screen.findByText("HTTP : https://one.test")).toBeTruthy()
-    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp", method: "POST", body: {
-      revision: "first", id: "remote", type: "http", url: "https://one.test/mcp?k=v", call_timeout_ms: 5000,
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp", method: "POST", body: { revision: "first", id: "remote", server: {
+      type: "http", enabled: true, url: "https://one.test/mcp?k=v", command: null, env: {}, startup_timeout_ms: null, call_timeout_ms: 5000,
       headers: { Authorization: "Bearer {secret:jeton}", "X-Pair": "{env:A=B}" },
-    } })
+    } } })
     expect(notify).toHaveBeenCalledWith({ tone: "ok", text: "Enregistré. Les conversations ont ce changement dès leur prochain message." })
     expect(screen.queryByRole("form")).toBeNull()
   })
 
-  it("keeps its address and its other headers when only one is removed", async () => {
-    const { sent } = await open(reply(listing()), reply(listing([{ ...http, headers: [http.headers[1]] }], "second")))
+  it("is sent back whole: a removed line goes, a value it was not shown and the address stay", async () => {
+    const { sent } = await open(reply(listing()), reply(listing([{ ...http, headers: { "X-Team": null } }], "second")))
     click("Modifier remote")
     expect(screen.getByText(/Seul le début de l’adresse enregistrée est affiché : https:\/\/one\.test\. Laissez ce champ vide pour la conserver entière/)).toBeTruthy()
     expect((screen.getByLabelText("Adresse") as HTMLInputElement).value).toBe("")
-    fireEvent.click(screen.getByRole("checkbox", { name: "Retirer Authorization" }))
+    expect((screen.getByLabelText("En-têtes") as HTMLTextAreaElement).value).toBe("Authorization=Bearer {secret:jeton}\nX-Team=")
+    expect(screen.getByText(/Une valeur vide est écrite à la main dans le fichier/)).toBeTruthy()
+    type("En-têtes", "X-Team=")
     click("Enregistrer")
     expect(await screen.findByText("En-têtes définis : X-Team")).toBeTruthy()
-    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "PUT", body: { revision: "first", remove_headers: ["Authorization"] } })
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "PUT", body: { revision: "first", server: { ...whole(http), headers: { "X-Team": null } } } })
   })
 
   it("goes back to the default timeout when its field is emptied", async () => {
@@ -174,7 +176,7 @@ describe("an HTTP server", () => {
     type("Délai d’appel (ms)", "")
     click("Enregistrer")
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    expect(sent(1).body).toEqual({ revision: "first", call_timeout_ms: null })
+    expect(sent(1).body.server).toEqual({ ...whole(http), call_timeout_ms: null })
   })
 
   it("asks before its headers go to another address", async () => {
@@ -187,7 +189,7 @@ describe("an HTTP server", () => {
     expect(sent(1).body.confirm_origin).toBeUndefined()
     fireEvent.click(asked.getByRole("button", { name: "Envoyer à la nouvelle adresse" }))
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
-    expect(sent(2).body).toEqual({ revision: "first", url: "https://two.test/mcp", confirm_origin: true })
+    expect(sent(2).body).toEqual({ revision: "first", server: { ...whole(http), url: "https://two.test/mcp" }, confirm_origin: true })
   })
 })
 
@@ -198,14 +200,17 @@ describe("a program", () => {
     type("Identifiant", "local")
     type("Programme (chemin absolu)", "/bin/echo")
     type("Arguments (un par ligne)", "with spaces\n$LITERAL")
-    type("Variables à ajouter ou remplacer", "TOKEN={env:TOKEN}")
+    type("Variables", "TOKEN={env:TOKEN}")
     click("Enregistrer")
     const asked = await dialog("Autoriser cette commande ?")
     expect(asked.getByText('["/bin/echo","with spaces","$LITERAL"]')).toBeTruthy()
     expect(asked.getByText("Variables transmises : TOKEN.")).toBeTruthy()
     expect(asked.getByText(/s’exécute sur la machine qui héberge Bosco, avec ses droits/)).toBeTruthy()
     const first = sent(1).body
-    expect(first).toEqual({ revision: "first", id: "local", type: "stdio", command: ["/bin/echo", "with spaces", "$LITERAL"], env: { TOKEN: "{env:TOKEN}" } })
+    expect(first).toEqual({ revision: "first", id: "local", server: {
+      type: "stdio", enabled: true, command: ["/bin/echo", "with spaces", "$LITERAL"], env: { TOKEN: "{env:TOKEN}" }, headers: {},
+      startup_timeout_ms: null, call_timeout_ms: null,
+    } })
     // What was sent is what is confirmed: the fields cannot move under the question.
     expect(screen.getByLabelText("Identifiant").closest("fieldset")!.disabled).toBe(true)
     fireEvent.click(asked.getByRole("button", { name: "Autoriser la commande" }))
@@ -223,24 +228,23 @@ describe("a program", () => {
   it("keeps a variable named like a built-in property of the page", async () => {
     const { sent, fetch } = await open(reply(listing([local])), reply(listing([local], "second")))
     click("Modifier local")
-    type("Variables à ajouter ou remplacer", "__proto__={env:X}\nconstructor={env:Y}")
+    type("Variables", "__proto__={env:X}\nconstructor={env:Y}")
     click("Enregistrer")
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    expect(Object.entries(sent(1).body.env)).toEqual([["__proto__", "{env:X}"], ["constructor", "{env:Y}"]])
+    expect(Object.entries(sent(1).body.server.env)).toEqual([["__proto__", "{env:X}"], ["constructor", "{env:Y}"]])
   })
 
-  it("shows the variables an edit leaves it with, and sends no command that was not edited", async () => {
+  it("shows the variables an edit leaves it with, and keeps a command that was not edited", async () => {
     // One argument holding a line break: the text field alone would read it back as two.
     const odd = { ...local, command: ["/bin/echo", "one\ntwo"] }
     const { sent } = await open(reply(listing([odd])), refusal(409, "mcp_confirm_command"))
     click("Modifier local")
-    fireEvent.click(screen.getByRole("checkbox", { name: "Retirer TOKEN" }))
-    type("Variables à ajouter ou remplacer", "LEVEL={env:X}")
+    type("Variables", "MODE={env:MODE}\nLEVEL={env:X}")
     click("Enregistrer")
     const asked = await dialog("Autoriser cette commande ?")
     expect(asked.getByText('["/bin/echo","one\\ntwo"]')).toBeTruthy()
     expect(asked.getByText("Variables transmises : MODE, LEVEL.")).toBeTruthy()
-    expect(sent(1).body).toEqual({ revision: "first", remove_env: ["TOKEN"], env: { LEVEL: "{env:X}" } })
+    expect(sent(1).body.server).toEqual({ ...whole(odd), env: { MODE: "{env:MODE}", LEVEL: "{env:X}" } })
   })
 
   it("is enabled only once its command is confirmed, and stays off when the owner gives up", async () => {
@@ -248,7 +252,7 @@ describe("a program", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Activer local" }))
     const asked = await dialog("Autoriser cette commande ?")
     expect(asked.getByText('["/bin/echo","with spaces","$LITERAL"]')).toBeTruthy()
-    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/local", method: "PATCH", body: { revision: "first", enabled: true } })
+    expect(sent(1)).toEqual({ url: "/api/v1/admin/mcp/local", method: "PUT", body: { revision: "first", server: { ...whole(local), enabled: true } } })
     fireEvent.click(asked.getByRole("button", { name: "Annuler" }))
     expect(screen.queryByRole("alertdialog")).toBeNull()
     expect((screen.getByRole("switch", { name: "Activer local" }) as HTMLInputElement).checked).toBe(false)
@@ -280,7 +284,7 @@ describe("withdrawing a server", () => {
     const asked = await dialog("Ce serveur est utilisé")
     fireEvent.click(asked.getByRole("button", { name: "Confirmer quand même" }))
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
-    expect(sent(2)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "PATCH", body: { revision: "first", enabled: false, confirm_in_use: true } })
+    expect(sent(2)).toEqual({ url: "/api/v1/admin/mcp/remote", method: "PUT", body: { revision: "first", server: { ...whole(http), enabled: false }, confirm_in_use: true } })
   })
 })
 
@@ -314,25 +318,23 @@ describe("a refusal", () => {
     ["literal_value", "n’y écrivez pas le secret lui-même"],
     ["reference", "Une référence est mal écrite"],
     ["value_form", "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace"],
-    ["loader_name", "Indiquez plutôt le chemin complet du programme"],
     ["secret_missing", "Ajoutez-le dans Administration › Secrets"],
     ["secret_unreadable", "Le coffre des secrets ne peut pas être lu"],
     ["header_name", "Un nom d’en-tête est invalide ou réservé"],
     ["env_name", "Un nom de variable est invalide"],
     ["timeout", "Un délai est un nombre entier de millisecondes"],
     ["duplicate_name", "Un même nom est indiqué deux fois"],
-    ["unknown_name", "Un nom à retirer n’existe plus"],
     ["declaration", "La déclaration ne respecte pas le format attendu"],
   ])("says %s in French and keeps what was typed", async (code, text) => {
     await open(reply(listing()), refusal(400, "mcp_invalid", { code, message: "raw english reason" }))
     click("Modifier remote")
-    type("En-têtes à ajouter ou remplacer", "X-New={env:NEW}")
+    type("En-têtes", "X-New={env:NEW}")
     click("Enregistrer")
     const shown = await alertText()
     expect(shown).toContain(text)
     expect(shown).toContain("Rien n’a été écrit.")
     expect(shown).not.toContain("raw english")
-    expect((screen.getByLabelText("En-têtes à ajouter ou remplacer") as HTMLTextAreaElement).value).toBe("X-New={env:NEW}")
+    expect((screen.getByLabelText("En-têtes") as HTMLTextAreaElement).value).toBe("X-New={env:NEW}")
   })
 
   it.each([
@@ -362,7 +364,7 @@ describe("a refusal", () => {
     const { fetch } = await open(reply(listing()))
     click("Modifier remote")
     for (const [lines, text] of [["Authorization", "Saisissez un nom et une référence par ligne"], ["A={env:X}\nA={env:Y}", "Un même nom est indiqué deux fois"]]) {
-      type("En-têtes à ajouter ou remplacer", lines)
+      type("En-têtes", lines)
       click("Enregistrer")
       await waitFor(async () => expect(await alertText()).toContain(text))
     }
@@ -396,7 +398,7 @@ describe("a token typed in the form", () => {
     type("Jeton (facultatif)", "typed-token")
     click("Enregistrer")
     expect(await screen.findByText("HTTP : https://one.test")).toBeTruthy()
-    expect(sent(1).body).toEqual({ revision: "first", id: "remote", type: "http", url: "https://one.test/mcp", token: { header: "Authorization", value: "typed-token" } })
+    expect(sent(1).body).toMatchObject({ revision: "first", id: "remote", server: { url: "https://one.test/mcp", headers: {} }, token: { header: "Authorization", value: "typed-token" } })
   })
 
   it("shows where it will really be sent", async () => {

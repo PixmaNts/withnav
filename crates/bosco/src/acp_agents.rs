@@ -159,6 +159,63 @@ fn env_name(name: &str) -> bool {
     name.len() <= 128 && crate::service::valid_env_name(name)
 }
 
+/// Variables that decide which program, library or start-up code an interpreter or the loader runs:
+/// a model may propose an agent, and its command must not load something else than it shows. The
+/// common ones only.
+const LOADER_NAMES: [&str; 39] = [
+    "PATH",
+    "GCONV_PATH",
+    "GLIBC_TUNABLES",
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PS4",
+    "IFS",
+    "ZDOTDIR",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONINSPECT",
+    "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
+    "PYTHONPLATLIBDIR",
+    "PYTHONWARNINGS",
+    "PYTHONBREAKPOINT",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "PERL5DB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "GEM_PATH",
+    "GEM_HOME",
+    "BUNDLE_GEMFILE",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "CLASSPATH",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "DOTNET_STARTUP_HOOKS",
+    "DOTNET_ADDITIONAL_DEPS",
+    "DOTNET_SHARED_STORE",
+];
+/// The same, by prefix: the loaders' own, functions exported to bash, Lua's and .NET's.
+const LOADER_PREFIXES: [&str; 5] = ["LD_", "DYLD_", "BASH_FUNC_", "LUA_", "CORECLR_"];
+
+/// Whether the variable `name` changes how a program is found or loaded, whatever its case: Windows
+/// ignores it.
+fn changes_loading(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    LOADER_NAMES.contains(&name.as_str())
+        || LOADER_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 /// Checks what starts a process: the command, the folder and the environment.
 pub(crate) fn check_start(
     command: &[String],
@@ -188,7 +245,7 @@ pub(crate) fn check_start(
     if env.len() > MAX_ENV || !env.keys().all(|name| env_name(name)) {
         return Err("env_name");
     }
-    if env.keys().any(|name| crate::web::changes_loading(name)) {
+    if env.keys().any(|name| changes_loading(name)) {
         return Err("loader_name");
     }
     if !env.values().all(|value| reference(value)) {

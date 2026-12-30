@@ -315,7 +315,6 @@ fn outside_services() -> Vec<Declared> {
         Owner.post("/api/v1/admin/mcp", mcp::create),
         Owner.post("/api/v1/admin/mcp-test", mcp::test),
         Owner.put("/api/v1/admin/mcp/{id}", mcp::replace),
-        Owner.patch("/api/v1/admin/mcp/{id}", mcp::toggle),
         Owner.delete("/api/v1/admin/mcp/{id}", mcp::remove),
         Owner.get("/api/v1/admin/telegram", telegram::get),
         Owner.put("/api/v1/admin/telegram", telegram::put),

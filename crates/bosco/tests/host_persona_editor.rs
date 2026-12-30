@@ -7043,9 +7043,20 @@ async fn a_delegation_to_a_paused_persona_is_refused() {
 const MCP_ADMIN: &str = "/api/v1/admin/mcp";
 
 impl Host {
-    /// Sends an owner write of `searxng`'s declaration at the revision the file has now.
+    /// Sends an owner write of `searxng`'s declaration at the revision the file has now: a
+    /// `PUT` sends it back whole, as listed, with `body`'s `server` fields over it.
     async fn change_searxng(&self, method: &str, mut body: Value) -> (StatusCode, Value) {
-        body["revision"] = json_body(self.read(MCP_ADMIN).await).await["revision"].clone();
+        let read = json_body(self.read(MCP_ADMIN).await).await;
+        body["revision"] = read["revision"].clone();
+        if method == "PUT" {
+            let mut server = read["servers"][0].clone();
+            let listed = server.as_object_mut().unwrap();
+            listed.retain(|key, _| !["id", "origin", "unresolved"].contains(&key.as_str()));
+            for (key, value) in body["server"].as_object().unwrap() {
+                server[key] = value.clone();
+            }
+            body["server"] = server;
+        }
         let response = self
             .owner(method, &format!("{MCP_ADMIN}/searxng"), &body)
             .await;
@@ -7079,9 +7090,11 @@ async fn withdrawing_an_mcp_server_names_the_personas_using_it() {
     let before = std::fs::read(&file).unwrap();
     for (method, body) in [
         ("DELETE", json!({})),
-        ("PATCH", json!({"enabled": false})),
-        ("PUT", json!({"enabled": false})),
-        ("PUT", json!({"enabled": false, "call_timeout_ms": 5})),
+        ("PUT", json!({"server": {"enabled": false}})),
+        (
+            "PUT",
+            json!({"server": {"enabled": false, "call_timeout_ms": 5}}),
+        ),
     ] {
         let (status, answer) = host.change_searxng(method, body.clone()).await;
         assert_eq!(status, StatusCode::CONFLICT, "{method} {body}: {answer}");
@@ -7100,12 +7113,15 @@ async fn withdrawing_an_mcp_server_names_the_personas_using_it() {
         assert_eq!(std::fs::read(&file).unwrap(), before, "{method} {body}");
     }
     let (status, answer) = host
-        .change_searxng("PATCH", json!({"enabled": false, "confirm_in_use": true}))
+        .change_searxng(
+            "PUT",
+            json!({"server": {"enabled": false}, "confirm_in_use": true}),
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["servers"][0]["enabled"], false);
     let (status, answer) = host
-        .change_searxng("PATCH", json!({"enabled": false}))
+        .change_searxng("PUT", json!({"server": {"enabled": false}}))
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = host.change_searxng("DELETE", json!({})).await;
@@ -7139,7 +7155,10 @@ async fn withdrawing_an_mcp_server_says_when_the_personas_cannot_be_checked() {
     .unwrap();
     let file = host.dirs.config_dir.join("persona-mcp.json");
     let before = std::fs::read(&file).unwrap();
-    for (method, body) in [("PATCH", json!({"enabled": false})), ("DELETE", json!({}))] {
+    for (method, body) in [
+        ("PUT", json!({"server": {"enabled": false}})),
+        ("DELETE", json!({})),
+    ] {
         let (status, answer) = host.change_searxng(method, body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{method}: {answer}");
         assert_eq!(answer["code"], "mcp_in_use");

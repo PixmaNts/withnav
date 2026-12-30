@@ -49,7 +49,8 @@ impl Host {
             .owner(
                 "POST",
                 MCP,
-                &json!({"revision": revision, "id": id, "type": "http", "url": url}),
+                &json!({"revision": revision, "id": id,
+                    "server": {"type": "http", "url": url, "enabled": true}}),
             )
             .await;
         let status = response.status();
@@ -149,7 +150,8 @@ async fn a_change_that_cannot_be_put_in_service_keeps_the_former_server() {
         .owner(
             "PUT",
             &format!("{MCP}/searxng"),
-            &json!({"revision": revision, "type": "http", "url": "http://127.0.0.1:9/mcp"}),
+            &json!({"revision": revision,
+                "server": {"type": "http", "url": "http://127.0.0.1:9/mcp", "enabled": true}}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -708,7 +710,8 @@ async fn a_tool_whose_inputs_changed_is_told_too() {
         .owner(
             "PUT",
             &format!("{MCP}/searxng"),
-            &json!({"revision": revision, "type": "http", "url": url}),
+            &json!({"revision": revision,
+                "server": {"type": "http", "url": url, "enabled": true}}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -797,7 +800,8 @@ async fn a_superseded_server_is_never_put_in_service() {
             .owner(
                 "PUT",
                 &format!("{MCP}/searxng"),
-                &json!({"revision": revision, "type": "http", "url": url}),
+                &json!({"revision": revision,
+                "server": {"type": "http", "url": url, "enabled": true}}),
             )
             .await;
         assert_eq!(response.status(), StatusCode::OK);

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{Change as Accepted, Content, Line, Prepared, Refused, Sheet, Text};
 use crate::persona_editor::{
-    DefinitionEdit, EditError, NEW, PersonaEditor, ServerEdit, blank_edit,
+    DefinitionEdit, EditError, GroupEdit, NEW, PersonaEditor, ServerEdit, blank_edit,
 };
 use crate::persona_host::HostCore;
 use crate::personas::{Persona, ToolGroup};
@@ -81,194 +81,72 @@ struct RoleReplace {
     new: String,
 }
 
+fn invalid(message: impl Into<String>) -> Refused {
+    ("invalid_arguments", message.into())
+}
+
 /// The edit the owner would save for `args`, checked as the save checks it.
 pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepared, Refused> {
-    let invalid = |message: String| ("invalid_arguments", message);
     let args: Args =
         serde_json::from_value(args).map_err(|e| invalid(format!("persona_propose: {e}")))?;
     let editor = PersonaEditor::new(Arc::clone(host));
     let id = args.persona.trim().to_owned();
     let existing = host.live.current().persona(&id).cloned();
-    let mut edit = match (&existing, args.create) {
-        (Some(persona), false) => editor
-            .view(persona)
-            .await
-            .map_err(|e| ("unavailable", e.to_string()))?
-            .as_edit(),
-        (Some(_), true) => {
-            return Err(invalid(format!(
-                "{id} already exists: drop create to change it"
-            )));
-        }
-        (None, true) => {
-            let (Some(description), Some(role)) = (&args.description, &args.role) else {
-                return Err(invalid(
-                    "a new persona needs a description and a role".into(),
-                ));
-            };
-            blank_edit(description, role)
-        }
-        (None, false) => {
-            return Err(invalid(format!(
-                "no persona {id}; give create: true to propose a new one"
-            )));
-        }
-    };
     let create = existing.is_none();
-    let mut lines = Vec::new();
-    let mut line = |label: &str, value: String| {
-        lines.push(Line::new(label, value));
+
+    let mut draft = Draft {
+        create,
+        edit: starting_edit(&editor, &id, existing.as_ref(), &args).await?,
+        lines: Vec::new(),
+        text: None,
     };
-    let mut text = None;
-    if let Some(description) = args.description {
-        line("Description", description.clone());
-        edit.description = description;
-    }
-    if let Some(role) = args.role {
-        if !create {
-            line("Rôle", "remplacé en entier (texte ci-dessous)".to_owned());
-        }
-        text = Some(Text {
-            title: if create { "Rôle" } else { "Nouveau rôle" }.to_owned(),
-            markdown: role.clone(),
-        });
-        edit.role = role;
-    }
-    if let Some(RoleReplace { old, new }) = args.role_replace {
-        if edit.role.matches(&old).count() != 1 {
-            return Err(invalid(
-                "role_replace: old must appear exactly once in the role".into(),
-            ));
-        }
-        edit.role = edit.role.replacen(&old, &new, 1);
-        line("Rôle, passage remplacé", format!("« {old} » → « {new} »"));
-    }
-    // A new persona shows its model and access even when nothing was asked of them.
-    if create || args.model.is_some() {
-        edit.model = args.model.unwrap_or(edit.model);
-        let model = edit.model.as_deref().unwrap_or("le modèle par défaut");
-        line("Modèle", model.to_owned());
-    }
-    if create || args.access.is_some() {
-        edit.access = args.access.unwrap_or(edit.access);
-        let access = match edit.access.as_str() {
-            "read-only" => "lecture seule",
-            "full" => "complet",
-            other => other,
-        };
-        line("Accès", access.to_owned());
-    }
-    if let Some(only) = args.only_model {
-        let value = if only {
-            "activé"
-        } else {
-            "désactivé : d’autres modèles liront ce qu’il lit"
-        };
-        line("N’utiliser que ce modèle", value.to_owned());
-        edit.only_model = Some(only);
-    }
+    draft.describe(args.description);
+    draft.write_role(args.role, args.role_replace)?;
+    draft.choose_model(args.model);
+    draft.choose_access(args.access);
+    draft.keep_to_model(args.only_model);
     if let Some(agents) = args.agents {
-        // The list is replaced whole: the owner is shown what each side of it changes.
-        let held = existing
-            .as_ref()
-            .and_then(|persona| {
-                let live = host.live.current();
-                live.definition(persona).map(|d| d.header.agents.clone())
-            })
-            .unwrap_or_default();
-        for (label, of, without) in [
-            ("Agents extérieurs ajoutés", &agents, &held),
-            ("Agents extérieurs retirés", &held, &agents),
-        ] {
-            let changed: Vec<&str> = of
-                .iter()
-                .filter(|id| !without.contains(id))
-                .map(String::as_str)
-                .collect();
-            if !changed.is_empty() {
-                line(label, changed.join(", "));
-            }
-        }
-        edit.agents = Some(agents);
+        let live = host.live.current();
+        let definition = existing.as_ref().and_then(|p| live.definition(p));
+        let held = definition.map_or(&[][..], |d| &d.header.agents);
+        draft.entrust_to(agents, held);
     }
-    let persona = match &existing {
-        Some(persona) => persona.clone(),
+    let persona = match existing {
+        Some(persona) => persona,
         None => Persona::custom(&id).map_err(|why| ("invalid_definition", why))?,
     };
-    for (name, add) in args
-        .add_tools
-        .iter()
-        .map(|n| (n, true))
-        .chain(args.remove_tools.iter().map(|n| (n, false)))
-    {
-        let group = ToolGroup::of(name);
-        for entry in edit.tools.iter_mut().filter(|g| g.group == group.id) {
-            if entry.whole {
-                if add {
-                    continue;
-                }
-                entry.whole = false;
-                entry.granted = group
-                    .tools()
-                    .into_iter()
-                    .filter(|t| crate::personas::refusal(&persona, t).is_none())
-                    .collect();
-            }
-            entry.granted.retain(|t| t != name);
-            if add {
-                entry.granted.push(name.clone());
-            }
-        }
-    }
-    if !args.add_tools.is_empty() {
-        line("Outils ajoutés", args.add_tools.join(", "));
-    }
-    if !args.remove_tools.is_empty() {
-        line("Outils retirés", args.remove_tools.join(", "));
-    }
+    draft.change_tools(&persona, &args.add_tools, &args.remove_tools);
     for server in args.mcp {
-        // The proposed grant replaces the held one: a list alone never stays a whole server.
-        let whole = server.whole == Some(true);
-        let value = if whole {
-            "serveur entier".to_owned()
-        } else if server.tools.is_empty() {
-            "retiré".to_owned()
-        } else {
-            server.tools.join(", ")
-        };
-        line(&format!("MCP {}", server.server), value);
-        edit.mcp.retain(|s| s.server != server.server);
-        if whole || !server.tools.is_empty() {
-            edit.mcp.push(ServerEdit {
-                whole: Some(whole),
-                ..server
-            });
-        }
+        draft.grant_server(server);
     }
-    if lines.is_empty() && !create {
-        return Err(invalid("nothing to change: give at least one field".into()));
+    if draft.lines.is_empty() && !create {
+        return Err(invalid("nothing to change: give at least one field"));
     }
-    let applies = if create {
-        "aussitôt"
-    } else {
-        "dès le prochain message, dans les conversations en cours aussi"
-    };
-    lines.push(Line::new("S’applique", applies.to_owned()));
-    editor.check(&id, &edit).await.map_err(|error| {
+
+    editor.check(&id, &draft.edit).await.map_err(|error| {
         let message = match error {
             EditError::Invalid { field, message } => format!("{field}: {message}"),
             other => other.to_string(),
         };
         ("invalid_definition", message)
     })?;
-    let (summary, accept) = if create {
-        (format!("Nouveau persona « {id} »"), "Créer ce persona")
+    let (summary, accept, applies) = if create {
+        (
+            format!("Nouveau persona « {id} »"),
+            "Créer ce persona",
+            "aussitôt",
+        )
     } else {
-        (format!("Modifier le persona « {id} »"), "Enregistrer")
+        (
+            format!("Modifier le persona « {id} »"),
+            "Enregistrer",
+            "dès le prochain message, dans les conversations en cours aussi",
+        )
     };
+    draft.line("S’applique", applies);
     let sheet = Sheet {
-        lines,
-        text,
+        lines: draft.lines,
+        text: draft.text,
         link: Some(format!("#personas/{id}")),
         ..Sheet::accepted_by(accept)
     };
@@ -279,9 +157,201 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
         replaces: args.replaces,
         content: Content {
             sheet,
-            change: Accepted::Persona(Change { persona: id, edit }),
+            change: Accepted::Persona(Change {
+                persona: id,
+                edit: draft.edit,
+            }),
         },
     })
+}
+
+/// The definition the change starts from: the persona's own, or a new one's.
+async fn starting_edit(
+    editor: &PersonaEditor,
+    id: &str,
+    existing: Option<&Persona>,
+    args: &Args,
+) -> Result<DefinitionEdit, Refused> {
+    match (existing, args.create) {
+        (Some(persona), false) => editor
+            .view(persona)
+            .await
+            .map(|view| view.as_edit())
+            .map_err(|e| ("unavailable", e.to_string())),
+        (None, true) => match (&args.description, &args.role) {
+            (Some(description), Some(role)) => Ok(blank_edit(description, role)),
+            _ => Err(invalid("a new persona needs a description and a role")),
+        },
+        (Some(_), true) => Err(invalid(format!(
+            "{id} already exists: drop create to change it"
+        ))),
+        (None, false) => Err(invalid(format!(
+            "no persona {id}; give create: true to propose a new one"
+        ))),
+    }
+}
+
+/// The definition being prepared, with what the owner is shown of each change made to it.
+struct Draft {
+    create: bool,
+    edit: DefinitionEdit,
+    lines: Vec<Line>,
+    text: Option<Text>,
+}
+
+impl Draft {
+    fn line(&mut self, label: &str, value: impl Into<String>) {
+        self.lines.push(Line::new(label, value.into()));
+    }
+
+    fn describe(&mut self, description: Option<String>) {
+        if let Some(description) = description {
+            self.line("Description", description.clone());
+            self.edit.description = description;
+        }
+    }
+
+    fn write_role(
+        &mut self,
+        whole: Option<String>,
+        passage: Option<RoleReplace>,
+    ) -> Result<(), Refused> {
+        if let Some(role) = whole {
+            let title = if self.create {
+                "Rôle"
+            } else {
+                self.line("Rôle", "remplacé en entier (texte ci-dessous)");
+                "Nouveau rôle"
+            };
+            self.text = Some(Text {
+                title: title.to_owned(),
+                markdown: role.clone(),
+            });
+            self.edit.role = role;
+        }
+        if let Some(RoleReplace { old, new }) = passage {
+            if self.edit.role.matches(&old).count() != 1 {
+                return Err(invalid(
+                    "role_replace: old must appear exactly once in the role",
+                ));
+            }
+            self.edit.role = self.edit.role.replacen(&old, &new, 1);
+            self.line("Rôle, passage remplacé", format!("« {old} » → « {new} »"));
+        }
+        Ok(())
+    }
+
+    /// A new persona shows its model even when nothing was asked of it, as its access below.
+    fn choose_model(&mut self, model: Option<Option<String>>) {
+        if model.is_none() && !self.create {
+            return;
+        }
+        if let Some(model) = model {
+            self.edit.model = model;
+        }
+        let shown = self.edit.model.as_deref().unwrap_or("le modèle par défaut");
+        self.line("Modèle", shown.to_owned());
+    }
+
+    fn choose_access(&mut self, access: Option<String>) {
+        if access.is_none() && !self.create {
+            return;
+        }
+        if let Some(access) = access {
+            self.edit.access = access;
+        }
+        let shown = match self.edit.access.as_str() {
+            "read-only" => "lecture seule",
+            "full" => "complet",
+            other => other,
+        };
+        self.line("Accès", shown.to_owned());
+    }
+
+    fn keep_to_model(&mut self, only: Option<bool>) {
+        let shown = match only {
+            None => return,
+            Some(true) => "activé",
+            Some(false) => "désactivé : d’autres modèles liront ce qu’il lit",
+        };
+        self.line("N’utiliser que ce modèle", shown);
+        self.edit.only_model = only;
+    }
+
+    /// The list is replaced whole: the owner is shown what each side of it changes.
+    fn entrust_to(&mut self, agents: Vec<String>, held: &[String]) {
+        for (label, of, without) in [
+            ("Agents extérieurs ajoutés", &agents[..], held),
+            ("Agents extérieurs retirés", held, &agents[..]),
+        ] {
+            let changed: Vec<&str> = of
+                .iter()
+                .filter(|id| !without.contains(id))
+                .map(String::as_str)
+                .collect();
+            if !changed.is_empty() {
+                self.line(label, changed.join(", "));
+            }
+        }
+        self.edit.agents = Some(agents);
+    }
+
+    fn change_tools(&mut self, persona: &Persona, add: &[String], remove: &[String]) {
+        for name in add {
+            if let Some(entry) = self.group_of(name).filter(|entry| !entry.whole) {
+                entry.granted.retain(|tool| tool != name);
+                entry.granted.push(name.clone());
+            }
+        }
+        for name in remove {
+            let Some(entry) = self.group_of(name) else {
+                continue;
+            };
+            // A group held whole becomes the list of its tools, without this one.
+            if entry.whole {
+                entry.whole = false;
+                entry.granted = ToolGroup::of(name)
+                    .tools()
+                    .into_iter()
+                    .filter(|tool| crate::personas::refusal(persona, tool).is_none())
+                    .collect();
+            }
+            entry.granted.retain(|tool| tool != name);
+        }
+        for (label, names) in [("Outils ajoutés", add), ("Outils retirés", remove)] {
+            if !names.is_empty() {
+                self.line(label, names.join(", "));
+            }
+        }
+    }
+
+    fn group_of(&mut self, tool: &str) -> Option<&mut GroupEdit> {
+        let group = ToolGroup::of(tool).id;
+        self.edit
+            .tools
+            .iter_mut()
+            .find(|entry| entry.group == group)
+    }
+
+    /// The proposed grant replaces the held one: a list alone never stays a whole server.
+    fn grant_server(&mut self, server: ServerEdit) {
+        let whole = server.whole == Some(true);
+        let shown = if whole {
+            "serveur entier".to_owned()
+        } else if server.tools.is_empty() {
+            "retiré".to_owned()
+        } else {
+            server.tools.join(", ")
+        };
+        self.line(&format!("MCP {}", server.server), shown);
+        self.edit.mcp.retain(|held| held.server != server.server);
+        if whole || !server.tools.is_empty() {
+            self.edit.mcp.push(ServerEdit {
+                whole: Some(whole),
+                ..server
+            });
+        }
+    }
 }
 
 impl Change {

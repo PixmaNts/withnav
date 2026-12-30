@@ -15,6 +15,7 @@
 //! body, path, URL, secret or other conversation is returned: only this conversation's own
 //! model.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock, Weak};
 
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ use withnav_harness::session::{SessionId, StartedSession};
 
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::HostCore;
-use crate::personas::Persona;
+use crate::personas::{Header, Persona, Roster};
 use crate::proposals::{self, persona};
 use crate::tools::{Failure, HostSession, no_args, ok_json, unasked};
 use withnav_harness::tools::ToolResult;
@@ -138,7 +139,7 @@ fn personas(host: &Arc<HostCore>) -> Value {
         .personas()
         .filter_map(|persona| {
             let definition = live.definition(persona)?;
-            let model = editor.model_view(persona, definition);
+            let model = host.model_view(persona, definition);
             let pending = match editor.on_disk(persona) {
                 Ok(on_disk) => json!(editor.pending_restart(persona, &on_disk)),
                 Err(_) => json!(["definition file unreadable: the running one stays in effect"]),
@@ -164,16 +165,15 @@ fn personas(host: &Arc<HostCore>) -> Value {
 pub(crate) fn model_of(host: &Arc<HostCore>, persona: &Persona) -> Option<String> {
     let live = host.live.current();
     let definition = live.definition(persona)?;
-    editor(host).model_view(persona, definition).effective
+    host.model_view(persona, definition).effective
 }
 
 async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
-    let editor = editor(host);
     let live = host.live.current();
     let defaults: Vec<Value> = live
         .personas()
         .filter_map(|persona| {
-            let model = editor.model_view(persona, live.definition(persona)?);
+            let model = host.model_view(persona, live.definition(persona)?);
             Some(json!({"persona": persona.id(), "model": model.effective, "source": model.source}))
         })
         .collect();
@@ -215,20 +215,60 @@ async fn servers(host: &Arc<HostCore>) -> Value {
     let offers = editor(host).offers().await;
     let declared = crate::persona_mcp::declared_servers(&host.dirs.config_dir).unwrap_or_default();
     let live = host.live.current();
-    let mut ids: Vec<String> = declared.clone();
-    for persona in live.personas() {
-        if let Some(definition) = live.definition(persona) {
-            ids.extend(definition.header.mcp_servers.iter().cloned());
-            ids.extend(definition.header.mcp.iter().map(|g| g.server.clone()));
-        }
+    let mut ids: BTreeSet<&String> = declared.iter().collect();
+    for definition in live.personas().filter_map(|p| live.definition(p)) {
+        ids.extend(&definition.header.mcp_servers);
+        ids.extend(definition.header.mcp.iter().map(|grant| &grant.server));
     }
-    ids.sort();
-    ids.dedup();
-    // What each persona can call now: the tools its own service's ready servers admit (what
-    // its sessions are given), still permitted by its grants in effect, as its gate checks
-    // them. A server not connected adds nothing here.
-    let usable: Vec<(Persona, String, String, String)> = live
-        .personas()
+    let callable = callable_now(host, &live);
+    let list: Vec<Value> = ids
+        .into_iter()
+        .map(|id| {
+            let declared = declared.contains(id);
+            let here: Vec<&Callable> = callable.iter().filter(|c| &c.server == id).collect();
+            let offered = offers.get(id);
+            let grants: Vec<Value> = live
+                .personas()
+                .filter_map(|persona| {
+                    let tools = granted_on(&live.definition(persona)?.header, id)?;
+                    let now: Vec<&String> = here
+                        .iter()
+                        .filter(|c| &c.persona == persona)
+                        .map(|c| &c.tool)
+                        .collect();
+                    Some(json!({
+                        "persona": persona.id(),
+                        "tools": tools,
+                        "connection": connection(host, persona, id, declared),
+                        "available_now": now,
+                    }))
+                })
+                .collect();
+            json!({
+                "id": id,
+                "declared": declared,
+                "reachable": offered.is_some(),
+                "tools": tools_of(id, offered, &here),
+                "grants": grants,
+            })
+        })
+        .collect();
+    json!({"servers": list})
+}
+
+/// An MCP tool a persona can call now, under the name its model is given.
+struct Callable {
+    persona: Persona,
+    server: String,
+    tool: String,
+    wire: String,
+}
+
+/// What each persona can call now: the tools its own service's ready servers admit (what its
+/// sessions are given), still permitted by its grants in effect, as its gate checks them. A
+/// server not connected adds nothing here.
+fn callable_now(host: &HostCore, live: &Roster) -> Vec<Callable> {
+    live.personas()
         .filter_map(|persona| Some((persona, host.service(persona)?)))
         .flat_map(|(persona, service)| {
             let ceiling = withnav_harness::agent::host::ToolCeiling::OnlyWithServers {
@@ -239,94 +279,58 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                 .mcp_admitted_tools()
                 .into_iter()
                 .filter(move |(_, _, wire)| ceiling.permits(wire))
-                .map(move |(server, original, wire)| (persona.clone(), server, original, wire))
+                .map(move |(server, tool, wire)| Callable {
+                    persona: persona.clone(),
+                    server,
+                    tool,
+                    wire,
+                })
         })
+        .collect()
+}
+
+/// Every known tool of server `id`: those it offers and those a persona can call now.
+fn tools_of(id: &str, offered: Option<&Vec<String>>, here: &[&Callable]) -> Vec<Value> {
+    let names: BTreeSet<&String> = offered
+        .into_iter()
+        .flatten()
+        .chain(here.iter().map(|c| &c.tool))
         .collect();
-    let list: Vec<Value> = ids
+    names
+        .into_iter()
+        .map(|name| {
+            let callers: Vec<_> = here.iter().filter(|c| &c.tool == name).collect();
+            let call_as = callers
+                .first()
+                .map_or_else(|| format!("mcp__{id}__{name}"), |c| c.wire.clone());
+            let users: Vec<&str> = callers.iter().map(|c| c.persona.id()).collect();
+            json!({"name": name, "call_as": call_as, "usable_by": users})
+        })
+        .collect()
+}
+
+/// What a definition grants of server `id`: `"all"`, the tools it names, or nothing.
+fn granted_on(header: &Header, id: &String) -> Option<Value> {
+    if header.mcp_servers.contains(id) {
+        return Some(json!("all"));
+    }
+    let tools: Vec<&String> = header
+        .mcp
         .iter()
-        .map(|id| {
-            let granted: Vec<(Persona, Option<Vec<String>>)> = live
-                .personas()
-                .filter_map(|persona| {
-                    let definition = live.definition(persona)?;
-                    if definition.header.mcp_servers.contains(id) {
-                        return Some((persona.clone(), None));
-                    }
-                    let tools: Vec<String> = definition
-                        .header
-                        .mcp
-                        .iter()
-                        .filter(|g| &g.server == id)
-                        .map(|g| g.tool.clone())
-                        .collect();
-                    (!tools.is_empty()).then(|| (persona.clone(), Some(tools)))
-                })
-                .collect();
-            let offered = offers.get(id);
-            let here: Vec<&(Persona, String, String, String)> = usable
-                .iter()
-                .filter(|(_, server, _, _)| server == id)
-                .collect();
-            let mut names: Vec<&String> = offered
-                .into_iter()
-                .flatten()
-                .chain(here.iter().map(|(_, _, original, _)| original))
-                .collect();
-            names.sort();
-            names.dedup();
-            let tools: Vec<Value> = names
-                .into_iter()
-                .map(|tool| {
-                    let callers: Vec<_> = here.iter().filter(|(_, _, o, _)| o == tool).collect();
-                    let call_as = callers.first().map_or_else(
-                        || format!("mcp__{id}__{tool}"),
-                        |(_, _, _, wire)| wire.clone(),
-                    );
-                    let users: Vec<&str> = callers.iter().map(|(p, ..)| p.id()).collect();
-                    json!({"name": tool, "call_as": call_as, "usable_by": users})
-                })
-                .collect();
-            let grants: Vec<Value> = granted
-                .iter()
-                .map(|(persona, names)| {
-                    let state = match host.service(persona) {
-                        None => "not_running".to_owned(),
-                        Some(service) => service
-                            .mcp_status()
-                            .servers
-                            .iter()
-                            .find(|s| &s.server_id == id)
-                            .map(|s| s.state.clone())
-                            .unwrap_or_else(|| {
-                                if declared.contains(id) {
-                                    "not_connected"
-                                } else {
-                                    "not_declared"
-                                }
-                                .to_owned()
-                            }),
-                    };
-                    let now: Vec<&String> = here
-                        .iter()
-                        .filter(|(p, ..)| p == persona)
-                        .map(|(_, _, original, _)| original)
-                        .collect();
-                    json!({
-                        "persona": persona.id(),
-                        "tools": names.as_ref().map_or(json!("all"), |n| json!(n)),
-                        "connection": state,
-                        "available_now": now,
-                    })
-                })
-                .collect();
-            json!({
-                "id": id,
-                "declared": declared.contains(id),
-                "reachable": offered.is_some(),
-                "tools": tools,
-                "grants": grants,
-            })
-        })
+        .filter(|grant| &grant.server == id)
+        .map(|grant| &grant.tool)
         .collect();
-    json!({"servers": list})
+    (!tools.is_empty()).then(|| json!(tools))
+}
+
+fn connection(host: &HostCore, persona: &Persona, id: &str, declared: bool) -> String {
+    let Some(service) = host.service(persona) else {
+        return "not_running".to_owned();
+    };
+    let status = service.mcp_status();
+    match status.servers.iter().find(|server| server.server_id == id) {
+        Some(server) => server.state.clone(),
+        None if declared => "not_connected".to_owned(),
+        None => "not_declared".to_owned(),
+    }
 }

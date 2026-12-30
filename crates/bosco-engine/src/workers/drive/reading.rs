@@ -4,11 +4,11 @@
 use super::SOURCES;
 use crate::store::drive::StepContext;
 use bosco_core::definitions::blocks;
-use bosco_core::definitions::workflow::{Loop, StepKind, Workflow};
+use bosco_core::definitions::workflow::{Expressions, Loop, StepKind, Workflow};
 use bosco_core::n0::{eval, schema, syntax, value};
 use bosco_core::time::instant;
 use bosco_core::time::zone::Zone;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -240,6 +240,17 @@ pub(super) fn condition(text: &str, env: &eval::Env) -> Result<bool, String> {
 /// An N0 expression's value as JSON, or `None` when it does not parse or evaluate.
 pub(super) fn evaluate(expression: &str, env: &eval::Env) -> Option<Value> {
     evaluate_value(expression, env)?.to_json().ok()
+}
+
+/// The JSON value of each of `expressions`, or `None` when one does not evaluate.
+pub(super) fn evaluate_all(
+    expressions: &Expressions,
+    env: &eval::Env,
+) -> Option<Map<String, Value>> {
+    expressions
+        .iter()
+        .map(|(name, expression)| Some((name.clone(), evaluate(expression, env)?)))
+        .collect()
 }
 
 /// An N0 expression's value, or `None` when it does not parse or evaluate. Unlike [`evaluate`],

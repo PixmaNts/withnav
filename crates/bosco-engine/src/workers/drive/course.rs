@@ -4,7 +4,7 @@
 use super::super::failure::FailureCode;
 use super::ending::Stop;
 use super::reading::{Origin, Reading, reading};
-use super::step::StepDone;
+use super::step::{StepDone, renewed};
 use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
@@ -189,15 +189,10 @@ impl Course<'_> {
                 .saturating_sub(crate::run::clock_ms(self.clock.as_ref()).map_err(run_error)?)
                 <= LOOP_BODY_ESTIMATE_MS
         {
-            self.expires_at = match self
-                .store
-                .renew_claim(self.token.clone(), LEASE_MS, self.clock.clone())
-                .await
-            {
-                Ok(expiry) => expiry,
-                Err(RunError::StaleClaim) => return Ok(Some(Stop::Left(Driven::Lost))),
-                Err(error) => return Err(run_error(error)),
+            let Some(expiry) = renewed(self.store, self.token, self.clock, LEASE_MS).await? else {
+                return Ok(Some(Stop::Left(Driven::Lost)));
             };
+            self.expires_at = expiry;
         }
         Ok(None)
     }

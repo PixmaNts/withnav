@@ -3,13 +3,12 @@
 
 use super::super::failure::FailureCode;
 use super::agent::MAX_AGENT_DATA_BYTES;
-use super::reading::{evaluate, evaluate_value, value_to_json};
-use super::step::{Step, StepEnd};
-use super::{Driven, LEASE_MARGIN_MS, LEASE_MS, run_error};
+use super::reading::{evaluate_all, evaluate_value, value_to_json};
+use super::step::{Step, StepEnd, lease_left, renewed};
+use super::{Driven, LEASE_MARGIN_MS, LEASE_MS};
 use crate::engine::EngineError;
 use crate::ports::tools::declared_result;
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
-use crate::run::RunError;
 use crate::store::drive::Pinned;
 use crate::store::runs::FinishOutcome;
 use bosco_core::definitions::blocks;
@@ -105,30 +104,20 @@ pub(super) async fn decide_step<'d>(
         return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
     };
     let model = decide.model.as_str();
-    let arguments = decide
-        .arguments
-        .iter()
-        .map(|(name, expression)| Some((name.clone(), evaluate(expression, &step.reading.env())?)))
-        .collect::<Option<Map<String, Value>>>();
-    let Some(state) = arguments
+    let Some(state) = evaluate_all(&decide.arguments, &step.reading.env())
         .map(|args| Value::Object(args).to_string())
         .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
     else {
         return Ok(StepEnd::ended(FinishOutcome::Failed));
     };
-    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let now = step.now()?;
     if expires_at.saturating_sub(now) <= LEASE_MARGIN_MS + 60_000 {
-        *expires_at = match step
-            .store
-            .renew_claim(step.token.clone(), LEASE_MS, clock.clone())
-            .await
-        {
-            Ok(expiry) => expiry,
-            Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
-            Err(error) => return Err(run_error(error)),
+        let Some(expiry) = renewed(step.store, step.token, clock, LEASE_MS).await? else {
+            return Ok(StepEnd::left(Driven::Lost));
         };
+        *expires_at = expiry;
     }
-    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let now = step.now()?;
     let elapsed = clock
         .monotonic_now()
         .checked_duration_since(step.started)
@@ -137,11 +126,7 @@ pub(super) async fn decide_step<'d>(
         .at
         .remaining_ms
         .saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
-    let budget = 60_000_i64.min(left).min(
-        expires_at
-            .saturating_sub(now)
-            .saturating_sub(LEASE_MARGIN_MS),
-    );
+    let budget = 60_000_i64.min(left).min(lease_left(*expires_at, now));
     if budget <= 0 {
         return Ok(StepEnd::ended(FinishOutcome::TimedOut));
     }
@@ -177,7 +162,7 @@ pub(super) async fn decide_step<'d>(
         Ok(call) => request.validate_decision(call),
         Err(_) => return Ok(StepEnd::ended(FinishOutcome::TimedOut)),
     };
-    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let now = step.now()?;
     match step.pinned(now)? {
         Pinned::Stale => return Ok(StepEnd::left(Driven::Lost)),
         Pinned::CancelRequested => return Ok(StepEnd::ended(FinishOutcome::Cancelled)),

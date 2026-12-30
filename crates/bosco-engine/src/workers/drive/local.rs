@@ -1,7 +1,7 @@
 //! The steps that read and write the home alone: nothing they do leaves it.
 
 use super::super::failure::FailureCode;
-use super::reading::{Origin, Reading, condition, evaluate};
+use super::reading::{Origin, Reading, condition, evaluate, evaluate_all};
 use super::step::{Step, StepDone, StepEnd};
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::store::Store;
@@ -189,11 +189,7 @@ fn build_task(
     if !fits(&create.category, MAX_CATEGORY) {
         return None;
     }
-    let data = create
-        .data
-        .iter()
-        .map(|(name, expression)| Some((name.clone(), evaluate(expression, env)?)))
-        .collect::<Option<Map<String, Value>>>()?;
+    let data = evaluate_all(&create.data, env)?;
     // Outside text is a title, projected data or waiting value computed from the triggering
     // event, a tool, a called workflow, or a step fed by one; a literal, `now` or the engine's
     // own ids are not, whoever created the task is.

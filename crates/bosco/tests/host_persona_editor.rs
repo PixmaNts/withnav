@@ -3244,14 +3244,16 @@ async fn shopper_with_a_helper(mcp: &MockServer, unanswered: u64) -> Host {
         .respond_with(|request: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
             let messages = body["messages"].as_array().cloned().unwrap_or_default();
-            let last = messages
-                .iter()
-                .rposition(|m| m["role"] == "user")
-                .unwrap_or(0);
+            let helper = String::from_utf8_lossy(&request.body).contains("The Lookout");
+            // The owner's last order, or the helper's own prompt: a helper's report may follow it.
+            let ordered = |m: &Value| {
+                let said = m.to_string();
+                m["role"] == "user" && (helper || said.contains("SEND") || said.contains("HELP"))
+            };
+            let last = messages.iter().rposition(ordered).unwrap_or(0);
             if messages[last..].iter().any(|m| m["role"] == "tool") {
                 return support::text("done");
             }
-            let helper = String::from_utf8_lossy(&request.body).contains("The Lookout");
             let said = messages.get(last).map(Value::to_string).unwrap_or_default();
             if helper || said.contains("SEND") {
                 return support::call_tool(support::SEARCH_WIRE, &json!({"text": "un"}));
@@ -3393,12 +3395,20 @@ async fn a_helpers_send_cut_by_a_stop_asks_before_it_leaves_again() {
         )
         .await;
     assert_eq!(sent.status(), StatusCode::OK);
-    let events = host.until_turn_end("shopper", &id, cursor).await;
-    let asked = events
-        .iter()
-        .find(|e| e["kind"] == "permission.requested")
-        .expect("the same call asks the owner");
-    let reason = asked["payload"]["reason"].as_str().unwrap();
+    // Vigie's unread report opens a turn of its own first: wait for the question itself.
+    let session = id.parse().unwrap();
+    let asked = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let events = service.events_after(session, Some(cursor)).await.unwrap();
+            if let Some(asked) = events.iter().find(|e| e.kind == "permission.requested") {
+                break asked.payload.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the same call asks the owner");
+    let reason = asked["reason"].as_str().unwrap();
     assert!(reason.contains("peut-être déjà été fait"), "{reason}");
     assert_eq!(support::calls(&mcp).await.len(), 1);
     host.personas.close().await;

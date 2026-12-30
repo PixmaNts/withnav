@@ -8,8 +8,8 @@ import { Loading } from "../../ui"
 import { EngineError } from "../api"
 import { getPublicAccess, writePublicAccess, type AdminPublicAccess } from "../admin-api"
 import { RestartNote } from "../restart"
-import { Banner, FieldError, Group, ReadError, type Notify } from "./parts"
-import { describe, explain } from "./shared"
+import { Banner, FieldError, Group, ReadError, useSetting, type Notify } from "./parts"
+import { explain } from "./shared"
 
 type Draft = { address: string; proxies: string }
 type Errors = { address?: string; proxies?: string }
@@ -38,43 +38,20 @@ export function PublicAccessSection({ notify, onDirty, onSaved, origin = locatio
   onSaved: () => void
   origin?: string
 }) {
-  const [state, setState] = useState<AdminPublicAccess | null>(null)
-  const [draft, setDraft] = useState<Draft>({ address: "", proxies: "" })
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [errors, setErrors] = useState<Errors>({})
-  const [conflict, setConflict] = useState(false)
   const [asked, setAsked] = useState(false)
-  const [busy, setBusy] = useState(false)
   const form = useRef<HTMLFormElement>(null)
-
-  const show = (next: AdminPublicAccess) => {
-    setState(next)
-    setDraft(draftOf(next))
-    setErrors({})
-    setConflict(false)
-  }
-  const read = useCallback(async () => {
-    setLoadError(null)
-    try {
-      show(await getPublicAccess())
-    } catch (failure) {
-      setLoadError(describe(failure))
-    }
-  }, [])
-  useEffect(() => { void read() }, [read])
-
-  const saved = state && draftOf(state)
-  const dirty = saved !== null && (draft.address !== saved.address || draft.proxies !== saved.proxies)
-  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  const adopted = useCallback(() => setErrors({}), [])
+  const { state, draft, setDraft, show, read, readError, conflict, busy, dirty, write } = useSetting(getPublicAccess, draftOf, onDirty, adopted)
 
   // Where the refused value is, once it is drawn as such and no dialog holds the focus.
   useEffect(() => {
     if (!asked && (errors.address || errors.proxies)) form.current?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus()
   }, [errors, asked])
 
-  if (!state) {
-    return loadError
-      ? <ReadError title="Impossible de lire l’adresse publique" detail={loadError} onRetry={() => void read()} />
+  if (!state || !draft) {
+    return readError
+      ? <ReadError title="Impossible de lire l’adresse publique" detail={readError} onRetry={() => void read()} />
       : <Loading rows={2} label="Adresse publique" />
   }
 
@@ -85,31 +62,26 @@ export function PublicAccessSection({ notify, onDirty, onSaved, origin = locatio
   const leaves = address !== (state.public_origin ?? "") && !accepted.includes(origin)
 
   const save = async () => {
-    setBusy(true)
     notify(null)
-    try {
+    await write(async () => {
       show(await writePublicAccess(state.revision, address || null, proxies))
       notify({ tone: "ok", text: "Adresse et proxys enregistrés." })
       onSaved()
-    } catch (failure) {
-      if (failure instanceof EngineError && failure.code === "settings_changed") setConflict(true)
-      else {
-        const fields = failure instanceof EngineError ? failure.fields : []
-        const wrong = fields.flatMap(({ path }) => {
-          const at = /^\/trusted_proxies\/(\d+)$/.exec(path)
-          return at ? [proxies[Number(at[1])]] : []
-        })
-        const placed: Errors = {
-          address: fields.some(({ path }) => path === "/public_origin") ? "Écrivez https:// (ou http://) puis le nom, sans chemin : https://bosco.exemple.fr" : undefined,
-          proxies: wrong.length > 0 ? `Refusé : ${wrong.join(", ")}. Écrivez une adresse IP ou une plage comme 172.18.0.0/16, jamais une plage qui couvre toutes les adresses.` : undefined,
-        }
-        setErrors(placed)
-        if (!placed.address && !placed.proxies) notify({ tone: "bad", text: explain(failure).text })
+    }, (failure, moved) => {
+      if (moved) return
+      const fields = failure instanceof EngineError ? failure.fields : []
+      const wrong = fields.flatMap(({ path }) => {
+        const at = /^\/trusted_proxies\/(\d+)$/.exec(path)
+        return at ? [proxies[Number(at[1])]] : []
+      })
+      const placed: Errors = {
+        address: fields.some(({ path }) => path === "/public_origin") ? "Écrivez https:// (ou http://) puis le nom, sans chemin : https://bosco.exemple.fr" : undefined,
+        proxies: wrong.length > 0 ? `Refusé : ${wrong.join(", ")}. Écrivez une adresse IP ou une plage comme 172.18.0.0/16, jamais une plage qui couvre toutes les adresses.` : undefined,
       }
-    } finally {
-      setAsked(false)
-      setBusy(false)
-    }
+      setErrors(placed)
+      if (!placed.address && !placed.proxies) notify({ tone: "bad", text: explain(failure).text })
+    })
+    setAsked(false)
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -118,7 +90,7 @@ export function PublicAccessSection({ notify, onDirty, onSaved, origin = locatio
     else void save()
   }
   const change = (patch: Partial<Draft>) => {
-    setDraft((current) => ({ ...current, ...patch }))
+    setDraft((current) => current && { ...current, ...patch })
     setErrors((current) => ({ address: "address" in patch ? undefined : current.address, proxies: "proxies" in patch ? undefined : current.proxies }))
   }
   const install = `bosco --home DOSSIER install-service --listen ${state.listen}`

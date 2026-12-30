@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Loading, plural } from "../../ui"
-import { EngineError } from "../api"
 import { getRetention, writeRetention, type AdminRetention } from "../admin-api"
-import { FieldError, Group, type Notify } from "./parts"
-import { describe, explain } from "./shared"
+import { FieldError, Group, useSetting, type Notify } from "./parts"
+import { explain } from "./shared"
 import { momentFr } from "../owner-zone"
 
 const MAX_DAYS = 3650
 const runs = (n: number) => plural(n, "exécution")
+
+const draftOf = (state: AdminRetention) => ({ enabled: state.enabled, days: String(state.days) })
 
 /**
  * How long the detail of finished runs is kept. It is saved apart from the other settings: it lives in the engine's
@@ -19,35 +20,12 @@ const runs = (n: number) => plural(n, "exécution")
  * about first, with their number, because what is erased cannot be brought back.
  */
 export function RetentionSection({ notify, onDirty }: { notify: Notify; onDirty: (dirty: boolean) => void }) {
-  const [retention, setRetention] = useState<AdminRetention | null>(null)
-  const [readError, setReadError] = useState<string | null>(null)
-  const [enabled, setEnabled] = useState(true)
-  const [days, setDays] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
-  const [stale, setStale] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [asked, setAsked] = useState<number | null>(null)
-
-  const show = useCallback((next: AdminRetention) => {
-    setRetention(next)
-    setEnabled(next.enabled)
-    setDays(String(next.days))
-    setProblem(null)
-    setStale(false)
-  }, [])
-  const read = useCallback(async () => {
-    setReadError(null)
-    try {
-      show(await getRetention())
-    } catch (error) {
-      setReadError(describe(error))
-    }
-  }, [show])
-  useEffect(() => { void read() }, [read])
-
-  const dirty = retention !== null && (enabled !== retention.enabled || days !== String(retention.days))
-  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
-  useEffect(() => () => onDirty(false), [onDirty])
+  const adopted = useCallback(() => setProblem(null), [])
+  const { state: retention, draft, setDraft, show, read, readError, conflict: stale, busy, dirty, write } = useSetting(getRetention, draftOf, onDirty, adopted)
+  const { enabled, days } = draft ?? { enabled: true, days: "" }
+  const edit = (patch: Partial<typeof draft>) => setDraft((current) => current && { ...current, ...patch })
 
   const save = async (confirmed: number) => {
     if (!retention || busy) return
@@ -56,9 +34,8 @@ export function RetentionSection({ notify, onDirty }: { notify: Notify; onDirty:
       setProblem(`Entrez un nombre entier de jours, de 1 à ${MAX_DAYS}.`)
       return
     }
-    setBusy(true)
     notify(null)
-    try {
+    await write(async () => {
       const outcome = await writeRetention(retention.revision, enabled, wanted, confirmed)
       if ("unconfirmed" in outcome) {
         setAsked(outcome.unconfirmed)
@@ -67,13 +44,10 @@ export function RetentionSection({ notify, onDirty }: { notify: Notify; onDirty:
       setAsked(null)
       show(outcome.saved)
       notify({ tone: "ok", text: "Durée de conservation enregistrée." })
-    } catch (error) {
+    }, (error) => {
       setAsked(null)
-      if (error instanceof EngineError && error.code === "settings_changed") setStale(true)
       notify({ tone: "bad", text: explain(error).text })
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
   return (
@@ -87,14 +61,14 @@ export function RetentionSection({ notify, onDirty }: { notify: Notify; onDirty:
         <div className="flex flex-col gap-3 px-4 py-3">
           <div className="flex flex-wrap items-end gap-2.5">
             <label className="flex items-center gap-2 self-end pb-2 text-sm pointer-coarse:min-h-11">
-              <input type="checkbox" data-setting="retention_enabled" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+              <input type="checkbox" data-setting="retention_enabled" checked={enabled} onChange={(event) => edit({ enabled: event.target.checked })} />
               Effacer le détail des exécutions terminées
             </label>
             <Field className="min-w-40 flex-none">
               <FieldLabel htmlFor="retention-days">Après combien de jours (1 à {MAX_DAYS})</FieldLabel>
               <Input id="retention-days" type="number" min={1} max={MAX_DAYS} data-setting="retention_days" value={days} disabled={!enabled}
                 aria-invalid={problem ? true : undefined} aria-describedby={problem ? "retention-days-error" : undefined}
-                onChange={(event: { target: { value: string } }) => { setProblem(null); setDays(event.target.value) }} />
+                onChange={(event: { target: { value: string } }) => { setProblem(null); edit({ days: event.target.value }) }} />
               {problem && <FieldError id="retention-days-error">{problem}</FieldError>}
             </Field>
           </div>

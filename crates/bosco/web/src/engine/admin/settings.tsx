@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Loading } from "../../ui"
 import { EngineError, coded } from "../api"
 import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettings } from "../admin-api"
-import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } from "./parts"
+import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, useSetting, type Notify } from "./parts"
 import { RetentionSection } from "./retention"
 import { describe, explain } from "./shared"
 import { BackupList } from "./backups"
@@ -41,40 +41,18 @@ const FIELD_OF: Record<string, string> = {
  * refuses every save until the owner reloads, so nothing newer is overwritten.
  */
 export function SettingsScreen({ notify, onDirty }: { notify: Notify; onDirty: (dirty: boolean) => void }) {
-  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [settings, setSettings] = useState<AdminSettings | null>(null)
-  const [draft, setDraft] = useState<LimitsDraft | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [limitsDirty, setLimitsDirty] = useState(false)
+  const adopted = useCallback(() => setErrors({}), [])
+  const { state: settings, draft, setState: setSettings, setDraft, show, read, readError, conflict, setConflict, busy, dirty, write } = useSetting(getAdminSettings, draftFromSettings, setLimitsDirty, adopted)
   const [retentionDirty, setRetentionDirty] = useState(false)
   const parts = useRef<HTMLDivElement>(null)
-
-  const read = useCallback(async () => {
-    setLoadError(null)
-    try {
-      const next = await getAdminSettings()
-      setSettings(next)
-      setDraft(draftFromSettings(next))
-      setConflict(false)
-      setErrors({})
-      setStatus("ready")
-    } catch (error) {
-      setLoadError(describe(error))
-      setStatus("error")
-    }
-  }, [])
-
-  useEffect(() => { void read() }, [read])
-
-  const dirty = settings !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftFromSettings(settings))
   const [channelDirty, setChannelDirty] = useState(false)
   const [conversationsDirty, setConversationsDirty] = useState(false)
   const [zoneDirty, setZoneDirty] = useState(false)
   const [backupsDirty, setBackupsDirty] = useState(false)
   const [accessDirty, setAccessDirty] = useState(false)
-  const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty || backupsDirty || accessDirty
+  const anyDirty = limitsDirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty || backupsDirty || accessDirty
   useEffect(() => { onDirty(anyDirty) }, [anyDirty, onDirty])
 
   // Saving the time zone, the backups or the address writes the file these settings share: take its new revision, keep the fields being edited.
@@ -90,7 +68,6 @@ export function SettingsScreen({ notify, onDirty }: { notify: Notify; onDirty: (
       })
       setSettings(next)
       setConflict(false)
-      setStatus("ready")
     } catch (error) {
       notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : rechargez la page.` })
     }
@@ -99,7 +76,7 @@ export function SettingsScreen({ notify, onDirty }: { notify: Notify; onDirty: (
 
   const update = (patch: Partial<LimitsDraft>) => {
     setErrors({})
-    setDraft((current) => (current ? { ...current, ...patch } : current))
+    setDraft((current) => current && { ...current, ...patch })
   }
 
   const save = async () => {
@@ -113,45 +90,38 @@ export function SettingsScreen({ notify, onDirty }: { notify: Notify; onDirty: (
       total: Number(draft.auto_total) || 0,
       per_hour: Number(draft.auto_per_hour) || 0,
     }
-    setBusy(true)
     notify(null)
-    try {
-      const next = await writeAdminSettings({ revision: settings.revision, auto_tasks })
-      setSettings(next)
-      setDraft(draftFromSettings(next))
-      setErrors({})
+    await write(async () => {
+      show(await writeAdminSettings({ revision: settings.revision, auto_tasks }))
       notify({ tone: "ok", text: "Réglages enregistrés, appliqués immédiatement." })
-    } catch (error) {
-      if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
-        setConflict(true)
+    }, (error, moved) => {
+      if (moved) {
         notify({ tone: "bad", text: "Rien n’a été enregistré : les réglages ont changé depuis votre lecture." })
-      } else {
-        // A problem the engine names by field is written under that input; the rest stays in the message.
-        const placed: Record<string, string> = {}
-        const paths = new Set<string>()
-        if (error instanceof EngineError) {
-          for (const field of error.fields) {
-            const target = FIELD_OF[field.path.split("/").pop() ?? ""]
-            if (!target) continue
-            placed[target] = coded(field)
-            paths.add(field.path)
-          }
-        }
-        const refusal = explain(error, paths)
-        setErrors(placed)
-        notify({ tone: "bad", text: refusal.text })
+        return
       }
-    } finally {
-      setBusy(false)
-    }
+      // A problem the engine names by field is written under that input; the rest stays in the message.
+      const placed: Record<string, string> = {}
+      const paths = new Set<string>()
+      if (error instanceof EngineError) {
+        for (const field of error.fields) {
+          const target = FIELD_OF[field.path.split("/").pop() ?? ""]
+          if (!target) continue
+          placed[target] = coded(field)
+          paths.add(field.path)
+        }
+      }
+      const refusal = explain(error, paths)
+      setErrors(placed)
+      notify({ tone: "bad", text: refusal.text })
+    })
   }
 
-  if (status === "loading") return <div className="flex flex-col gap-4" data-screen-panel="settings"><PageHead title="Réglages" sub="Combien Bosco travaille seul, et ce qu’il garde." /><Loading rows={3} label="Réglages" /></div>
-  if (status === "error" || !settings || !draft) {
+  if (!readError && !settings) return <div className="flex flex-col gap-4" data-screen-panel="settings"><PageHead title="Réglages" sub="Combien Bosco travaille seul, et ce qu’il garde." /><Loading rows={3} label="Réglages" /></div>
+  if (readError || !settings || !draft) {
     return (
       <div className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
         <PageHead title="Réglages" sub="Combien Bosco travaille seul, et ce qu’il garde." />
-        <ReadError title="Impossible de lire les réglages" detail={loadError ?? "Les réglages n’ont pas pu être lus."} onRetry={() => void read()} />
+        <ReadError title="Impossible de lire les réglages" detail={readError ?? "Les réglages n’ont pas pu être lus."} onRetry={() => void read()} />
         {channel}
       </div>
     )

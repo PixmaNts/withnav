@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useRef, useState, type ReactNode } from "react"
 import { ArrowClockwiseIcon, KeyIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -9,7 +9,7 @@ import {
   detectTelegram, getAdminTelegram, removeTelegramToken, secretUsers, type TelegramTokenApplied, storeTelegramToken, testTelegram, writeAdminTelegram,
   type AdminTelegramCandidate, type AdminTelegramState, type TelegramProbeFailure,
 } from "../admin-api"
-import { Banner, FieldError, FoldSummary, Group, ReadError, SELECT } from "./parts"
+import { Banner, FieldError, FoldSummary, Group, ReadError, SELECT, useSetting } from "./parts"
 import { describe } from "./shared"
 
 type Draft = {
@@ -56,14 +56,9 @@ const CLEARED = "Autre forum : les sujets de l’ancien ont été retirés, leur
 export function TelegramSetup({ onDirty }: {
   onDirty: (dirty: boolean) => void
 }) {
-  const [state, setState] = useState<AdminTelegramState | null>(null)
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [token, setToken] = useState("")
   const [confirmRemoval, setConfirmRemoval] = useState(false)
   const [asked, setAsked] = useState<{ text: string; go: () => void } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [said, setSaid] = useState<{ where: "token" | "channel" | "test" | "detect"; bad: boolean; text: string } | null>(null)
   const [candidates, setCandidates] = useState<AdminTelegramCandidate[] | null>(null)
@@ -71,51 +66,32 @@ export function TelegramSetup({ onDirty }: {
   // The forum the topic rows belong to: their numbers mean nothing in another one.
   const topicsForum = useRef("")
   const [cleared, setCleared] = useState(false)
-
-  const read = useCallback(async () => {
-    setLoadError(null)
-    try {
-      const next = await getAdminTelegram()
-      setState(next)
-      setDraft(draftOf(next))
-      topicsForum.current = next.forum?.chat_id.toString() ?? ""
-      setCleared(false)
-      setConflict(false)
-      setErrors({})
-      setSaid(null)
-    } catch (error) {
-      setLoadError(describe(error))
-    }
+  const adopted = useCallback((next: AdminTelegramState) => {
+    topicsForum.current = next.forum?.chat_id.toString() ?? ""
+    setCleared(false)
+    setErrors({})
+    setSaid(null)
   }, [])
+  const { state, draft, setState, setDraft, show, read, readError, conflict, busy, write } = useSetting(getAdminTelegram, draftOf, onDirty, adopted)
 
-  useEffect(() => { void read() }, [read])
-
-  const dirty = state !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftOf(state))
-  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
-
-  if (loadError) return <ReadError title="Impossible de lire la configuration de Telegram" detail={loadError} onRetry={() => void read()} />
+  if (readError) return <ReadError title="Impossible de lire la configuration de Telegram" detail={readError} onRetry={() => void read()} />
   if (!state || !draft) return <Loading rows={3} label="Telegram" />
 
   const update = (patch: Partial<Draft>) => {
     setErrors({})
     setDraft({ ...draft, ...patch })
   }
-  const run = async (where: "token" | "channel" | "test" | "detect", action: () => Promise<void>) => {
-    setBusy(true)
+  const run = (where: "token" | "channel" | "test" | "detect", action: () => Promise<void>) => {
     setSaid(null)
-    try {
-      await action()
-    } catch (error) {
-      if (error instanceof EngineError && error.code === "settings_changed") setConflict(true)
-      else if (error instanceof EngineError && error.fields.length > 0) {
+    return write(action, (error, moved) => {
+      if (moved) return
+      if (error instanceof EngineError && error.fields.length > 0) {
         const placed: Record<string, string> = {}
         for (const field of error.fields) placed[field.path] = coded(field)
         setErrors(placed)
         setSaid({ where, bad: true, text: "Refusé : rien n’a été écrit." })
       } else setSaid({ where, bad: true, text: `Refusé (${describe(error)}).` })
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
   // A token stored or removed leaves the channel's draft as typed.
@@ -161,10 +137,7 @@ export function TelegramSetup({ onDirty }: {
         forum: forumId === null ? null : { chat_id: forumId, topics: topics as { topic: number; persona: string }[] },
         web_url: draft.webUrl.trim() || null,
       })
-      setState(next)
-      setDraft(draftOf(next))
-      topicsForum.current = next.forum?.chat_id.toString() ?? ""
-      setCleared(false)
+      show(next)
       setSaid({ where: "channel", bad: false, text: "Telegram enregistré." })
     })
   }

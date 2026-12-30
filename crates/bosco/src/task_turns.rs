@@ -112,15 +112,17 @@ impl TaskTurns {
     }
 
     /// Puts back in doubt, for the owner's conversation `session` as it is resumed, the calls
-    /// its stored events say left and never came back: a Bosco cut in the middle of a turn
-    /// forgets the turn and this doubt with it, not the events.
+    /// the stored events, its own and its helpers', say left and never came back: a Bosco cut in
+    /// the middle of a turn forgets the turn and this doubt with it, not the events.
     pub(crate) fn recall(&self, session: &str, events: &[EventEnvelope]) {
-        let mut open: Vec<(&str, (String, serde_json::Value))> = Vec::new();
+        // A call id is its own conversation's.
+        let mut open: Vec<((&str, _), (String, serde_json::Value))> = Vec::new();
         for event in events {
             let payload = &event.payload;
             let Some(id) = payload["tool_call_id"].as_str() else {
                 continue;
             };
+            let id = (id, event.session_id);
             match event.kind.as_str() {
                 "tool.pre_call" => {
                     if let Some(tool) = payload["name"].as_str()

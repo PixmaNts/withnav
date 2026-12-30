@@ -889,7 +889,6 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             home.host.core(),
             &Persona::Budget,
             Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf())),
-            Default::default(),
         )),
         Arc::new(host),
         Arc::new(ClientCache::new()),

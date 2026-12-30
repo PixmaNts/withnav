@@ -18,6 +18,7 @@
 //! call's tool error and nothing runs. WithNav passes none, and its sessions behave exactly as
 //! they do without the seam.
 
+use crate::bus::event::EventEnvelope;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -225,6 +226,10 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     ) -> Option<String> {
         None
     }
+
+    /// The stored events of the resumed conversation `session` and of its subagents, oldest
+    /// first: the host reads back what a stop of the process made it forget.
+    fn recall(&self, _session: &str, _events: &[EventEnvelope]) {}
 
     /// Observes a tool result before the runtime publishes it. A result can
     /// represent a refusal or cancellation, not necessarily a dispatched call.

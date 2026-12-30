@@ -3342,6 +3342,68 @@ async fn a_helper_has_no_more_right_than_the_persona_that_started_it() {
     }
 }
 
+// Given Bosco cut while a helper's send was on its way: the trace is in the helper's own
+//   conversation
+// When, started again, the persona's conversation makes that same call
+// Then it asks the owner first
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helpers_send_cut_by_a_stop_asks_before_it_leaves_again() {
+    let mcp = support::mcp_server().await;
+    let host = shopper_with_a_helper(&mcp, 0).await;
+    let id = host.create("shopper").await;
+    host.turn_all("shopper", &id, "HELP").await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while support::calls(&mcp).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let database = host.dirs.data_dir.join("personas/shopper.db");
+    let host = host.restart().await;
+    // What a cut before the answer leaves of the helper's call: it left, nothing came back.
+    let db = rusqlite::Connection::open(database).unwrap();
+    let cut = db
+        .execute(
+            "DELETE FROM events WHERE kind='tool.post_call'
+             AND session_id IN (SELECT child_id FROM child_links)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(cut, 1);
+    drop(db);
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let conversations = "/api/v1/personas/shopper/conversations";
+    let resumed = host
+        .owner("POST", conversations, &json!({"resume": id}))
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+
+    let cursor = service
+        .session_summary(id.parse().unwrap())
+        .await
+        .unwrap()
+        .current_seq;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("{conversations}/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": "SEND"}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let events = host.until_turn_end("shopper", &id, cursor).await;
+    let asked = events
+        .iter()
+        .find(|e| e["kind"] == "permission.requested")
+        .expect("the same call asks the owner");
+    let reason = asked["payload"]["reason"].as_str().unwrap();
+    assert!(reason.contains("peut-être déjà été fait"), "{reason}");
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    host.personas.close().await;
+}
+
 // Given a tool that may act, allowed by a written rule, and a conversation that can no longer
 //   write down the calls that leave
 // When its model sends

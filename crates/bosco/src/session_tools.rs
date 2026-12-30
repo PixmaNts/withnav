@@ -1,9 +1,7 @@
 //! What a persona's session is given as it opens, fresh, resumed or child: its folder as the only
 //! place it writes without the permission decision, and the tools of its persona.
 
-use crate::task_turns::TaskTurns;
 use std::sync::Arc;
-use withnav_harness::bus::ResumeOutcome;
 
 use bosco_engine::Engine;
 use withnav_harness::agent::actor::AgentActor;
@@ -19,8 +17,6 @@ use crate::personas::Persona;
 /// The session hook of one persona's service.
 pub(crate) struct SessionTools {
     persona: Persona,
-    /// Where the gate keeps the doubt on calls that got no answer.
-    tasks: Arc<TaskTurns>,
     /// The persona's root, resolved.
     root: LiveRoot,
     /// Every persona's (Bosco's six, the task board's two for another); its grants, read live,
@@ -34,12 +30,7 @@ pub(crate) struct SessionTools {
 }
 
 impl SessionTools {
-    pub(crate) fn of(
-        core: &HostCore,
-        persona: &Persona,
-        root: LiveRoot,
-        tasks: Arc<TaskTurns>,
-    ) -> Self {
+    pub(crate) fn of(core: &HostCore, persona: &Persona, root: LiveRoot) -> Self {
         let (live, reading) = (Arc::clone(&core.live), persona.clone());
         let engine_tools = EngineHooks::for_persona(
             core.engine.clone(),
@@ -53,7 +44,6 @@ impl SessionTools {
         );
         Self {
             persona: persona.clone(),
-            tasks,
             root,
             engine_tools,
             host: Arc::clone(&core.introspected),
@@ -107,11 +97,6 @@ impl SessionHooks for SessionTools {
         subscription: withnav_harness::session::Subscription,
         cancel: tokio_util::sync::CancellationToken,
     ) {
-        if info.resumed
-            && let ResumeOutcome::Replay(events) = &subscription.replay
-        {
-            self.tasks.recall(&info.id.to_string(), events);
-        }
         if let Some(mut live) = subscription.live {
             let news = self.news.clone();
             tokio::spawn(async move {

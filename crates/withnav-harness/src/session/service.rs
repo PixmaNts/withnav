@@ -2687,6 +2687,28 @@ impl Service {
         }
     }
 
+    /// Gives the host's gate what is stored of a resumed conversation and of its subagents.
+    async fn recall_calls(&self, id: SessionId) -> Result<(), ServerError> {
+        let host = self.host();
+        let Some(gate) = host.gate.as_ref() else {
+            return Ok(());
+        };
+        let mut sessions = self
+            .history
+            .child_ids(id)
+            .await
+            .map_err(ServerError::History)?;
+        sessions.push(id);
+        let mut events = Vec::new();
+        for session in sessions {
+            events.extend(self.events_after(session, None).await?);
+        }
+        // One timeline: a call made again later settles an earlier one, whoever made it.
+        events.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at));
+        gate.recall(&id.to_string(), &events);
+        Ok(())
+    }
+
     /// The shared mint: resolves the model, builds the actor, spawns the
     /// sequencer (continuing at `last_seq + 1` when resuming),
     /// publishes `session.start` (fresh only), spawns the runtime with the
@@ -3154,6 +3176,9 @@ impl Service {
             temp: crate::permission::floor::system_temp_roots(),
         };
         actor.permission_session = session_id.to_string();
+        if resumed.is_some() && child_parent.is_none() {
+            self.recall_calls(session_id).await?;
+        }
         actor.attachment_loader = self.attachments.clone().map(|store| {
             Arc::new(super::attachments::SessionLoader {
                 store,

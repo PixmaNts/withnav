@@ -44,18 +44,20 @@ async fn typed_watchdog_pause_exits_yielded_and_notice_renders() {
 }
 
 // Given a turn that could not be saved
-// When `nav run` renders what the session says of it
-// Then the Captain reads it
+// When `nav run` reads what the session says of it
+// Then the warning goes to stderr, never into the answer on stdout
 #[test]
-fn run_shows_that_a_turn_could_not_be_saved() {
+fn run_warns_on_stderr_that_a_turn_could_not_be_saved() {
     let notice = EventEnvelope::new(
         Ulid::generate(),
         1,
         EventKind::CommandResult,
         serde_json::json!({"name": "save", "ok": false, "error": "this turn could not be saved"}),
     );
-    assert!(
-        matches!(event_to_ui(&notice), Some(UiEvent::AssistantText(text)) if text.contains("could not be saved"))
+    assert!(event_to_ui(&notice).is_none());
+    assert_eq!(
+        save_stderr_line(&notice).as_deref(),
+        Some("\nerror: this turn could not be saved")
     );
 }
 

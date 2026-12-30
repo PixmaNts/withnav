@@ -24,6 +24,7 @@ use withnav_harness::agent::host::{
     Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, SuppliedRequest, ToolCeiling,
     ToolGate,
 };
+use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::tools::{ToolResult, path_key};
 
@@ -492,6 +493,12 @@ impl ToolGate for GrantGate {
         may_have_acted(tool, only_reads).then_some(
             "It may have been done: do not make this call again without checking that it was not",
         )
+    }
+
+    fn recall(&self, session: &str, events: &[EventEnvelope]) {
+        if let Some(turns) = self.turns() {
+            turns.recall(session, events);
+        }
     }
 
     // A task turn has nobody to ask: `check` refuses it the same call.

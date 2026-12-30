@@ -5,16 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bosco_core::api::admin::{
-    AdminAutomaticBackupsWrite, AdminConversationWrite, AdminSettingsWrite, AdminTimeZoneWrite,
+    AdminAutomaticBackupsWrite, AdminConversationSettings, AdminConversationWrite, AdminRetention,
+    AdminRetentionWrite, AdminSettings, AdminTimeZoneWrite,
 };
-use bosco_engine::Engine;
+use bosco_engine::{Engine, RetentionSaved};
 
-use crate::acp_agents::{self, Agents, NotSaved, Tries};
+use crate::acp_agents::{self, Agents, Tries};
 use crate::persona_host::HostCore;
-use crate::settings::{
-    self, BackupsWriteOutcome, ConversationWriteOutcome, SettingsWriteOutcome, TimeZoneWriteOutcome,
-};
-use crate::telegram::TelegramRuntime;
+use crate::settings::{self, NotSaved};
 
 #[derive(Clone)]
 pub(crate) struct Administration {
@@ -22,7 +20,6 @@ pub(crate) struct Administration {
     pub(crate) config_dir: PathBuf,
     /// Serialises writes so two saves cannot both read one revision.
     pub(crate) lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) telegram: Option<Arc<TelegramRuntime>>,
     /// The personas served, when the host has conversations.
     pub(crate) personas: Option<Arc<HostCore>>,
     /// The tries of outside agents.
@@ -32,60 +29,59 @@ pub(crate) struct Administration {
 impl Administration {
     pub(crate) async fn settings(
         &self,
-        request: &AdminSettingsWrite,
-    ) -> Result<SettingsWriteOutcome, String> {
+        request: &AdminSettings,
+    ) -> Result<AdminSettings, NotSaved> {
         let _guard = self.lock.lock().await;
-        let outcome = settings::write(&self.config_dir, request)?;
-        if matches!(outcome, SettingsWriteOutcome::Applied(_)) {
-            // In effect at once: the channel is replaced.
-            if let Some(runtime) = &self.telegram {
-                runtime.apply().await;
-            }
-            self.engine.notify_board_changed();
-        }
-        Ok(outcome)
+        let saved = settings::write(&self.config_dir, request)?;
+        self.engine.notify_board_changed();
+        Ok(saved)
     }
 
-    pub(crate) async fn time_zone(
-        &self,
-        request: &AdminTimeZoneWrite,
-    ) -> Result<TimeZoneWriteOutcome, String> {
+    pub(crate) async fn time_zone(&self, request: &AdminTimeZoneWrite) -> Result<(), NotSaved> {
         let _guard = self.lock.lock().await;
-        let outcome = settings::write_time_zone(&self.config_dir, request)?;
-        if let TimeZoneWriteOutcome::Applied(zone) = outcome {
-            self.engine.set_owner_zone(zone).await.map_err(|error| {
-                format!("applying the time zone failed; it applies at next start: {error}")
-            })?;
-        }
-        Ok(outcome)
+        let zone = settings::write_time_zone(&self.config_dir, request)?;
+        self.engine.set_owner_zone(zone).await.map_err(|error| {
+            format!("applying the time zone failed; it applies at next start: {error}")
+        })?;
+        Ok(())
     }
 
-    /// `Err` for a `config.json` that cannot be used.
     pub(crate) async fn conversations(
         &self,
         request: AdminConversationWrite,
-    ) -> Result<ConversationWriteOutcome, String> {
+    ) -> Result<AdminConversationSettings, NotSaved> {
         let config_dir = self.config_dir.clone();
         // Off the runtime: the file's lock may be held by another process.
-        let outcome = tokio::task::spawn_blocking(move || {
-            settings::write_conversations(&config_dir, &request).map_err(|e| e.to_string())
+        let saved = tokio::task::spawn_blocking(move || {
+            settings::write_conversations(&config_dir, &request)
         })
         .await
         .map_err(|error| error.to_string())??;
-        if matches!(outcome, ConversationWriteOutcome::Applied(_))
-            && let Some(host) = &self.personas
-        {
+        if let Some(host) = &self.personas {
             // Open conversations take it up at their next message.
-            let saved = host.edits.lock().await;
-            host.put_all_in_service(saved).await;
+            let edits = host.edits.lock().await;
+            host.put_all_in_service(edits).await;
         }
-        Ok(outcome)
+        Ok(saved)
+    }
+
+    pub(crate) async fn retention(
+        &self,
+        request: &AdminRetentionWrite,
+    ) -> Result<AdminRetention, NotSaved> {
+        let saved = self.engine.save_retention(request).await;
+        match saved.map_err(|error| error.to_string())? {
+            RetentionSaved::Applied(retention) => Ok(retention),
+            RetentionSaved::Stale(now) => Err(NotSaved::Stale(now.revision.to_string())),
+            RetentionSaved::Unconfirmed(runs) => Err(NotSaved::WouldErase(runs)),
+            RetentionSaved::Refused(errors) => Err(NotSaved::Refused(errors)),
+        }
     }
 
     pub(crate) async fn backups(
         &self,
         request: &AdminAutomaticBackupsWrite,
-    ) -> Result<BackupsWriteOutcome, String> {
+    ) -> Result<(), NotSaved> {
         let _guard = self.lock.lock().await;
         settings::write_backups(&self.config_dir, request)
     }
@@ -94,8 +90,8 @@ impl Administration {
     pub(crate) async fn agents(
         &self,
         revision: Option<&str>,
-        change: impl FnOnce(&mut Agents) -> Result<(), NotSaved>,
-    ) -> Result<(String, Agents), NotSaved> {
+        change: impl FnOnce(&mut Agents) -> Result<(), acp_agents::NotSaved>,
+    ) -> Result<(String, Agents), acp_agents::NotSaved> {
         let _guard = self.lock.lock().await;
         acp_agents::write(&self.config_dir, revision, change)
     }

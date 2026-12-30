@@ -28,7 +28,7 @@ impl Documents {
     /// What a write names: the fingerprint of what the files say, whatever their layout.
     pub(super) fn revision(&self) -> String {
         let said = serde_json::to_vec(self).unwrap_or_default();
-        crate::settings::revision_of(Some(&said), None)
+        crate::settings::revision_of(Some(&said))
     }
 }
 

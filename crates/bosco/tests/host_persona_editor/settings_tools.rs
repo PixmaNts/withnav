@@ -132,7 +132,7 @@ async fn a_wrong_proposal_names_every_problem_and_writes_nothing() {
         "per_persona",
         "total",
         "web_url",
-        "Adresse publique",
+        "Administration › Réglages › Telegram",
         "Administration › Connexion",
     ] {
         assert!(result.contains(told), "{told}: {result}");

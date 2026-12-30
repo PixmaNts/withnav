@@ -635,7 +635,7 @@ fn the_page_keeps_the_key_and_cannot_change_it() {
     let read = server.get(settings).json();
     assert!(!read.to_string().contains("authentication"));
     let saved = json!({
-        "revision": read["revision"], "telegram": null,
+        "revision": read["revision"],
         "auto_tasks": {"per_persona": 2, "total": 4, "per_hour": 6}
     });
     let mut smuggled = saved.clone();

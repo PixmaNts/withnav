@@ -18,6 +18,7 @@ type Draft = {
   privateChat: boolean
   forum: string
   topics: { topic: string; persona: string }[]
+  webUrl: string
 }
 
 const draftOf = (state: AdminTelegramState): Draft => ({
@@ -27,6 +28,7 @@ const draftOf = (state: AdminTelegramState): Draft => ({
   privateChat: state.configured ? state.chat_id !== null : true,
   forum: state.forum?.chat_id.toString() ?? "",
   topics: state.forum?.topics.map(({ topic, persona }) => ({ topic: String(topic), persona })) ?? [],
+  webUrl: state.web_url ?? "",
 })
 
 const PROBE: Record<TelegramProbeFailure, string> = {
@@ -51,11 +53,8 @@ const CLEARED = "Autre forum : les sujets de l’ancien ont été retirés, leur
  * and the detection of who wrote to the bot. A detected sender becomes the owner only through the owner's click, and
  * even then nothing is written before « Enregistrer Telegram ».
  */
-export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: {
-  /** How many times the other settings, which share the file, were saved on this page. */
-  settingsSaves: number
+export function TelegramSetup({ onSignedOut, onDirty }: {
   onSignedOut: () => void
-  onSaved: () => void
   onDirty: (dirty: boolean) => void
 }) {
   const [state, setState] = useState<AdminTelegramState | null>(null)
@@ -92,17 +91,6 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   }, [onSignedOut])
 
   useEffect(() => { void read() }, [read])
-
-  // The other settings rewrite the same file: take the new revision, unless the channel itself changed, in which
-  // case the old one is kept and the next save is told to reload.
-  useEffect(() => {
-    if (settingsSaves === 0) return
-    getAdminTelegram().then((next) => setState((old) => {
-      if (!old) return old
-      const same = old.problem === next.problem && JSON.stringify(draftOf(old)) === JSON.stringify(draftOf(next))
-      return same ? next : old
-    })).catch(() => {}) // Unread, the old revision stays: the save says to reload.
-  }, [settingsSaves])
 
   const dirty = state !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftOf(state))
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
@@ -174,13 +162,13 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         owner_user_id: owner!,
         chat_id: draft.privateChat ? owner : null,
         forum: forumId === null ? null : { chat_id: forumId, topics: topics as { topic: number; persona: string }[] },
+        web_url: draft.webUrl.trim() || null,
       })
       setState(next)
       setDraft(draftOf(next))
       topicsForum.current = next.forum?.chat_id.toString() ?? ""
       setCleared(false)
       setSaid({ where: "channel", bad: false, text: "Telegram enregistré." })
-      onSaved()
     })
   }
 
@@ -395,6 +383,10 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           )
         })}
         {problem("/forum/topics", "telegram-topics-error")}
+        {field("telegram-web-url", "/web_url", "URL de l’interface web, mise dans les messages (facultative)", (props) => (
+          <Input {...props} className="font-mono" placeholder="https://bosco.example" value={draft.webUrl}
+            onChange={(event: { target: { value: string } }) => update({ webUrl: event.target.value })} />
+        ))}
         {problem("", "telegram-document-error")}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => update({ topics: [...draft.topics, { topic: "", persona: "" }] })}><PlusIcon aria-hidden />Ajouter un sujet</Button>

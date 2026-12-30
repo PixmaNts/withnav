@@ -1203,13 +1203,12 @@ Administration › Réglages also holds:
   same name. Bosco never takes a secret from a message: it asks on a field (`request_secret`) or points to
   this screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
   yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
-- **Telegram and limits.** The same screen edits `config/telegram.json`'s `web_url` and
-  `config/bosco.json`'s automatic-task
-  bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
-  change applies at the next start, and the screen says so. Without `telegram.json` these fields
-  wait for the channel to be set up, on the same screen.
+- **Automatic-task limits.** The same screen edits `config/bosco.json`'s automatic-task bounds
+  (`GET`/`PUT /api/v1/admin/settings`, with a revision). The file stays hand-editable; a change
+  saved from the screen is in effect at once.
 - **Telegram setup.** « Configurer Telegram » (Réglages) stores the bot token, creates and edits
-  `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
+  `config/telegram.json` (owner, private chat, forum topics and their personas, the `web_url`
+  its messages link to), tests the token
   with `getMe` without sending anything, turns the channel off and on and removes the stored
   token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
   pick himself, and marks the private chat that sent the code the page shows; names are whatever their senders chose, and nobody is taken as owner without that choice and a save. A saved

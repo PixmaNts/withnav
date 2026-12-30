@@ -195,7 +195,7 @@ pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
 /// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
 /// of at most [`WEB_URL_MAX`] characters, its trailing `/` dropped so a task page path can be
 /// appended directly.
-pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
+pub(super) fn web_app_url(value: &str) -> Result<String, String> {
     let refused = || {
         format!(
             "web_url is an absolute http or https URL with a host, without query or fragment, \

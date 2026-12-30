@@ -208,7 +208,7 @@ struct Found {
 
 impl Found {
     fn revision(&self) -> String {
-        revision_of(self.text.as_deref().map(str::as_bytes), None)
+        revision_of(self.text.as_deref().map(str::as_bytes))
     }
 }
 

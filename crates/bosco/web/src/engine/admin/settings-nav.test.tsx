@@ -10,8 +10,8 @@ const STATE = {
   credentials: {}, used_by: {}, gone: [], workflow_decision_default: "",
 }
 const SETTINGS = {
-  revision: "sha256:one", telegram: { web_url: null },
-  auto_tasks: { per_persona: 1, total: 4, per_hour: 6 }, applies: "restart",
+  revision: "sha256:one",
+  auto_tasks: { per_persona: 1, total: 4, per_hour: 6 },
 }
 const ZONES = { revision: "sha256:one", timezone: "Europe/Paris", zones: [{ name: "Europe/Paris", offset_minutes: 60 }, { name: "Asia/Tokyo", offset_minutes: 540 }], differing: [] }
 const ACCESS = {
@@ -33,7 +33,7 @@ function serve(configured = true) {
   }))
 }
 
-const PARTS = [["fuseau", "Fuseau horaire"], ["lien", "Lien dans Telegram"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
+const PARTS = [["fuseau", "Fuseau horaire"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
   ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["adresse", "Adresse publique et proxy"], ["telegram", "Configurer Telegram"], ["webhook", "Source webhook"]]
 const follow = async (hash: string) => act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) })
 const focused = () => document.activeElement?.textContent ?? ""

@@ -29,6 +29,7 @@ use super::{
     bot_call, parse, unknown_persona,
 };
 use crate::persona_host::PersonaHost;
+use crate::settings::revision_of;
 
 /// How long a probe of the Bot API may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -346,12 +347,13 @@ impl TelegramRuntime {
         let (channel_running, start_problem) = (status.running, status.start_problem.clone());
         drop(status);
         Ok(AdminTelegramState {
-            revision: revision_of(text.as_deref()),
+            revision: revision_of(text.as_deref().map(str::as_bytes)),
             configured: text.is_some(),
             problem,
             enabled: config.as_ref().is_some_and(|config| config.enabled),
             owner_user_id: config.as_ref().map(|config| config.owner_user_id),
             chat_id: config.as_ref().and_then(|config| config.private_chat),
+            web_url: config.as_ref().and_then(|config| config.web_url.clone()),
             forum: config.and_then(forum_of),
             token,
             channel_running,
@@ -368,14 +370,14 @@ impl TelegramRuntime {
         personas: &[String],
     ) -> Result<AdminTelegramState, SetupError> {
         let old = read_file(config_dir).map_err(SetupError::Internal)?;
-        let current = revision_of(old.as_deref());
+        let current = revision_of(old.as_deref().map(str::as_bytes));
         if request.revision != current {
             return Err(SetupError::Stale(current));
         }
-        let previous = old
-            .as_deref()
-            .map(|text| parse(CONFIG_FILE, text).map_err(SetupError::FileInvalid))
-            .transpose()?;
+        // A file the loader refuses is never rewritten: it may hold what the owner wants back.
+        if let Some(text) = old.as_deref() {
+            parse(CONFIG_FILE, text).map_err(SetupError::FileInvalid)?;
+        }
         let mut document = json!({"owner_user_id": request.owner_user_id});
         // Absent means on: the key is written only to turn the channel off.
         if !request.enabled {
@@ -397,7 +399,7 @@ impl TelegramRuntime {
             }
             document["forum"] = json!({"chat_id": forum.chat_id, "topics": topics});
         }
-        if let Some(url) = previous.and_then(|config| config.web_url) {
+        if let Some(url) = &request.web_url {
             document["web_url"] = json!(url);
         }
         let text = serde_json::to_string_pretty(&document).map_err(internal)?;
@@ -634,6 +636,8 @@ fn refused(message: String) -> SetupError {
         "/forum/chat_id"
     } else if message.contains("chat_id equals") {
         "/chat_id"
+    } else if message.starts_with("web_url") {
+        "/web_url"
     } else if message.contains("topic") {
         "/forum/topics"
     } else {
@@ -658,12 +662,5 @@ fn read_file(config_dir: &Path) -> Result<Option<String>, String> {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{CONFIG_FILE}: {error}")),
-    }
-}
-
-fn revision_of(text: Option<&str>) -> String {
-    match text {
-        Some(text) => format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes()))),
-        None => "absent".to_owned(),
     }
 }

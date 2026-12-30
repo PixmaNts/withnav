@@ -50,7 +50,7 @@ mod test_support;
 pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
 pub use bot::{API_ENV, ChannelError};
 pub use config::{CONFIG_FILE, ForumConfig, TOKEN_ENV, TOKEN_SECRET, TelegramConfig, config};
-pub(crate) use config::{check_hh_mm, configured_channel_enabled, hh_mm_minutes, web_app_url};
+pub(crate) use config::{check_hh_mm, configured_channel_enabled, hh_mm_minutes};
 pub(crate) use outbound::reaches_him;
 #[cfg(test)]
 pub(crate) use outbound::tests::{test_channel, test_press_silence};
@@ -484,6 +484,7 @@ fn update_id(update: &Value) -> Option<i64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::bot::API;
+    use super::config::web_app_url;
     use super::outbound::{result_answer, task_end_line, task_link};
     use super::place::Target;
     use super::*;

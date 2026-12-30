@@ -359,7 +359,7 @@ pub(crate) fn write(
 ) -> Result<(String, Agents), NotSaved> {
     let (before, mut agents) = Agents::read(config_dir).map_err(NotSaved::Unreadable)?;
     let before = before.as_deref().map(str::as_bytes);
-    if revision.is_some_and(|revision| revision != revision_of(before, None)) {
+    if revision.is_some_and(|revision| revision != revision_of(before)) {
         return Err(NotSaved::Changed);
     }
     let file = config_dir.join(FILE);

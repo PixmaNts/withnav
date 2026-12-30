@@ -9,7 +9,7 @@ let calls: Call[] = []
 const TOKEN = "123456:secret-never-shown"
 
 const EMPTY = {
-  revision: "absent", configured: false, problem: null, enabled: false, owner_user_id: null, chat_id: null, forum: null,
+  revision: "absent", configured: false, problem: null, enabled: false, owner_user_id: null, chat_id: null, forum: null, web_url: null,
   token: { source: "none", editable: true, stored: false, vault: "unlocked", problem: null },
   channel_running: false, personas: ["budget", "bosco"],
 }
@@ -40,9 +40,8 @@ function serve(state: unknown, route: (call: Call) => Reply | undefined = () => 
 }
 
 const writes = () => calls.filter((call) => call.method !== "GET")
-const onSaved = vi.fn()
 const open = async () => {
-  render(<TelegramSetup settingsSaves={0} onSignedOut={() => {}} onSaved={onSaved} onDirty={() => {}} />)
+  render(<TelegramSetup onSignedOut={() => {}} onDirty={() => {}} />)
   await screen.findByText(/BotFather/)
 }
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement
@@ -51,7 +50,6 @@ const click = (name: RegExp) => fireEvent.click(screen.getByRole("button", { nam
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-  onSaved.mockReset()
 })
 
 describe("Telegram setup", () => {
@@ -101,11 +99,13 @@ describe("Telegram setup", () => {
     click(/Ajouter un sujet/)
     fireEvent.change(input(/Numéro du sujet/), { target: { value: "3" } })
     fireEvent.change(screen.getByLabelText(/Persona du sujet/), { target: { value: "budget" } })
+    fireEvent.change(input(/URL de l’interface web/), { target: { value: " https://bosco.example " } })
     click(/Enregistrer Telegram/)
-    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(await screen.findByText("Telegram enregistré.")).toBeTruthy()
     expect(writes()[0].body).toEqual({
       revision: "absent", enabled: true, owner_user_id: 4242, chat_id: 4242,
       forum: { chat_id: -100123, topics: [{ topic: 3, persona: "budget" }] },
+      web_url: "https://bosco.example",
     })
   })
 
@@ -213,27 +213,6 @@ describe("Telegram setup", () => {
     click(/Enregistrer Telegram/)
     expect(await screen.findByRole("button", { name: /Recharger/ })).toBeTruthy()
     expect(writes()[1].body).toMatchObject({ revision: "sha256:one", owner_user_id: 4242 })
-  })
-
-  it.each([
-    ["takes the new revision when the channel did not change", {}, "sha256:two"],
-    ["keeps the old revision when the channel changed", { owner_user_id: 9, chat_id: 9 }, "sha256:one"],
-  ])("after the other settings are saved, %s and keeps the edits", async (_, change, revision) => {
-    let state: unknown = CONFIGURED
-    serve(null, (call) => (call.method === "GET" ? { status: 200, body: state } : { status: 409, body: { code: "settings_changed", errors: [] } }))
-    const still = () => {}
-    const view = (saves: number) => <TelegramSetup settingsSaves={saves} onSignedOut={still} onSaved={onSaved} onDirty={still} />
-    const { rerender } = render(view(0))
-    await screen.findByText(/BotFather/)
-    fireEvent.change(input(/Identifiant du forum/), { target: { value: "-100999" } })
-    state = { ...CONFIGURED, revision: "sha256:two", ...change }
-    rerender(view(1))
-    await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(input(/Identifiant du forum/).value).toBe("-100999")
-    click(/Enregistrer Telegram/)
-    await waitFor(() => expect(writes()).toHaveLength(1))
-    expect(writes()[0].body).toMatchObject({ revision })
   })
 
   it("clears the topics when another forum is typed", async () => {

@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-use bosco_core::api::web::Diagnostic;
-use bosco_engine::RetentionSaved;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -12,9 +10,7 @@ use serde_json::{Map, Value, json};
 use super::{Change as Accepted, Content, Line, Prepared, Refused, Sheet};
 use crate::administration::Administration;
 use crate::persona_host::HostCore;
-use crate::settings::{
-    BackupsWriteOutcome, ConversationWriteOutcome, SettingsWriteOutcome, TimeZoneWriteOutcome,
-};
+use crate::settings::NotSaved;
 use crate::settings_tools::{
     DOCUMENTS, Document, broken, check, fits, left_out, shown, sound, warnings,
 };
@@ -150,60 +146,38 @@ impl Change {
         values.extend(self.changes);
         let mut request = Value::Object(values);
         request["revision"] = self.revision;
-        match document.id {
+        let saved = match document.id {
             "settings" => {
-                let telegram = crate::settings::read(&admin.config_dir)?.telegram;
                 let revision = request["revision"].take();
                 if let Some(values) = request.as_object_mut() {
                     values.remove("revision");
                 }
-                let request =
-                    json!({"revision": revision, "telegram": telegram, "auto_tasks": request});
-                match admin.settings(&of(request)?).await? {
-                    SettingsWriteOutcome::Applied(_) => Ok(()),
-                    SettingsWriteOutcome::Stale { .. } => Err(STALE.to_owned()),
-                    SettingsWriteOutcome::Refused(errors) => Err(said(errors)),
-                }
+                let request = json!({"revision": revision, "auto_tasks": request});
+                admin.settings(&of(request)?).await.map(drop)
             }
-            "timezone" => match admin.time_zone(&of(request)?).await? {
-                TimeZoneWriteOutcome::Applied(_) => Ok(()),
-                TimeZoneWriteOutcome::Stale { .. } => Err(STALE.to_owned()),
-                TimeZoneWriteOutcome::Refused(errors) => Err(said(errors)),
-            },
-            "conversations" => match admin.conversations(of(request)?).await? {
-                ConversationWriteOutcome::Applied(_) => Ok(()),
-                ConversationWriteOutcome::Stale { .. } => Err(STALE.to_owned()),
-                ConversationWriteOutcome::Refused(errors) => Err(said(errors)),
-                ConversationWriteOutcome::Unconfirmed => {
-                    Err("La relecture se change dans Administration.".to_owned())
-                }
-            },
+            "timezone" => admin.time_zone(&of(request)?).await,
+            "conversations" => admin.conversations(of(request)?).await.map(drop),
             "retention" => {
                 request["confirmed_runs"] = json!(self.runs.unwrap_or_default());
-                match admin.engine.save_retention(&of(request)?).await {
-                    Ok(RetentionSaved::Applied(_)) => Ok(()),
-                    Ok(RetentionSaved::Stale(_)) => Err(STALE.to_owned()),
-                    Ok(RetentionSaved::Unconfirmed(runs)) => Err(format!(
-                        "Ce sont maintenant {runs} exécutions qui seraient effacées : demandez une nouvelle proposition."
-                    )),
-                    Ok(RetentionSaved::Refused(errors)) => Err(said(errors)),
-                    Err(error) => Err(error.to_string()),
-                }
+                admin.retention(&of(request)?).await.map(drop)
             }
-            _ => match admin.backups(&of(request)?).await? {
-                BackupsWriteOutcome::Applied => Ok(()),
-                BackupsWriteOutcome::Stale { .. } => Err(STALE.to_owned()),
-                BackupsWriteOutcome::Refused(errors) => Err(said(errors)),
-            },
-        }
+            _ => admin.backups(&of(request)?).await,
+        };
+        saved.map_err(|why| match why {
+            NotSaved::Stale(_) => STALE.to_owned(),
+            NotSaved::Refused(errors) => {
+                let said: Vec<String> = errors.into_iter().map(|d| d.message).collect();
+                said.join(" ; ")
+            }
+            NotSaved::Unconfirmed => "La relecture se change dans Administration.".to_owned(),
+            NotSaved::WouldErase(runs) => format!(
+                "Ce sont maintenant {runs} exécutions qui seraient effacées : demandez une nouvelle proposition."
+            ),
+            NotSaved::Unreadable(why) | NotSaved::Failed(why) => why,
+        })
     }
 }
 
 fn of<T: DeserializeOwned>(request: Value) -> Result<T, String> {
     serde_json::from_value(request).map_err(|error| error.to_string())
-}
-
-fn said(errors: Vec<Diagnostic>) -> String {
-    let said: Vec<String> = errors.into_iter().map(|d| d.message).collect();
-    said.join(" ; ")
 }

@@ -4,10 +4,18 @@
 declare function acquireVsCodeApi(): {
   postMessage(message: unknown): void;
   /** What VS Code keeps of the page across reloads. */
-  getState(): { list?: boolean } | undefined;
-  setState(state: { list?: boolean }): void;
+  getState(): Kept | undefined;
+  setState(state: Kept): void;
 };
 export const vscode = acquireVsCodeApi();
+
+interface Kept {
+  /** The list beside a wide conversation. */
+  list?: boolean;
+  /** The editor's state goes with each message. */
+  attach?: boolean;
+}
+export const keep = (change: Kept) => vscode.setState({ ...vscode.getState(), ...change });
 
 interface Call {
   head: (response: Response) => void;

@@ -3,6 +3,7 @@
 // conversation on screen, which the language server is told of.
 
 import * as vscode from "vscode";
+import { buildEditorContext } from "./editorContext";
 import { openMcpAppPanel, serverMcpBackend } from "./mcpAppPanel";
 import type { ConversationBindingParams } from "./protocol";
 import type { Server } from "./server";
@@ -22,6 +23,8 @@ const TABS_KEY = "withnav.openTabs";
 const ROUTES = /^\/v1\/(sessions|models|agents|commands|waiting)(\/|$)/;
 /** Stands for "the server the page thinks it talks to": an address of anything else is refused. */
 const PAGE_ORIGIN = "http://nav.invalid";
+/** A selection being dragged changes many times a second. */
+const EDITOR_DEBOUNCE_MS = 200;
 
 export function registerChatPanel(
   context: vscode.ExtensionContext,
@@ -32,6 +35,14 @@ export function registerChatPanel(
   let view: vscode.WebviewView | undefined;
   let shown: string | undefined;
   const post = (message: unknown) => void view?.webview.postMessage(message);
+
+  // What the editor shows, for the box above the composer and the message it goes with.
+  const tellEditor = () => post({ type: "editor", block: buildEditorContext() });
+  let editorTimer: ReturnType<typeof setTimeout> | undefined;
+  const editorChanged = () => {
+    clearTimeout(editorTimer);
+    editorTimer = setTimeout(tellEditor, EDITOR_DEBOUNCE_MS);
+  };
 
   const show = (id: string | undefined, incarnation?: string) => {
     if (shown && shown !== id) bind({ sessionId: shown, focus: false });
@@ -72,6 +83,7 @@ export function registerChatPanel(
           case "ready":
             abortAll();
             post({ type: "init", workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null, tabs: context.workspaceState.get(TABS_KEY) });
+            tellEditor();
             break;
           case "fetch": {
             const controller = new AbortController();
@@ -109,6 +121,10 @@ export function registerChatPanel(
 
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(CHAT_VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.onDidChangeActiveTextEditor(editorChanged),
+    vscode.window.onDidChangeTextEditorSelection(editorChanged),
+    vscode.window.onDidChangeVisibleTextEditors(editorChanged),
+    vscode.window.tabGroups.onDidChangeTabs(editorChanged),
     ...Object.entries(PAGE_COMMANDS).map(([command, type]) => vscode.commands.registerCommand(command, () => post({ type }))),
   );
   return { restarted: () => post({ type: "restarted" }) };

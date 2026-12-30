@@ -19,6 +19,8 @@ import { EmptySession, Transcript } from "../components/Transcript";
 import { SessionClientContext } from "../session/client";
 import { useChat } from "../session/useChat";
 import { useChatScreen } from "../session/useChatScreen";
+import { withLines } from "../session/useSessionChat";
+import { readEditorContext } from "../lib/compose";
 import { vscode } from "./bridge";
 import { statusOf, type Status } from "./status";
 
@@ -35,6 +37,10 @@ interface Props {
   aside: HTMLElement | null;
   /** The runs (conversation and incarnation) whose bypass the Captain has already confirmed. */
   confirmed: Set<string>;
+  /** The block that says what the editor shows; `attach`: a message takes it along. */
+  editor?: string;
+  attach: boolean;
+  onAttach: (attach: boolean) => void;
   onSession: (id: string) => void;
   onNew: (agent?: string) => void;
   /** Nothing to mark on a tab whose conversation does not exist yet. */
@@ -43,7 +49,7 @@ interface Props {
   onAnswered: (restarts: number) => void;
 }
 
-export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, onSession, onNew, onStatus, onAnswered }: Props) {
+export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, editor, attach, onAttach, onSession, onNew, onStatus, onAnswered }: Props) {
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
   const created = useCallback((id: string) => {
@@ -185,7 +191,13 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
                 error={chat.error}
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={screen.toggleAgent}
-                onSend={chat.send}
+                notice={editor && (
+                  <label className="vsc-context" title="Send what the editor shows with each message">
+                    <input type="checkbox" checked={attach} onChange={(e) => onAttach(e.target.checked)} />
+                    <span>{readEditorContext(editor).context}</span>
+                  </label>
+                )}
+                onSend={(content, files) => chat.send(attach && editor ? withLines(content, [editor]) : content, files)}
                 onServerCommand={runServer}
                 onClientCommand={screen.clientCommand}
                 onStop={() => void chat.stop()}

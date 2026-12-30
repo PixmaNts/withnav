@@ -9,12 +9,19 @@ const noop = () => ({ dispose() {} });
 let provider;
 const commands = new Map();
 const panels = [];
+const listeners = {};
+const on = (name) => (fn) => ((listeners[name] = fn), noop());
 const vscode = {
   Uri: { joinPath: (base, ...parts) => [base, ...parts].join("/") },
   ViewColumn: { Active: -1, Beside: -2 },
-  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }] },
+  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }], asRelativePath: (uri) => uri.path.replace("/work/", "") },
   commands: { registerCommand: (name, run) => (commands.set(name, run), noop()) },
   window: {
+    visibleTextEditors: [],
+    tabGroups: { all: [], onDidChangeTabs: on("tabs") },
+    onDidChangeActiveTextEditor: on("editor"),
+    onDidChangeTextEditorSelection: on("selection"),
+    onDidChangeVisibleTextEditors: on("visible"),
     registerWebviewViewProvider: (_id, value) => ((provider = value), noop()),
     createWebviewPanel: () => {
       const panel = { webview: { postMessage: async () => true, onDidReceiveMessage: (fn) => ((panel.receive = fn), noop()) }, reveal() {}, onDidDispose: noop };
@@ -97,7 +104,7 @@ test("a ready page is given the workspace and the saved tabs, and what it sends 
   const { server } = await served(t);
   const page = open(server, { tabs: { sessions: ["A", null, "B"], active: 2 } });
   page.send({ type: "ready" });
-  assert.deepEqual(page.got, [{ type: "init", workspace: "/work", tabs: { sessions: ["A", null, "B"], active: 2 } }]);
+  assert.deepEqual(page.got.find((m) => m.type === "init"), { type: "init", workspace: "/work", tabs: { sessions: ["A", null, "B"], active: 2 } });
   page.send({ type: "tabs", tabs: { sessions: ["A", null, "C"], active: 2 } });
   assert.deepEqual(page.state.get("withnav.openTabs"), { sessions: ["A", null, "C"], active: 2 });
 });
@@ -254,4 +261,21 @@ test("the title bar's and the palette's commands reach the page, and package.jso
   // A right click deletes nothing: the list has its bin and its Delete key.
   const { contributes } = require("../package.json");
   assert.equal(JSON.stringify(contributes).includes("deleteSession"), false);
+});
+
+test("the page is told what the editor shows, when it is ready and when that changes", async (t) => {
+  const { server } = await served(t);
+  const page = open(server);
+  page.send({ type: "ready" });
+  assert.deepEqual(page.got.find((m) => m.type === "editor"), { type: "editor", block: undefined });
+  const position = { line: 8, character: 0 };
+  vscode.window.activeTextEditor = {
+    document: { uri: { scheme: "file", path: "/work/src/a.py", toString: () => "a" }, languageId: "python", isDirty: false, getText: () => "x = 1\n" },
+    selection: { isEmpty: false, active: position, start: position, end: { line: 14, character: 0 } },
+  };
+  t.after(() => (vscode.window.activeTextEditor = undefined));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  listeners.selection();
+  t.mock.timers.tick(200);
+  assert.match(page.got.at(-1).block, /^<editor-context>\nfocused: src\/a\.py .*\nselection: lines 9-14\n/);
 });

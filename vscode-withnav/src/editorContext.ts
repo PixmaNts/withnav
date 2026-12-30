@@ -10,35 +10,18 @@ const MAX_SELECTION_CHARS = 2000;
 /** Document schemes that are real files the Captain works on (not output panes). */
 const SCHEMES = new Set(["file", "untitled", "vscode-remote", "vscode-vfs"]);
 
-export interface EditorContext {
-  /** Block for the model, or undefined when no editor is open. */
-  block?: string;
-  /** Short label naming what the block carries. */
-  label: string;
-}
-
-interface Summary {
-  path?: string;
-  line?: number;
-  selection?: [number, number];
-  openCount: number;
-}
-
-/** Builds the editor-context block and its chip label from the current editor state. */
-export function buildEditorContext(): EditorContext {
+/** The editor-context block of the current editor state, or undefined when no editor is open. */
+export function buildEditorContext(): string | undefined {
   const focused = focusedEditor();
   const open = openFiles(focused);
-  if (!focused && open.length === 0) return { label: "No editor open" };
+  if (!focused && open.length === 0) return undefined;
 
   const lines: string[] = [OPEN];
-  const summary: Summary = { openCount: open.length };
   if (focused) {
     const document = focused.document;
     const cursor = focused.selection.active;
     const path = displayPath(document.uri);
     const traits = document.isDirty ? `${document.languageId}, unsaved` : document.languageId;
-    summary.path = path;
-    summary.line = cursor.line + 1;
     lines.push(`focused: ${path} (${traits}) line ${cursor.line + 1}, column ${cursor.character + 1}`);
 
     const selection = focused.selection;
@@ -48,7 +31,6 @@ export function buildEditorContext(): EditorContext {
       const end = selection.end.character === 0 && selection.end.line > selection.start.line
         ? selection.end.line
         : selection.end.line + 1;
-      summary.selection = [start, end];
       let text = document.getText(selection);
       const truncated = text.length > MAX_SELECTION_CHARS;
       if (truncated) text = text.slice(0, MAX_SELECTION_CHARS);
@@ -64,7 +46,7 @@ export function buildEditorContext(): EditorContext {
   const more = open.length > MAX_OPEN_FILES ? `, and ${open.length - MAX_OPEN_FILES} more` : "";
   lines.push(`open files (${open.length}): ${shown.join(", ")}${more}`);
   lines.push(CLOSE);
-  return { block: lines.join("\n"), label: chipLabel(summary) };
+  return lines.join("\n");
 }
 
 /** Last file editor the Captain used, kept while focus sits in an output or terminal pane. */
@@ -75,17 +57,6 @@ function focusedEditor(): vscode.TextEditor | undefined {
   if (active && SCHEMES.has(active.document.uri.scheme)) return (lastFocused = active);
   if (lastFocused && !lastFocused.document.isClosed && vscode.window.visibleTextEditors.includes(lastFocused)) return lastFocused;
   return (lastFocused = undefined);
-}
-
-function chipLabel(summary: Summary): string {
-  const files = summary.openCount === 1 ? "1 file open" : `${summary.openCount} files open`;
-  if (!summary.path) return files;
-  if (summary.selection) {
-    const [start, end] = summary.selection;
-    return `${summary.path}:${start === end ? start : `${start}-${end}`} selected`;
-  }
-  const at = summary.line ? `${summary.path}:${summary.line}` : summary.path;
-  return summary.openCount > 1 ? `${at} · ${files}` : at;
 }
 
 /** Open text files: the focused one, then other visible editors, then remaining tabs. */

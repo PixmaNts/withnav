@@ -767,3 +767,37 @@ it("brings the tab on screen into the strip's view", async () => {
   await fromHost({ type: "newSession" });
   expect(seen.at(-1)).toBe("New session");
 });
+
+const BLOCK = "<editor-context>\nfocused: src/a.py (python) line 9, column 1\nselection: lines 9-14\n```python\nx = 1\n```\nopen files (2): src/a.py, src/main.py\n</editor-context>";
+/** The text of each message that reached nav. */
+const texts = () => sent().map((c) => c.body.content[0].text);
+const attachBox = () => shown().querySelector<HTMLInputElement>(".vsc-context input");
+
+it("sends what the editor shows with a message while the box is ticked, and remembers the box", async () => {
+  await open();
+  await fromHost({ type: "editor", block: BLOCK });
+  expect(shown().querySelector(".vsc-context")!.textContent).toBe("src/a.py:9-14 selected");
+  await write("explain this");
+  expect(texts()).toEqual([`explain this\n\n${BLOCK}`]);
+  expect(shown().querySelector(".msg-captain")!.textContent).toContain("src/a.py:9-14 selected");
+  expect(shown().textContent).not.toContain("editor-context");
+
+  await click(attachBox());
+  await write("without it");
+  expect(texts().at(-1)).toBe("without it");
+
+  act(() => root!.unmount());
+  document.body.innerHTML = "";
+  host.posted.length = 0;
+  await open({ sessions: ["NEW"], active: 0 });
+  await fromHost({ type: "editor", block: BLOCK });
+  expect(attachBox()!.checked).toBe(false);
+});
+
+it("shows no box when no editor is open, and attaches nothing", async () => {
+  await open();
+  await fromHost({ type: "editor" });
+  expect(attachBox()).toBeNull();
+  await write("hello");
+  expect(texts()).toEqual(["hello"]);
+});

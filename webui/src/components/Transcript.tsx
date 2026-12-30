@@ -1,8 +1,8 @@
 import { Crew } from "./Crew";
-import { ArrowUp, CaretRight, Compass, TreeStructure } from "@phosphor-icons/react";
+import { ArrowUp, CaretRight, Compass, Paperclip, TreeStructure } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { McpAppDescriptor } from "../api/types";
-import { readDelegation } from "../lib/compose";
+import { readDelegation, readEditorContext } from "../lib/compose";
 import type { Item, Permission, SessionView, Turn } from "../session/reducer";
 import { Markdown } from "./Markdown";
 import { PermissionCard } from "./PermissionCard";
@@ -86,7 +86,8 @@ function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpen
   const words = useChatWords();
   switch (item.kind) {
     case "captain": {
-      const { delegated, text } = readDelegation(item.text);
+      const { delegated, text: said } = readDelegation(item.text);
+      const { text, context } = readEditorContext(said);
       return (
         <div className="msg-captain" data-found={found}>
           <div className="byline">
@@ -94,6 +95,7 @@ function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpen
             {item.skill ? ` · ${words.transcript.skill(item.skill)}` : ""}
           </div>
           {text && <Markdown text={text} />}
+          {context && <div className="msg-context"><Paperclip size={11} aria-hidden /> {context}</div>}
           {item.images && <Thumbnails images={item.images} />}
         </div>
       );

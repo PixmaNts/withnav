@@ -633,6 +633,10 @@ a:hover {
   background: linear-gradient(90deg, color-mix(in srgb, var(--mu) 10%, transparent), transparent);
   padding: 9px 12px;
 }
+.msg-context {
+  color: var(--mu);
+  font: 11px var(--font-mono);
+}
 .byline {
   color: var(--mu);
   font-size: 11px;

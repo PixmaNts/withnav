@@ -30,7 +30,7 @@ export interface Selection {
 }
 
 /** `content` with `lines` after its text, which they become when there is none. */
-function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
+export function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
   if (!lines.length) return content;
   const joined = lines.join("\n");
   const at = content.findIndex((block) => block.type === "text");

@@ -55,6 +55,8 @@ html body { padding: 0; font-size: var(--vscode-font-size); }
 .vsc-tab[data-shown] { visibility: visible; }
 .vsc-chat { display: flex; flex-direction: column; height: 100%; min-width: 0; }
 .vsc-chat .main { flex: 1; min-height: 0; }
+.vsc-context { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--mu); font-size: 11px; }
+.vsc-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* VS Code's thin sliders, not Chromium's arrowed bars. */
 html:root * { scrollbar-width: auto; scrollbar-color: auto; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }

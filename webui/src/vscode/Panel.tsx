@@ -10,7 +10,7 @@ import { DeleteSessionDialog, rootSessions, type DeleteSessionRequest } from "..
 import { sessionTitle } from "../lib/compose";
 import { useMediaQuery } from "../lib/drawer";
 import { plural } from "../lib/format";
-import { vscode } from "./bridge";
+import { keep, vscode } from "./bridge";
 import { Conversation } from "./Conversation";
 import { Sessions } from "./Sessions";
 import { Dot, type Status } from "./status";
@@ -70,12 +70,15 @@ export function Panel() {
   const toggleList = () => {
     if (wide) {
       setColumn(!column);
-      vscode.setState({ list: !column });
+      keep({ list: !column });
     } else setOver(!over);
     if (listed) return;
     void qc.invalidateQueries({ queryKey: queryKeys.sessions(panel?.workspace ?? "") });
     setFocus({ selector: ".vsc-list input" });
   };
+  /** The block that says what the editor shows now, and whether messages take it along. */
+  const [editor, setEditor] = useState<string>();
+  const [attach, setAttach] = useState(() => vscode.getState()?.attach !== false);
   const [picking, setPicking] = useState(false);
   const [deleting, setDeleting] = useState<DeleteSessionRequest | null>(null);
   const askToDelete = (id: string, title: string | null) => panel?.workspace && setDeleting({ workspace: panel.workspace, id, title });
@@ -118,7 +121,8 @@ export function Panel() {
       const saved: Saved | undefined = data.tabs;
       const tabs = (saved?.sessions?.length ? saved.sessions : [null]).map((id) => make(id));
       setPanel({ workspace: data.workspace, tabs, active: saved && tabs[saved.active] ? saved.active : 0 });
-    } else if (data?.type === "newSession") add(null);
+    } else if (data?.type === "editor") setEditor(data.block);
+    else if (data?.type === "newSession") add(null);
     else if (data?.type === "showSessions") toggleList();
     else if (data?.type === "deleteConversation") setPicking(true);
     else if (data?.type === "restarted") {
@@ -205,6 +209,12 @@ export function Panel() {
                 shown={tab === shown}
                 aside={aside}
                 confirmed={confirmed}
+                editor={editor}
+                attach={attach}
+                onAttach={(value) => {
+                  setAttach(value);
+                  keep({ attach: value });
+                }}
                 restarts={restarts}
                 onSession={(id) => change(tab.key, (t) => ({ ...t, id }))}
                 onStatus={(status) => setMarks((m) => ({ ...m, [tab.key]: status }))}

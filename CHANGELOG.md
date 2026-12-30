@@ -137,6 +137,9 @@ requests land in `develop`.
 
 ### Fixed
 
+- Bosco: when the connection drops or a gateway fails after a click, the page no longer says that it
+  failed: it may already be done, and says so. A message whose reply is lost stays typed and says it
+  may have left, before it is sent a second time. A refusal from Bosco keeps its words.
 - Bosco: the apps in service are tried again after another version is installed. Bosco compared a
   number that never changed from one release to the next, so they never were.
 - Bosco: a workflow step could never read a web page, as it waited for a rule nothing writes.

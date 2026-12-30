@@ -55,7 +55,7 @@ function problemMessage(body: unknown, status: number): string {
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await answered(method, path, body, signal)
   if (response.status === 204) return undefined as T
-  const text = await response.text()
+  const text = await response.text().catch((error: unknown) => { throw method === "GET" ? error : lost(response.status) })
   try { return (text ? JSON.parse(text) : undefined) as T } catch { return undefined as T }
 }
 

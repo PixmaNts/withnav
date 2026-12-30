@@ -217,6 +217,12 @@ describe("the cookie client's refusals", () => {
     expect((await client.list().catch((e) => e)).message).not.toContain("peut-être")
   })
 
+  it("says of a message accepted with a reply cut on the way that it may have left", async () => {
+    serve(() => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("cut")) }), { status: 202 }))
+    const error = await client.send("c1", [{ type: "text", text: "x" }]).then(() => null, (e: unknown) => e) as HttpError
+    expect(error.message).toContain("votre message est peut-être parti")
+  })
+
   it("reports an unreachable server as status 0", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network") }))
     const error = await client.list().catch((e) => e)

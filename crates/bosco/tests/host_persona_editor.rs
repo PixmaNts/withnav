@@ -5215,6 +5215,35 @@ fn done(chat: i64, topic: Option<i64>) -> (i64, Option<i64>, String) {
     (chat, topic, "done".to_owned())
 }
 
+// Given an answer longer than one Telegram message, holding a link
+// When it is sent to a forum topic
+// Then every part stays in the topic and asks for no link preview
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_answer_asks_for_no_link_preview_on_any_part() {
+    let bot = FakeBot::start().await;
+    let provider = MockServer::start().await;
+    let long = format!("https://example.com/ {}", "x".repeat(4500));
+    Mock::given(method("POST"))
+        .respond_with(support::text(&long))
+        .mount(&provider)
+        .await;
+    let host = Host::with_provider(provider, None).await;
+    host.telegram_file(&forum_file());
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    bot.queue(vec![forum_update(100, OWNER_ID, Some(3), "Long")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+
+    let parts = bot.send_bodies().await;
+    assert_eq!(parts.len(), 2);
+    for part in &parts {
+        assert_eq!(part["message_thread_id"], json!(3));
+        assert_eq!(part["link_preview_options"], json!({"is_disabled": true}));
+    }
+    let sent: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+    assert_eq!(sent, long);
+    host.personas.close().await;
+}
+
 // Given the owner's private chat and a forum whose topics 3, 5 and 7 are Budget's, Ops' and
 //   Shopper's, a fake Bot API and a scripted model
 // When the owner writes in topics 3 and 7, in the General topic and in the private chat, while

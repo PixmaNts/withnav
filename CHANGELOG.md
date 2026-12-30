@@ -36,6 +36,8 @@ requests land in `develop`.
   confirmation, and no « Rouvrir ». Automatic tasks never start such a task, even after a second
   stop or a blocked relaunch, or once you took it over and gave it back to a persona: you launch it, warned.
 - nav and Bosco: a turn whose conversation could not be saved says so instead of passing for kept.
+- **Bosco**: an answer sent on Telegram no longer asks for a preview of its links, which made
+  Telegram open them.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
 

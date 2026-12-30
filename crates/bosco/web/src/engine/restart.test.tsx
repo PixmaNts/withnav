@@ -45,6 +45,25 @@ describe("the restart button", () => {
     expect(calls.at(-1)).toBe('POST {"when":"idle"}')
   })
 
+  it("says a restart whose reply is lost may be under way", async () => {
+    vi.stubGlobal("fetch", async (_: string, init?: RequestInit) => {
+      if (init?.method === "POST") throw new TypeError("network")
+      return new Response(JSON.stringify(state()))
+    })
+    render(<RestartNote />)
+    await press("Redémarrer Bosco")
+    expect(screen.getByRole("alert").textContent).toContain("c’est peut-être déjà fait")
+  })
+
+  it("says a refused restart was not answered for", async () => {
+    vi.stubGlobal("fetch", async (_: string, init?: RequestInit) => init?.method === "POST"
+      ? new Response(JSON.stringify({ code: "forbidden" }), { status: 403, headers: { "content-type": "application/problem+json" } })
+      : new Response(JSON.stringify(state())))
+    render(<RestartNote />)
+    await press("Redémarrer Bosco")
+    expect(screen.getByRole("alert").textContent).toBe("Bosco n’a pas répondu. Vérifiez qu’il tourne, puis recommencez.")
+  })
+
   it("says in words why this Bosco cannot restart itself, and asks for nothing", async () => {
     host(() => state({ available: false, why: "platform" }))
     render(<RestartNote />)

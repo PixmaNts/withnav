@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
-import { EngineError, startRefusal, startWorkflow } from "./api"
+import { EngineError, orMaybeDone, startRefusal, startWorkflow } from "./api"
 
 /** « Lancer maintenant », for a scheduled workflow in service: one press, one run. */
 export function RunNow({ id, onStarted }: { id: string; onStarted: (run: string) => void }) {
@@ -14,7 +14,7 @@ export function RunNow({ id, onStarted }: { id: string; onStarted: (run: string)
       setSaid(started.already ? "Une exécution lancée à la main est déjà là." : "Lancé.")
       onStarted(started.runId)
     } catch (error) {
-      setSaid(startRefusal(error instanceof EngineError ? error.code : null))
+      setSaid(orMaybeDone(error, startRefusal(error instanceof EngineError ? error.code : null)))
     } finally { setBusy(false) }
   }
   return (

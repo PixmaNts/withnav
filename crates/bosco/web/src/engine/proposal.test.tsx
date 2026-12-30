@@ -150,7 +150,8 @@ describe("a proposal", () => {
   it.each([
     [{ status: 409, body: { code: "proposal_changed", errors: [] } }, /a changé depuis son affichage/],
     [{ status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "the disk is full" }] } }, /^Refusé\s: the disk is full$/],
-    [{ status: 502 }, /^Réponse non confirmée/],
+    [{ status: 502 }, /c’est peut-être déjà fait.*Voici son état\.$/],
+    [{ status: 500, body: { code: "internal", errors: [] } }, /^Réponse non confirmée \(internal\)/],
   ])("reads what Bosco says after %o, and sends the answer once", async (refusal, text) => {
     answer = refusal
     render(<Proposal id="proposal-1" />)
@@ -245,6 +246,24 @@ describe("a proposed MCP server", () => {
       { path: "/api/v1/admin/mcp-test", body: { url: SERVER.edit.url, headers: HELD } },
     ])
     expect(posted).toEqual([{ shown: "v2", choice: "accept", edited: { persona: "bosco", tools: ["browse", "click"] } }])
+  })
+
+  it("says a token whose reply is lost may be stored, reads the proposal again, and a lost try only that no answer came", async () => {
+    const page = globalThis.fetch
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path.endsWith("/secret")) { view = { ...SERVER, shown: "v2", edit: { ...SERVER.edit, headers: HELD } }; throw new TypeError("network") }
+      if (path.endsWith("/mcp-test")) throw new TypeError("network")
+      return page(path, init)
+    })
+    render(<Proposal id="proposal-1" />)
+    const shown = within(await screen.findByRole("article", { name: SERVER.summary }))
+    fireEvent.change(shown.getByLabelText("Jeton (en-tête Authorization)"), { target: { value: "typed-token" } })
+    fireEvent.click(button(shown, "Enregistrer dans le coffre"))
+    await waitFor(() => expect(shown.getByText(/c’est peut-être déjà fait/)).toBeTruthy())
+    await waitFor(() => expect(shown.getByLabelText("Remplacer le jeton enregistré (en-tête Authorization)")).toBeTruthy())
+    fireEvent.click(button(shown, "Tester"))
+    await waitFor(() => expect(shown.getByText("Pas de réponse de Bosco : réessayez.")).toBeTruthy())
+    expect(shown.queryByText(/Refusé/)).toBeNull()
   })
 
   it("says why the server cannot be reached, and cannot be accepted untried", async () => {

@@ -9,6 +9,8 @@ import { createChannel } from "../store"
 const drafts = new Map<string, ComposerDraft>()
 /** A conversation created from an unsaved one keeps that one's key. */
 const taken = new Map<string, string>()
+/** The drafts whose message may already have left: the warning stays as long as the text it is about. */
+const doubts = new Map<string, string>()
 /** How many times each unsaved identity was created: the next conversation under it starts with another key. */
 const made = new Map<string, number>()
 const channel = createChannel()
@@ -18,7 +20,12 @@ const subscribe = channel.subscribe
 export const composerDrafts: ComposerDrafts = {
   subscribe,
   read: (key) => drafts.get(key) ?? EMPTY_DRAFT,
-  write: (key, change) => { drafts.set(key, change(drafts.get(key) ?? EMPTY_DRAFT)); changed() },
+  write: (key, change) => {
+    const next = change(drafts.get(key) ?? EMPTY_DRAFT)
+    drafts.set(key, next)
+    if (!next.text && !next.files.length) doubts.delete(key)
+    changed()
+  },
   detach: (file) => {
     for (const [key, draft] of drafts) if (draft.files.includes(file)) drafts.set(key, { ...draft, files: draft.files.filter((f) => f !== file) })
     changed()
@@ -40,7 +47,15 @@ export function adoptDraft(persona: string, id: string, key: string) {
   changed()
 }
 
+/** Warns on the draft of the conversation `id`, wherever it is shown and whenever it is shown again. */
+export function warnDraft(persona: string, id: string, warning: string) {
+  doubts.set(draftKey(persona, id), warning)
+  changed()
+}
+export const useDraftWarning = (key: string) => useSyncExternalStore(subscribe, () => doubts.get(key))
+
 export function dropDraft(persona: string, id: string) {
+  doubts.delete(draftKey(persona, id))
   drafts.delete(draftKey(persona, id))
   changed()
 }

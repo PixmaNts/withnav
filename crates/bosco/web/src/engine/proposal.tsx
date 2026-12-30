@@ -6,7 +6,7 @@ import { typo } from "../display/values"
 import { Markdown } from "../lib/markdown"
 import type { AcpDeclared } from "./admin/acp-api"
 import { AgentForm, LIMITS, REASONS } from "./admin/acp-form"
-import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewScheduledTask, type ProposalView } from "./api"
+import { EngineError, answerProposal, getProposal, MAYBE_DONE, probe, reasonOf, type NewScheduledTask, type ProposalView } from "./api"
 import { McpConnect, type McpPicked } from "./mcp-connect"
 import { ScheduledTaskForm, refreshScheduledTasks } from "./scheduled-tasks"
 import { usePersonaIds } from "./persona-names"
@@ -71,7 +71,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
-        : why?.fields[0]?.message ? `Refusé : ${REASONS[why.fields[0].message] ?? why.fields[0].message}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
+        : why?.fields[0]?.message ? `Refusé : ${REASONS[why.fields[0].message] ?? why.fields[0].message}` : why?.unknown ? `${MAYBE_DONE} Voici son état.` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
     }
     // What happened is what Bosco says.
     await read()

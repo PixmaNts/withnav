@@ -221,6 +221,30 @@ describe("folders and order", () => {
     expect(d.queryByRole("alert", { hidden })).toBeNull()
   })
 
+  it("says that a refused change is not kept, with its code", async () => {
+    await open("taches")
+    const d = await organiser()
+    const answered = fetch
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => init?.method === "PUT"
+      ? new Response(JSON.stringify({ code: "invalid" }), { status: 422, headers: { "content-type": "application/problem+json" } })
+      : answered(input, init))
+    await press(d.getByRole("button", { name: "Descendre Budget", hidden }))
+    expect(d.getByRole("alert", { hidden }).textContent).toContain("Ce changement n’est pas enregistré (invalid).")
+  })
+
+  it("says that a change whose reply is lost may already be kept", async () => {
+    await open("taches")
+    const d = await organiser()
+    const answered = fetch
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PUT") throw new TypeError("network")
+      return answered(input, init)
+    })
+    await press(d.getByRole("button", { name: "Descendre Budget", hidden }))
+    expect(d.getByRole("alert", { hidden }).textContent).toContain("c’est peut-être déjà fait")
+    expect(d.getByRole("alert", { hidden }).textContent).not.toContain("pas enregistré")
+  })
+
   it("changes nothing for a move into, or onto, a folder that is gone", async () => {
     const { put, drop, step } = await import("./model")
     const bar = { items: [{ page: "a" }, { folder: "f", name: "F", pages: ["b"] }] }

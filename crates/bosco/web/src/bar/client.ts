@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { ask, EngineError, reasonOf } from "../engine/api"
+import { ask, EngineError, orMaybeDone, reasonOf } from "../engine/api"
 import type { Look } from "./looks"
 import type { Item } from "./model"
 
@@ -71,7 +71,7 @@ export function changeBar(change: (bar: KeptBar) => KeptBar): Promise<void> {
       emit({
         notice: conflict
           ? "Vos apps ont changé sur un autre appareil : voici leur état. Vos derniers changements ne sont pas enregistrés ; recommencez-les."
-          : `Ce changement n’est pas enregistré (${reasonOf(e)}).`,
+          : orMaybeDone(e, `Ce changement n’est pas enregistré (${reasonOf(e)}).`),
       })
     }
   })

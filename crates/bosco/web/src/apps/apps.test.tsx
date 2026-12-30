@@ -202,6 +202,17 @@ describe("a page of an app", () => {
     expect(sent.find((s) => s.path.endsWith("/press"))!.body).toMatchObject({ tool: "load", with: { file: "t1" } })
   })
 
+  it("says of a file whose upload reply is lost only that no answer came, as nothing is kept of it", async () => {
+    answers["/api/v1/app-files"] = () => new TypeError("network")
+    await open()
+    const page = (await screen.findByRole("heading", { level: 1 })).closest("[data-app]")!
+    fireEvent.drop(page, { dataTransfer: { files: [new File(["a;b"], "novembre.csv")], types: ["Files"] } })
+    const dialog = await popup("[role=dialog]")
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Importer", hidden })) })
+    expect((await dialog.findByRole("alert", { hidden })).textContent).toContain("Bosco n’a pas donné de réponse lisible (réseau).")
+    expect(sent.some((s) => s.path.endsWith("/press"))).toBe(false)
+  })
+
   it("keeps the last good display when a reading fails, and says of when it is", async () => {
     answers["/api/v1/apps/budget/view"] = () => ({ body: { version: 1, display: PAGE, at: "2026-12-20T06:30:00Z", error: "Traceback\nOSError: pas de réponse de a.example" } })
     await open()
@@ -231,6 +242,27 @@ describe("the trigger of an app", () => {
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Lancer maintenant" })) })
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Mettre en pause" })) })
     expect(sent.filter((s) => s.path.endsWith("/trigger")).map((s) => s.body)).toEqual([{ name: "digest", action: "run" }, { name: "digest", action: "pause" }])
+  })
+
+  it("says a refused trigger did nothing, and a view whose reading is lost that there is no answer", async () => {
+    answers["/api/v1/apps"] = list({})
+    answers["/api/v1/apps/budget/trigger"] = () => ({ status: 409, body: { code: "paused", errors: [] } })
+    answers["/api/v1/apps/budget/view"] = () => new TypeError("network")
+    await open()
+    const section = await screen.findByRole("region", { name: "Déclencheurs" })
+    await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Lancer maintenant" })) })
+    const said = () => document.body.textContent!
+    expect(said()).toContain("Bosco a refusé cette demande (paused). Rien n’a été fait.")
+    expect(said()).toContain("Bosco n’a pas donné de réponse lisible (réseau).")
+  })
+
+  it("says a trigger whose reply is lost may already be done", async () => {
+    answers["/api/v1/apps"] = list({})
+    answers["/api/v1/apps/budget/trigger"] = () => new TypeError("network")
+    await open()
+    const section = await screen.findByRole("region", { name: "Déclencheurs" })
+    await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Lancer maintenant" })) })
+    await waitFor(() => expect(document.body.textContent).toContain("c’est peut-être déjà fait"))
   })
 
   it("reads its views again once a run has ended", async () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { PauseIcon, PlayIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { getWorkflowPause, reasonOf, setWorkflowPaused, type WorkflowPauseState } from "./api"
+import { EngineError, getWorkflowPause, MAYBE_DONE, reasonOf, setWorkflowPaused, type WorkflowPauseState } from "./api"
 import { dateTimeFr } from "./owner-zone"
 
 /**
@@ -18,7 +18,7 @@ export function WorkflowPause({ id }: { id: string }) {
     setBusy(true); setNotice("")
     try { setState(await request()) }
     catch (e) {
-      setNotice(`${failed} : ${reasonOf(e)}.`)
+      setNotice(e instanceof EngineError && e.unknown ? MAYBE_DONE : `${failed} : ${reasonOf(e)}.`)
     } finally { setBusy(false) }
   }, [])
   const read = useCallback(() => ask(() => getWorkflowPause(id), "Lecture de la pause échouée"), [ask, id])

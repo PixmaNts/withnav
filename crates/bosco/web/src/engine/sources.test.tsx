@@ -122,6 +122,19 @@ describe("the HTTP sources list", () => {
     expect(section.querySelector("[data-sources-note]")!.textContent).toContain("Source source.prices arrêtée.")
   })
 
+  it("says a stop whose reply is lost may already be done", async () => {
+    stubPage({ value: false })
+    const answered = fetch
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") throw new TypeError("network")
+      return answered(input, init)
+    })
+    render(<EngineWorkflows proposals={[]} />)
+    const prices = await waitFor(() => document.querySelector<HTMLElement>('[data-source-id="source.prices"]')!.closest<HTMLElement>("[data-source-id]")!)
+    fireEvent.click(within(prices).getByRole("button", { name: "Arrêter" }))
+    await waitFor(() => expect(document.querySelector("[data-sources-note]")!.textContent).toContain("c’est peut-être déjà fait"))
+  })
+
   it("on a stale generation reloads the list and says so", async () => {
     const stopped = { value: false }
     const calls = stubPage(stopped, 409)

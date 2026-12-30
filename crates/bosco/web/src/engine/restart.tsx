@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { ask } from "./api"
+import { ask, orMaybeDone } from "./api"
 
 /** The one sentence for a change that waits for a restart. */
 const RESTART = "Redémarrez Bosco pour appliquer ce changement."
@@ -33,7 +33,7 @@ type Step = { at: "idle" } | { at: "asking"; state: State } | { at: "going"; fro
  */
 function RestartButton({ reload = () => window.location.reload() }: { reload?: () => void }) {
   const [step, setStep] = useState<Step>({ at: "idle" })
-  const failed = () => setStep({ at: "refused", text: "Bosco n’a pas répondu. Vérifiez qu’il tourne, puis recommencez." })
+  const failed = (e: unknown) => setStep({ at: "refused", text: orMaybeDone(e, "Bosco n’a pas répondu. Vérifiez qu’il tourne, puis recommencez.") })
 
   const go = (state: State, when: "now" | "idle") =>
     call("POST", { when }).then(

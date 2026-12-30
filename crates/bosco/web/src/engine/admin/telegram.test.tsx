@@ -272,4 +272,74 @@ describe("Telegram setup", () => {
     expect((screen.getByRole("button", { name: /Détecter/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText(/désactivez Telegram/i)).toBeTruthy()
   })
+
+  /** The gateway's 502, after Bosco may have received the request; `stored` is what a read then finds. */
+  const lose = (stored: object, lost: (call: Call) => boolean = (call) => call.method !== "GET") => {
+    let reached = false
+    serve(CONFIGURED, (call) => {
+      if (lost(call)) { reached = true; return { status: 502 } }
+      return reached && call.method === "GET" ? { status: 200, body: stored } : undefined
+    })
+  }
+  const maybeSaved = () => screen.findByText(/peut-être eu lieu. La configuration vient d’être relue/)
+
+  it("after a lost reply to a save, says it may be saved and shows what is stored", async () => {
+    lose({ ...CONFIGURED, revision: "sha256:two", web_url: "https://bosco.example" })
+    await open()
+    fireEvent.change(input(/URL de l’interface web/), { target: { value: "https://bosco.example " } })
+    click(/Enregistrer Telegram/)
+    expect(await maybeSaved()).toBeTruthy()
+    expect(input(/URL de l’interface web/).value).toBe("https://bosco.example")
+    expect(screen.queryByText(/Refusé/)).toBeNull()
+  })
+
+  it("keeps the typed values when a lost save left the file as it was", async () => {
+    lose(CONFIGURED)
+    await open()
+    fireEvent.change(input(/Votre identifiant Telegram/), { target: { value: "5" } })
+    click(/Enregistrer Telegram/)
+    expect(await maybeSaved()).toBeTruthy()
+    expect(input(/Votre identifiant Telegram/).value).toBe("5")
+  })
+
+  it("after a lost reply to a new token, says it may be saved and reads its state again", async () => {
+    lose({ ...CONFIGURED, token: { ...CONFIGURED.token, source: "environment", editable: false } })
+    await open()
+    fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
+    click(/Enregistrer le jeton/)
+    expect(await maybeSaved()).toBeTruthy()
+    expect(screen.getByText(/ne serait pas utilisé/)).toBeTruthy()
+    expect(screen.queryByText(/Refusé/)).toBeNull()
+  })
+
+  it("after a lost reply to a token removal, says it may be done and reads its state again", async () => {
+    lose({ ...CONFIGURED, token: EMPTY.token })
+    await open()
+    click(/Supprimer le jeton/)
+    click(/Confirmer la suppression/)
+    expect(await maybeSaved()).toBeTruthy()
+    expect(screen.getByText("Aucun jeton pour l’instant.")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Supprimer le jeton|Confirmer la suppression/ })).toBeNull()
+  })
+
+  it("after a lost reply to a confirmed token change, no longer offers to confirm it", async () => {
+    serve(CONFIGURED, (call) => (call.path === "/api/v1/admin/telegram/token"
+      ? { status: 409, body: { code: "secret_in_use", errors: [{ code: "server", path: "", message: "boite" }] } }
+      : call.path.endsWith("?confirm=true") ? { status: 502 } : undefined))
+    await open()
+    fireEvent.change(input(/Jeton du bot/), { target: { value: TOKEN } })
+    click(/Enregistrer le jeton/)
+    await screen.findByText(/serveur MCP boite/)
+    click(/Continuer quand même/)
+    expect(await maybeSaved()).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Continuer quand même/ })).toBeNull()
+  })
+
+  it.each([["a connection test", /Tester la connexion/], ["a detection", /Détecter/]])("says %s got no answer, not that it was refused", async (_, button) => {
+    lose(CONFIGURED)
+    await open()
+    click(button)
+    expect(await screen.findByText("Pas de réponse de Bosco : réessayez.")).toBeTruthy()
+    expect(screen.queryByText(/Refusé/)).toBeNull()
+  })
 })

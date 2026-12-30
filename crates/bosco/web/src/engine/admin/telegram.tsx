@@ -81,9 +81,23 @@ export function TelegramSetup({ onDirty }: {
     setErrors({})
     setDraft({ ...draft, ...patch })
   }
-  const run = (where: "token" | "channel" | "test" | "detect", action: () => Promise<void>) => {
+  // `adopt` takes what is read again after a lost reply to a write; a test or a detection writes nothing.
+  const run = (where: "token" | "channel" | "test" | "detect", action: () => Promise<void>, adopt?: (next: AdminTelegramState) => void) => {
     setSaid(null)
-    return write(action, (error, moved) => {
+    const lost = async () => {
+      if (!adopt) return setSaid({ where, bad: true, text: "Pas de réponse de Bosco : réessayez." })
+      let reread = ""
+      try {
+        adopt(await getAdminTelegram())
+        reread = " La configuration vient d’être relue."
+      } catch { /* what is stored stays unknown */ }
+      setSaid({ where, bad: true, text: `Issue inconnue : la réponse s’est perdue, l’enregistrement a peut-être eu lieu.${reread} Vérifiez avant de recommencer.` })
+    }
+    const answered = () => action().catch((error: unknown) => {
+      if (!(error instanceof EngineError) || !error.unknown) throw error
+      return lost()
+    })
+    return write(answered, (error, moved) => {
       if (moved) return
       if (error instanceof EngineError && error.fields.length > 0) {
         const placed: Record<string, string> = {}
@@ -95,27 +109,27 @@ export function TelegramSetup({ onDirty }: {
   }
 
   // A token stored or removed leaves the channel's draft as typed.
-  const adoptToken = (next: AdminTelegramState) => {
+  const readToken = (next: AdminTelegramState) => {
     // Only what the token decides: another revision here would let the next save overwrite an unseen change.
     setState({ ...state, token: next.token, channel_running: next.channel_running, start_problem: next.start_problem })
-    setToken("")
     setConfirmRemoval(false)
+    setAsked(null)
   }
   // Something else may name the token: the change is then asked about, and sent again confirmed.
   const changeToken = (change: (confirmed: boolean) => Promise<TelegramTokenApplied>, done: string, confirmed: boolean) => run("token", async () => {
     try {
       const next = await change(confirmed)
-      adoptToken(next)
+      readToken(next)
+      setToken("")
       const refused = [...new Set((next.not_in_service ?? []).map((r) => `${r.server ?? "déclarations"} (${r.why})`))]
       setSaid(refused.length > 0
         ? { where: "token", bad: true, text: `${done} Non mis en service : ${refused.join(" ; ")}.` }
         : { where: "token", bad: false, text: done })
-      setAsked(null)
     } catch (error) {
       if (!(error instanceof EngineError) || error.code !== "secret_in_use") throw error
       setAsked({ text: secretUsers(error), go: () => void changeToken(change, done, true) })
     }
-  })
+  }, readToken)
   const storeToken = () => changeToken((confirmed) => storeTelegramToken(token, confirmed), "Jeton enregistré dans le coffre.", false)
   const removeToken = () => changeToken(removeTelegramToken, "Jeton enregistré supprimé.", false)
 
@@ -139,7 +153,8 @@ export function TelegramSetup({ onDirty }: {
       })
       show(next)
       setSaid({ where: "channel", bad: false, text: "Telegram enregistré." })
-    })
+    // A file that did not change keeps what was typed.
+    }, (next) => { if (next.revision !== state.revision) show(next) })
   }
 
   const test = () => run("test", async () => {

@@ -57,7 +57,8 @@ export function toolLine(call: ToolCall, words: ChatWords["tools"] = NAV_WORDS.t
   else if (call.status === "interrupted") meta = words.interrupted;
   else if (call.status === "error" && !meta) meta = words.failed;
   const source = m.permission_gate?.source;
-  const approval = source === "instinct" ? words.instinct
+  // The server writes `flow` for the instinct flow; `instinct` is in the older conversations.
+  const approval = source === "flow" || source === "instinct" ? words.instinct
     : source === "metacognition" ? words.metacognition
     : source === "captain" || source === "driver" ? words.captain : "";
   if (approval) meta = meta ? `${meta} · ${approval}` : approval;

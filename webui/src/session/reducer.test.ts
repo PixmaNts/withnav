@@ -396,6 +396,17 @@ it("says who allowed a call, as told before the call or after it", () => {
   expect(toolLine(view.tools.c2!).meta).toContain("auto · instinct");
 });
 
+it("says the flow allowed a call, from the note the server writes for it", () => {
+  // As `approval` in agent/authorize.rs writes it: the source is `flow`, never `instinct`.
+  const permission_gate = { policy_version: 3, source: "flow", reason: null, rule_id: null, effect: null, flow_verdict: "allow", floor: null, truncated: false, approved_by: "flow" };
+  const view = reduceAll(emptyView(), [
+    { seq: 1, kind: "turn.start", payload: { turn_id: "T" } },
+    { seq: 2, kind: "tool.pre_call", payload: { tool_call_id: "c", name: "bash", args: { command: "ls" }, permission_gate } },
+    { seq: 3, kind: "tool.post_call", payload: { tool_call_id: "c", name: "bash", status: "ok", metadata: { exit_code: 0, approved_by: "flow", permission_gate } } },
+  ] as Envelope[]);
+  expect(toolLine(view.tools.c!).meta).toContain("auto · instinct");
+});
+
 /** What the server keeps of arguments too long to review: a head, a marker, a tail. */
 const shortened = (args: object) => {
   const text = JSON.stringify(args);

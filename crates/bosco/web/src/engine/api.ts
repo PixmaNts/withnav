@@ -37,7 +37,7 @@ export type EngineTask = {
   after?: TaskDependency[]
   /** The outside agent the task was entrusted to; `mode` and `version` are what it said of itself. */
   agent?: { id: string; name: string; mode_wanted: string; mode?: string; version?: string }
-  /** An attempt cut short may have acted outside, and none has run to its end since; absent unless set. */
+  /** An attempt cut short may have acted outside, and none has succeeded since; absent unless set. */
   may_have_sent?: boolean
   revision: number
 }

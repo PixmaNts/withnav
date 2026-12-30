@@ -359,6 +359,21 @@ impl Host {
         revision: u64,
         call: Option<bool>,
     ) {
+        let end = bosco_engine::DelegationEnd::Cancelled {
+            reason: "The owner requested a stop.".into(),
+            evidence: Vec::new(),
+        };
+        self.attempt(id, claim, revision, call, end).await;
+    }
+
+    async fn attempt(
+        &self,
+        id: &str,
+        claim: bosco_engine::OwnerClaim,
+        revision: u64,
+        call: Option<bool>,
+        end: bosco_engine::DelegationEnd,
+    ) {
         let key = format!("{id}-{revision}");
         let lease = Duration::from_secs(60);
         let (lock, started) = self
@@ -382,10 +397,6 @@ impl Host {
                     .unwrap()
             );
         }
-        let end = bosco_engine::DelegationEnd::Cancelled {
-            reason: "The owner requested a stop.".into(),
-            evidence: Vec::new(),
-        };
         self.engine
             .close_delegated_task(id, &lock, generation, end)
             .await
@@ -825,6 +836,30 @@ async fn a_second_stop_that_sent_nothing_does_not_reopen_the_task() {
     assert_eq!(reopened.status(), StatusCode::CONFLICT);
     host.set_auto_tasks("bosco", true).await;
     assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given a persona task stopped after it may have sent something, relaunched and blocked before
+//   anything left
+// When the owner puts it back to do, with automatic tasks on
+// Then automatic tasks leave it to do: nothing has succeeded since the send
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_relaunch_keeps_a_task_that_may_have_sent_from_starting_by_itself() {
+    let host = Host::new().await;
+    let id = host.new_task("Send the order", "", "persona:bosco").await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(false))
+        .await;
+    let blocked = bosco_engine::DelegationEnd::Blocked {
+        reason: "A permission is missing.".into(),
+        evidence: Vec::new(),
+    };
+    host.attempt(&id, bosco_engine::OwnerClaim::Relaunch, 2, None, blocked)
+        .await;
+    let reopened = host.patch_task(&id, 4, json!({"state":"todo"})).await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+    host.set_auto_tasks("bosco", true).await;
+    assert!(!host.state.start_auto_task().await);
+    assert_eq!(host.task_detail(&id).await["auto_hold"], "may_have_sent");
     host.personas.close().await;
 }
 

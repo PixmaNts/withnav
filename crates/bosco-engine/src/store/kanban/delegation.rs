@@ -177,6 +177,16 @@ pub(in crate::store) fn task_interruption(
     }))
 }
 
+/// A task that succeeded settles what its earlier cut attempts may have sent: they count as
+/// completed from then on. A blocked end does not.
+fn settle_cut_attempts(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE delegation_attempt SET outcome='completed' WHERE task_id=?1 AND ended_at IS NOT NULL",
+        [task],
+    )?;
+    Ok(())
+}
+
 fn close_attempt(
     tx: &Transaction<'_>,
     task: &str,
@@ -412,8 +422,9 @@ fn start_from_locked(
 }
 
 /// Whether an attempt of task `$task` that did not run to its end had made a call that may act
-/// outside, such as a send, with no attempt run to its end since. Every attempt counts, not the
-/// last alone: one stopped before any call leaves the earlier send just as open to a second time.
+/// outside, such as a send, with no attempt succeeding since ([`settle_cut_attempts`]). Every
+/// attempt counts, not the last alone: one stopped or blocked before any call leaves the earlier
+/// send just as open to a second time.
 macro_rules! may_have_sent {
     ($task:literal) => {
         concat!(
@@ -421,9 +432,7 @@ macro_rules! may_have_sent {
              JOIN delegation_attempt_call c ON c.task_id=a.task_id AND c.generation=a.generation
              WHERE a.task_id=",
             $task,
-            " AND a.outcome<>'completed' AND c.read_only=0 AND c.outcome IS NOT 'not_started'
-             AND NOT EXISTS(SELECT 1 FROM delegation_attempt l WHERE l.task_id=a.task_id
-                 AND l.generation>a.generation AND l.outcome='completed'))"
+            " AND a.outcome<>'completed' AND c.read_only=0 AND c.outcome IS NOT 'not_started')"
         )
     };
 }
@@ -923,6 +932,9 @@ impl Store {
                         None => outcome,
                     });
                 }
+            }
+            if close.target == TaskState::Done {
+                settle_cut_attempts(tx, &close.task_id)?;
             }
             let evidence = serde_json::Value::from(evidence).to_string();
             tx.execute(

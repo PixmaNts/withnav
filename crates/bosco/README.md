@@ -507,7 +507,7 @@ per persona per UTC hour; a committed start counts even if its conversation then
 
 A failed persona task is never retried automatically, and neither is one stopped after a call
 that may act outside (any call that is not read-only and did leave, whatever it answered): both are
-relaunched, not reopened. Every attempt cut short since the last one that ran to its end counts.
+relaunched, not reopened. Every attempt cut short counts until a later one succeeds; a blocked one does not lift it.
 The board never starts such a task by itself, however it came back to `todo` (the hold reason
 `may_have_sent`): the owner launches it, warned. The board and its detail offer « Relancer »
 only when it is an ordinary persona task with no required rights, its persona is served, and every

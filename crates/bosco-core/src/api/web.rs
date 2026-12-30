@@ -211,7 +211,7 @@ pub struct TaskItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<TaskAgent>,
     /// An attempt that did not run to its end had made a call that may act outside, such as a
-    /// send, and none has run to its end since; the board never starts such a task by itself.
+    /// send, and none has succeeded since; the board never starts such a task by itself.
     /// Absent unless set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub may_have_sent: bool,

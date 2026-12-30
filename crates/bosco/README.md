@@ -157,15 +157,14 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   seals a value: the next steps print the exact `systemd-creds encrypt --user` command for each
   missing credential (the vault key from `vault.key`, deleted only after `bosco vault
   status` under the service reports it unlocked), and warn, naming only the variable, when the
-  env file holds an uncommented secret line. It refuses to write through a symbolic link out of
-  `$XDG_CONFIG_HOME`, and never runs `systemctl`; it also prints
+  env file holds an uncommented secret line. It never runs `systemctl`; it also prints
   `systemctl --user daemon-reload`, `systemctl --user enable --now bosco`,
   `loginctl enable-linger $USER` to keep it running after logout, `journalctl --user -u
   bosco` for its logs. An existing unit is replaced only with `--force`.
   The unit passes `--listen`, `--public-origin` and `--trusted-proxy` to `serve`; those left out are
-  kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
-  the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
-  option stands, an option unknown here) leaves the unit as it is and says which options to give.
+  kept from the unit being replaced, and `--from-settings` writes neither of the last two. A unit
+  holding a line this command would not write (changed or added by hand) is left as it is, and those
+  lines are shown: put additions in a drop-in (`systemctl --user edit bosco`).
 - `serve` writes an error or a warning that comes back word for word within a minute once, then
   once an hour for as long as it lasts.
 - `ask` asks one question in a new session with the model `config.json` assigns to the

@@ -18,12 +18,11 @@ bare `403 origin`. With Nginx's defaults, a conversation stream did not even beg
 - **The command line wins, each option on its own.** A wrong public address locks the page out, so the
   way back cannot depend on the page. For the same reason a wrong value in the file is refused by
   `serve` alone, not by the commands that repair it, and an option replaces it without reading it.
-- **`install-service --force` keeps the options of the unit it replaces**, the listen address and those
-  written by hand included. They are read as systemd reads them: spaces around `=`, quotes, escapes,
-  continued lines. What the unit alone does not tell (a variable, a specifier, a shell, an option unknown
-  here) refuses the replacement and names the options to give: a public address dropped or altered in
-  silence locks the owner out. `--from-settings` drops both settings: otherwise the page could never take
-  over again.
+- **`install-service --force` keeps the options of the unit it replaces**, the listen address
+  included: a public address dropped or altered in silence locks the owner out. Only the unit's own
+  form is read. A unit holding any line the command would not write refuses the replacement and shows
+  it, so nothing added by hand is lost. `--from-settings` drops both settings: otherwise the page could
+  never take over again.
 - **Forwarded headers are read only from a trusted address**, by one function whose result goes with
   the request. The list is walked from the right, past trusted addresses; what cannot be read stops
   the walk at the last proxy known, and never hides what a proxy added after it. A range that covers every address is refused.

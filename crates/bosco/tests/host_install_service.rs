@@ -336,7 +336,8 @@ fn install_service_refuses_an_existing_unit_until_forced() {
     let config_home = xdg_root(&root, "xdg");
     let unit_path = config_home.join("systemd/user/bosco.service");
     let env_path = config_home.join("bosco/env");
-    write_file(&unit_path, b"[Unit]\nDescription=old\n", 0o644);
+    let written = "[Unit]\nAfter=network-online.target\n";
+    write_file(&unit_path, written.as_bytes(), 0o644);
     let home = home_with_provider(root.path(), "bosco-home");
     let home_abs = std::path::absolute(&home).unwrap();
 
@@ -345,10 +346,7 @@ fn install_service_refuses_an_existing_unit_until_forced() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("already exists"), "{stderr}");
     assert!(stderr.contains("--force"), "{stderr}");
-    assert_eq!(
-        std::fs::read_to_string(&unit_path).unwrap(),
-        "[Unit]\nDescription=old\n"
-    );
+    assert_eq!(std::fs::read_to_string(&unit_path).unwrap(), written);
     assert!(!env_path.exists(), "a refusal writes nothing else");
 
     let forced = install(&home, &config_home, &["--force"]);
@@ -454,28 +452,6 @@ fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {
     assert_eq!(std::fs::read_link(&pointer).unwrap(), Path::new("0.2.0"));
 }
 
-// Given a home whose `bin/current` is a regular file
-// When `install-service` runs
-// Then it refuses, names the file, and writes no unit
-#[test]
-fn install_service_refuses_a_launch_pointer_that_is_not_a_symlink() {
-    let root = tempfile::tempdir().unwrap();
-    let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "bosco-home");
-    let home_abs = std::path::absolute(&home).unwrap();
-    write_file(&home_abs.join("bin/current"), b"not a link", 0o644);
-
-    let output = install(&home, &config_home, &[]);
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("bin/current exists and is not a symlink"),
-        "{stderr}"
-    );
-    assert!(!config_home.join("systemd/user/bosco.service").exists());
-}
-
 /// The unit's `ExecStart` after `serve`.
 fn serve_line(config_home: &Path) -> String {
     let unit = std::fs::read_to_string(config_home.join("systemd/user/bosco.service")).unwrap();
@@ -538,51 +514,20 @@ fn install_service_sets_and_keeps_the_public_address_and_the_trusted_proxies() {
         serve_options(&config_home),
         "--public-origin https://bosco.example --trusted-proxy ::1"
     );
-    run(&["--force", "--from-settings"]);
-    assert_eq!(serve_options(&config_home), "");
+    run(&["--force", "--from-settings", "--listen", "127.0.0.1:9000"]);
+    assert_eq!(serve_line(&config_home), "--listen 127.0.0.1:9000");
+    run(&["--force"]);
+    assert_eq!(serve_line(&config_home), "--listen 127.0.0.1:9000");
 }
 
-// Given a unit whose options were written by hand, in the forms systemd accepts
-// When `install-service --force` is run
-// Then they are kept
-#[test]
-fn install_service_keeps_options_written_by_hand() {
-    let root = tempfile::tempdir().unwrap();
-    let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "bosco-home");
-    let unit = config_home.join("systemd/user/bosco.service");
-    for options in [
-        "--public-origin=https://bosco.example --trusted-proxy=127.0.0.1",
-        "\"--public-origin\" 'https://bosco.example' --trusted-proxy \"127.0.0.1\"",
-        "--public-origin https://bosco.example \\\n  --trusted-proxy 127.0.0.1",
-    ] {
-        let text = format!(
-            "[Service]\nExecStart=/x/bosco --home \"/a b\" serve --listen 127.0.0.1:8711 {options}\n"
-        );
-        write_file(&unit, text.as_bytes(), 0o644);
-        let output = install(&home, &config_home, &["--force"]);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            serve_options(&config_home),
-            "--public-origin https://bosco.example --trusted-proxy 127.0.0.1",
-            "{options}"
-        );
-    }
-}
-
-// Given wrong options, or an existing unit that holds one
+// Given wrong options
 // When `install-service` runs
-// Then it refuses, names the option and leaves the unit as it was
+// Then it refuses, names the option and writes no unit
 #[test]
 fn install_service_refuses_a_wrong_public_address_or_proxy() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
     let home = home_with_provider(root.path(), "bosco-home");
-    let unit = config_home.join("systemd/user/bosco.service");
     for (option, value) in [
         ("--public-origin", "https://bosco.example/app"),
         ("--trusted-proxy", "0.0.0.0/0"),
@@ -590,161 +535,137 @@ fn install_service_refuses_a_wrong_public_address_or_proxy() {
         let output = install(&home, &config_home, &[option, value]);
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains(option));
-        assert!(!unit.exists());
-
-        let text = format!("[Service]\nExecStart=/x/bosco serve {option} {value}\n");
-        write_file(&unit, text.as_bytes(), 0o644);
-        let output = install(&home, &config_home, &["--force"]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(option));
-        assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
-        // The right one on the command line replaces it.
-        let right = if option == "--public-origin" {
-            "https://bosco.example"
-        } else {
-            "127.0.0.1"
-        };
-        let output = install(&home, &config_home, &["--force", option, right]);
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(serve_options(&config_home), format!("{option} {right}"));
-        std::fs::remove_file(&unit).unwrap();
+        assert!(!config_home.join("systemd/user/bosco.service").exists());
     }
 }
 
-/// What systemd says of `unit`, whose program must not exist; `None` on a machine without systemd,
-/// where only what `install-service` makes of the unit is checked. GitHub's machines have it.
-fn systemd_says(unit: &Path) -> Option<String> {
-    let verified = Command::new("systemd-analyze")
-        .args(["--user", "verify"])
-        .arg(unit)
-        .env("LC_ALL", "C")
-        .output();
-    if std::env::var_os("GITHUB_ACTIONS").is_some() {
-        assert!(verified.is_ok(), "systemd-analyze: {verified:?}");
-    }
-    Some(String::from_utf8_lossy(&verified.ok()?.stderr).into_owned())
-}
-
-// Given units whose `ExecStart` is written in the forms systemd accepts
-// When `install-service --force` is run without options, then with some
-// Then the address, the public address and the proxies are kept as systemd reads them, each one
-//   given on the command line replacing its own
-#[test]
-fn reinstall_reads_the_unit_as_systemd_does() {
-    let root = tempfile::tempdir().unwrap();
-    let config = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "bosco-home");
-    let unit = config.join("systemd/user/bosco.service");
-    let kept = "--listen 100.64.0.10:9000 --public-origin https://site.example --trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
-    let plain = "--trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
-    for line in [
-        format!(
-            r#"ExecStart = /x/bosco serve "--public-origin=https://site.example" --listen=100.64.0.10:9000 {plain}"#
-        ),
-        format!(
-            r"  ExecStart=/x/bosco --home=/y serve --listen 100.64.0.10:9\x3000 --public-origin https://site\x2eexample {plain}"
-        ),
-        format!(
-            r#"ExecStart=-/x/bosco --home '/a "b' serve --public-ori"gin" https://site\056exampl\u0065 --listen 100.64.0.10:9000 {plain}"#
-        ),
-        format!(
-            "ExecStart=/x/bosco --home %h/bosco serve \\\n# a comment\n; another\n  --listen 100.64.0.10:9000 \\\n  --public-origin https://site.example {plain}"
-        ),
-        format!(
-            "ExecStart=/x/other serve --listen 1.2.3.4:5\nExecStart=\n[Install]\nExecStart=/x/none\n[Service]\nExecStart=@/x/bosco name serve --listen 100.64.0.10:9000 --public-origin https://site.example {plain}"
-        ),
-        format!(
-            "Environment=A=b\\\\\nExecStart=/x/bosco serve --listen 100.64.0.10:9000 --public-origin https://site.example {plain} --home ${{HOME}}/y\r"
-        ),
-    ] {
-        write_file(&unit, format!("[Service]\n{line}\n").as_bytes(), 0o644);
-        if let Some(said) = systemd_says(&unit) {
-            // It names the program it does not find, and has nothing else to say of the line.
-            assert!(
-                said.contains("Command /x/bosco is not executable") || line.contains("=-"),
-                "{said}"
-            );
-            assert!(
-                !said.contains("escape") && !said.contains("quoting"),
-                "{said}"
-            );
-        }
-        let output = install(&home, &config, &["--force"]);
-        assert!(output.status.success(), "{line}\n{output:?}");
-        assert_eq!(serve_line(&config), kept, "{line}");
-    }
-    let run = |options: &[&str]| {
-        let output = install(&home, &config, &[&["--force"], options].concat());
-        assert!(output.status.success(), "{output:?}");
-        serve_line(&config)
-    };
-    assert_eq!(
-        run(&["--listen", "127.0.0.1:8000"]),
-        kept.replace("100.64.0.10:9000", "127.0.0.1:8000")
-    );
-    assert_eq!(run(&["--from-settings"]), "--listen 127.0.0.1:8000");
-}
-
-// Given units systemd starts with options that cannot be known from the unit, or that it refuses
+// Given a unit the command wrote, in a home whose path systemd needs quoted, then changed by hand
 // When `install-service --force` is run
-// Then nothing is written, and the message quotes the line and names the options to give; giving
-//   them all is enough
+// Then nothing is written and the message shows what would be lost; a credential sealed since the
+//   unit was written is not a change
 #[test]
-fn reinstall_refuses_a_unit_it_cannot_read_with_certainty() {
+fn reinstall_keeps_a_unit_the_owner_changed() {
     let root = tempfile::tempdir().unwrap();
-    let config = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "bosco-home");
-    let unit = config.join("systemd/user/bosco.service");
-    for line in [
-        "ExecStart=/x/bosco serve $OPTIONS",
-        "ExecStart=/x/bosco serve --public-origin ${ORIGIN}",
-        "ExecStart=/x/bosco serve --public-origin https://%H.example",
-        "ExecStart=/x/bosco $HOME_OPTION serve",
-        r"ExecStart=/x/bosco serve --public-origin https://a\qb.example",
-        r"ExecStart=/x/bosco serve --public-origin https://a\x2",
-        "ExecStart=/x/bosco serve \"--public-origin https://site.example",
-        "ExecStart=/bin/sh -c 'exec /x/bosco serve --public-origin https://site.example'",
-        "ExecStart=/x/bosco serve --public-origin",
-        "ExecStart=/x/bosco serve --public-origin https://a.example --public-origin https://b.example",
-        "ExecStart=/x/bosco serve --a-later-option",
-        "ExecStart=/x/bosco serve\nExecStart=/x/bosco serve --listen 127.0.0.1:9000",
-        "ExecStart=/x/bosco serve ; /x/other",
-        "ExecStart=|/x/bosco serve",
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "my bosco home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    let public = ["--public-origin", "https://bosco.example"];
+    assert!(install(&home, &config_home, &public).status.success());
+    write_file(
+        &config_home.join("bosco/credentials/host-token.cred"),
+        b"sealed",
+        0o600,
+    );
+    assert!(install(&home, &config_home, &["--force"]).status.success());
+    let written = std::fs::read_to_string(&unit).unwrap();
+    assert!(
+        written.contains("serve --listen 127.0.0.1:8711 --public-origin https://bosco.example\n")
+    );
+    assert!(written.contains("LoadCredentialEncrypted="), "{written}");
+    assert!(install(&home, &config_home, &["--force"]).status.success());
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), written);
+
+    for (from, to, shown) in [
+        (
+            "Type=simple",
+            "Type=simple\nEnvironment=A=b",
+            "Environment=A=b",
+        ),
+        ("Type=simple", "Type=simple\n# mine", "# mine"),
+        ("RestartSec=5", "RestartSec=10", "RestartSec=10"),
+        (
+            "WantedBy=",
+            "LoadCredentialEncrypted=mine:/etc/mine.cred\nWantedBy=",
+            "mine:/etc/mine.cred",
+        ),
+        (
+            "--listen 127.0.0.1:8711",
+            "--listen=127.0.0.1:8711",
+            "--listen=127.0.0.1:8711",
+        ),
+        ("serve --listen", "serve $OPTIONS --listen", "$OPTIONS"),
+        (
+            "serve --listen",
+            "serve --a-later-option --listen",
+            "--a-later-option",
+        ),
+        ("ExecStart=", "ExecStart=/usr/bin/nice ", "/usr/bin/nice"),
+        (
+            "bosco.example",
+            "bosco.example \\\n  --trusted-proxy ::1",
+            "--trusted-proxy ::1",
+        ),
     ] {
-        let text = format!("[Service]\n{line}\n");
-        write_file(&unit, text.as_bytes(), 0o644);
-        let output = install(&home, &config, &["--force"]);
-        assert!(!output.status.success(), "{line}");
+        let changed = written.replacen(from, to, 1);
+        write_file(&unit, changed.as_bytes(), 0o644);
+        let output = install(&home, &config_home, &["--force"]);
+        assert!(!output.status.success(), "{to}");
         let said = String::from_utf8_lossy(&output.stderr);
-        for part in [
-            "--listen",
-            "--public-origin",
-            "--trusted-proxy",
-            "--from-settings",
-        ] {
-            assert!(said.contains(part), "{line}: {said}");
-        }
-        let shown = line.lines().last().unwrap().split_once('=').unwrap().1;
-        assert!(said.contains(shown), "{line}: {said}");
-        assert_eq!(std::fs::read_to_string(&unit).unwrap(), text);
+        assert!(said.contains(shown), "{to}: {said}");
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
     }
-    for options in [
-        &["--listen", "127.0.0.1:9000", "--from-settings"][..],
-        &[
-            "--listen",
-            "127.0.0.1:9000",
-            "--public-origin",
-            "https://site.example",
-            "--trusted-proxy",
-            "127.0.0.1",
-        ],
-    ] {
-        write_file(
-            &unit,
-            b"[Service]\nExecStart=/x/bosco serve $OPTIONS\n",
-            0o644,
+}
+
+// Given a unit that loads one more credential from Bosco's own folder, added by hand
+// When `install-service --force` is run
+// Then it is shown and kept; a line Bosco wrote for a credential whose file is gone is not
+#[test]
+fn reinstall_keeps_a_credential_added_to_bosco_s_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "bosco-home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    let credentials = config_home.join("bosco/credentials");
+    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    assert!(install(&home, &config_home, &[]).status.success());
+    let written = std::fs::read_to_string(&unit).unwrap();
+
+    let added = format!(
+        "LoadCredentialEncrypted=mine:{}",
+        credentials.join("mine.cred").display()
+    );
+    let changed = written.replace("Restart=on", &format!("{added}\nRestart=on"));
+    write_file(&unit, changed.as_bytes(), 0o644);
+    let output = install(&home, &config_home, &["--force"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&added));
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
+
+    write_file(&unit, written.as_bytes(), 0o644);
+    std::fs::remove_file(credentials.join("host-token.cred")).unwrap();
+    assert!(install(&home, &config_home, &["--force"]).status.success());
+    let unit = std::fs::read_to_string(&unit).unwrap();
+    assert!(!unit.contains("LoadCredentialEncrypted="), "{unit}");
+}
+
+// Given a unit an earlier release wrote for `--home <folder>/`, which kept the trailing slash
+// When `install-service --force` is run
+// Then it is replaced, unless another line of it was changed
+#[test]
+fn reinstall_takes_a_unit_written_with_a_trailing_slash_on_the_home() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "bosco-home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    assert!(install(&home, &config_home, &[]).status.success());
+    let written = std::fs::read_to_string(&unit).unwrap();
+    let home_abs = std::path::absolute(&home).unwrap().display().to_string();
+    let earlier = written
+        .replace(&format!("({home_abs})"), &format!("({home_abs}/)"))
+        .replace(
+            &format!("--home {home_abs} "),
+            &format!("--home {home_abs}/ "),
         );
-        let output = install(&home, &config, &[&["--force"], options].concat());
+    assert_eq!(earlier.len(), written.len() + 2, "{earlier}");
+
+    for given in [home.clone(), home.join("")] {
+        write_file(&unit, earlier.as_bytes(), 0o644);
+        let output = install(&given, &config_home, &["--force"]);
         assert!(output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), written);
     }
+    let changed = earlier.replace("RestartSec=5", "RestartSec=10");
+    write_file(&unit, changed.as_bytes(), 0o644);
+    assert!(!install(&home, &config_home, &["--force"]).status.success());
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
 }

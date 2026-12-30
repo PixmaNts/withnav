@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -114,25 +114,13 @@ fn backup_snapshots_sqlite_databases_everywhere_and_writes_private_modes() {
     drop(config_db);
 }
 
-// Given a symlinked `$XDG_CONFIG_HOME/systemd`, and separately a home path containing a space and
-//   a dollar sign
+// Given a home path containing a space and a dollar sign
 // When `install-service` runs
-// Then it refuses to write through the symlink, and otherwise writes the unit with the env file's
-//   real absolute path and escapes `$` in ExecStart
+// Then it writes the unit with the env file's real absolute path and escapes `$` in ExecStart
 #[test]
-fn install_service_stays_inside_xdg_config_and_escapes_the_unit() {
+fn install_service_escapes_the_unit() {
     let root = tempfile::tempdir().unwrap();
     let p = |s: &str| root.path().join(s);
-    for dir in ["a", "xdg", "outside"] {
-        fs::create_dir_all(p(dir)).unwrap();
-    }
-    symlink("../outside", p("xdg/systemd")).unwrap();
-    let refused = run(root.path(), &["--home", "a", "install-service"]);
-    assert!(!refused.status.success());
-    assert!(!p("outside/user").exists());
-    assert!(!p("outside/bosco").exists());
-
-    fs::remove_file(p("xdg/systemd")).unwrap();
     fs::create_dir_all(p("home $USER")).unwrap();
     let installed = run(root.path(), &["--home", "home $USER", "install-service"]);
     assert!(
@@ -151,10 +139,6 @@ fn install_service_stays_inside_xdg_config_and_escapes_the_unit() {
     let escaped_home = p("home $USER").display().to_string().replace('$', "$$");
     let expected = format!(
         "ExecStart=\"{escaped_home}/bin/current/bosco\" --home \"{escaped_home}\" serve --listen 127.0.0.1:8711\n"
-    );
-    assert!(
-        !p("a/bin").exists(),
-        "the refused install created no launch pointer"
     );
     assert!(unit.contains(&expected), "{unit}\nexpected:\n{expected}");
 }

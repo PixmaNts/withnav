@@ -27,7 +27,53 @@ const MAX_SHOWN: usize = 80;
 /// The task turns of one persona in service, by session. Kept while it is served, so that a
 /// conversation never gains the owner's presence later.
 #[derive(Debug, Default)]
-pub struct TaskTurns(Mutex<BTreeMap<String, Arc<TaskTurn>>>);
+pub struct TaskTurns {
+    turns: Mutex<BTreeMap<String, Arc<TaskTurn>>>,
+    /// The calls of the owner's own conversations, by session.
+    owners: Mutex<BTreeMap<String, Calls>>,
+}
+
+/// The MCP calls of one conversation or task turn that may act: those on their way, by call id,
+/// and those no answer came to, each as its tool and arguments.
+#[derive(Debug, Default)]
+struct Calls {
+    sent: BTreeMap<String, (String, serde_json::Value)>,
+    unanswered: Vec<(String, serde_json::Value)>,
+}
+
+/// Whether a call of `tool` left without an answer may have changed something.
+pub(crate) fn may_have_acted(tool: &str, only_reads: bool) -> bool {
+    tool.starts_with("mcp__") && !only_reads
+}
+
+impl Calls {
+    fn departs(&mut self, call_id: &str, query: &GateQuery<'_>) {
+        if may_have_acted(query.tool, query.only_reads) {
+            let call = (query.tool.to_owned(), query.args.clone());
+            self.sent.insert(call_id.to_owned(), call);
+        }
+    }
+
+    /// The tool of the call `call_id` when no answer came to it. A call that succeeds settles
+    /// the doubt on the same one.
+    fn finished(&mut self, call_id: &str, result: &ToolResult) -> Option<&str> {
+        let call = self.sent.remove(call_id)?;
+        if result.unanswered {
+            self.unanswered.push(call);
+            return self.unanswered.last().map(|(tool, _)| tool.as_str());
+        }
+        if result.status == ToolStatus::Ok {
+            self.unanswered.retain(|held| *held != call);
+        }
+        None
+    }
+
+    fn unanswered(&self, tool: &str, args: &serde_json::Value) -> bool {
+        self.unanswered
+            .iter()
+            .any(|(held, with)| held == tool && with == args)
+    }
+}
 
 impl TaskTurns {
     /// Makes `session` a task turn, before its first prompt: nobody answers it.
@@ -39,13 +85,37 @@ impl TaskTurns {
                 ..Work::default()
             })),
         });
-        lock(&self.0).insert(session.to_owned(), Arc::clone(&turn));
+        lock(&self.turns).insert(session.to_owned(), Arc::clone(&turn));
         turn
     }
 
     /// The task turn `session` is or was; `None` for the owner's conversation.
     pub(crate) fn get(&self, session: &str) -> Option<Arc<TaskTurn>> {
-        lock(&self.0).get(session).cloned()
+        lock(&self.turns).get(session).cloned()
+    }
+
+    /// Notes a call about to leave the owner's conversation.
+    pub(crate) fn departs(&self, query: &GateQuery<'_>) {
+        if let Some(id) = query.call_id {
+            let mut owners = lock(&self.owners);
+            let calls = owners.entry(query.session.to_owned()).or_default();
+            calls.departs(id, query);
+        }
+    }
+
+    /// The result of a call of the owner's conversation `session`.
+    pub(crate) fn finished(&self, session: &str, call_id: &str, result: &ToolResult) {
+        if let Some(calls) = lock(&self.owners).get_mut(session) {
+            calls.finished(call_id, result);
+        }
+    }
+
+    /// Whether this very call left the owner's conversation `session` and nothing says what
+    /// came of it.
+    pub(crate) fn unanswered(&self, session: &str, tool: &str, args: &serde_json::Value) -> bool {
+        lock(&self.owners)
+            .get(session)
+            .is_some_and(|calls| calls.unanswered(tool, args))
     }
 }
 
@@ -120,11 +190,9 @@ impl TaskTurn {
     /// Whether this very call left once in this turn and nothing says what came of it.
     pub(crate) fn unanswered(&self, query: &GateQuery<'_>) -> bool {
         query.call_id.is_some()
-            && lock(&self.work).as_ref().is_some_and(|work| {
-                work.unanswered
-                    .iter()
-                    .any(|(tool, args)| tool == query.tool && args == query.args)
-            })
+            && lock(&self.work)
+                .as_ref()
+                .is_some_and(|work| work.calls.unanswered(query.tool, query.args))
     }
 
     /// Writes down a call about to leave, in the journal and in the turn; `false` when the
@@ -140,9 +208,8 @@ impl TaskTurn {
                 let what = command_of(query.args).unwrap_or_default();
                 let command = format!("{} : {what}", query.tool);
                 work.running.insert(id.to_owned(), command);
-            } else if query.tool.starts_with("mcp__") && !query.only_reads {
-                let call = (query.tool.to_owned(), query.args.clone());
-                work.sent.insert(id.to_owned(), call);
+            } else {
+                work.calls.departs(id, query);
             }
         }
         true
@@ -194,10 +261,8 @@ struct Refused {
 #[derive(Default)]
 struct Work {
     opening: Opening,
-    /// The MCP calls that may act on their way, by call id: the tool and its arguments.
-    sent: BTreeMap<String, (String, serde_json::Value)>,
-    /// Those that got no answer: never sent again in this turn.
-    unanswered: Vec<(String, serde_json::Value)>,
+    /// Its calls that may act: one that got no answer is never sent again in this turn.
+    calls: Calls,
     refused: Vec<Refused>,
     /// A call was refused and nothing has succeeded since.
     stuck: bool,
@@ -226,12 +291,13 @@ impl Work {
 
     fn finished(&mut self, call_id: &str, result: &ToolResult) {
         self.stuck &= result.status != ToolStatus::Ok;
-        if let Some(call) = self.sent.remove(call_id)
-            && result.unanswered
-        {
-            let unknown = (call.0.clone(), "résultat inconnu".to_owned(), String::new());
+        if let Some(tool) = self.calls.finished(call_id, result) {
+            let unknown = (
+                tool.to_owned(),
+                "résultat inconnu".to_owned(),
+                String::new(),
+            );
             self.ran.push(unknown);
-            self.unanswered.push(call);
         }
         let message = result.error.as_ref().map_or("", |e| e.message.as_str());
         if self.refused.len() > MAX_REFUSALS {

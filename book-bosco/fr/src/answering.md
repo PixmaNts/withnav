@@ -45,6 +45,8 @@ Lisez ce que le persona veut faire, puis choisissez.
 
 Sur Telegram, les boutons sont « Autoriser une fois », « Toujours » et « Refuser ». Un appel trop long pour un message, ou qui contient des caractères cachés, ne peut qu’être refusé de là : autorisez-le dans la page.
 
+**Un appel resté sans réponse.** Un outil qui agit, comme un envoi de mail, peut faire son travail sans que la réponse revienne. Si le persona veut refaire le même appel dans cette conversation, Bosco vous demande, même avec « Toujours autoriser » : vérifiez d’abord que ce n’est pas déjà fait. Après un redémarrage de Bosco, il ne s’en souvient plus.
+
 ## Répondre à un workflow
 
 Dans « Aujourd’hui », cliquez sur « Voir la demande ».

@@ -1214,7 +1214,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   (`crates/bosco/src/task_turns.rs`), from its opening to the outcome of its task: what its
   calls are judged against, their journal, the refusals, the calls left unanswered. The persona
   in service holds them (`TaskTurns`, beside its folder's `Confinement`), so a moved folder
-  leaves them as they are. `grants.rs` only decides what may run.
+  leaves them as they are. `grants.rs` only decides what may run. `TaskTurns` also holds, in
+  memory, the unanswered calls of the owner's conversations: the same call again is a question
+  (`ToolGate::doubt`), where a task turn is refused it.
 
 - `agent_delegate` (`crates/bosco/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
   outside agent: no group grants it, Bosco's header `agents: [id]` does, read live

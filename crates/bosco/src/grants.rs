@@ -30,7 +30,9 @@ use withnav_harness::tools::{ToolResult, path_key};
 use withnav_harness::tools::secret::REQUEST_SECRET_TOOL;
 
 use crate::personas::{FILE_TOOLS, OUTSIDE_TOOLS, Persona};
-use crate::task_turns::{CANNOT_GO_ON, MAX_REFUSALS, Standing, TaskTurn, TaskTurns, command_of};
+use crate::task_turns::{
+    CANNOT_GO_ON, MAX_REFUSALS, Standing, TaskTurn, TaskTurns, command_of, may_have_acted,
+};
 
 /// Where a persona's grants are read: native tool names and MCP wire names
 /// (`mcp__<server>__<tool>`), exactly as the model calls them. Read at every check, so a
@@ -372,9 +374,13 @@ impl GrantGate {
         Arc::new(Self { persona: None })
     }
 
+    fn turns(&self) -> Option<&TaskTurns> {
+        Some(&self.persona.as_ref()?.served.as_ref()?.tasks)
+    }
+
     /// The task turn `session` is or was.
     fn task(&self, session: &str) -> Option<Arc<TaskTurn>> {
-        self.persona.as_ref()?.served.as_ref()?.tasks.get(session)
+        self.turns()?.get(session)
     }
 }
 
@@ -399,6 +405,11 @@ impl ToolGate for GrantGate {
         }
         let mut verdict = policy.rights(query, task.as_ref().map(|task| task.standing()));
         if verdict == GateVerdict::Run && query.point == GatePoint::Dispatch {
+            if task.is_none()
+                && let Some(turns) = self.turns()
+            {
+                turns.departs(query);
+            }
             if task.as_ref().is_some_and(|task| !task.departs(query)) {
                 verdict =
                     GateVerdict::Refuse("the delegated tool call could not be recorded".into());
@@ -469,7 +480,24 @@ impl ToolGate for GrantGate {
         // PostCall's session is the same permission_session used by the dispatch gate.
         if let Some(task) = self.task(session) {
             task.finished(call_id, result);
+        } else if let Some(turns) = self.turns() {
+            turns.finished(session, call_id, result);
         }
+    }
+
+    fn unanswered_note(&self, tool: &str, only_reads: bool) -> Option<&'static str> {
+        may_have_acted(tool, only_reads).then_some(
+            "It may have been done: do not make this call again without checking that it was not",
+        )
+    }
+
+    // A task turn has nobody to ask: `check` refuses it the same call.
+    fn doubt(&self, session: &str, tool: &str, args: &serde_json::Value) -> Option<String> {
+        self.turns()?.unanswered(session, tool, args).then(|| {
+            "Cet appel a peut-être déjà été fait : il est parti une première fois et aucune \
+             réponse n’est venue. Vérifiez avant. « Une fois » le refait, « Refuser » l’arrête."
+                .to_owned()
+        })
     }
 
     fn offers(&self, query: &GateQuery<'_>) -> bool {

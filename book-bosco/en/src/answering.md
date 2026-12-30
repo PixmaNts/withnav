@@ -45,6 +45,8 @@ Read what the persona wants to do, then choose.
 
 On Telegram, the buttons are **« Autoriser une fois »** (allow once), **« Toujours »** (always) and « Refuser ». A call too long for one message, or one that holds hidden characters, can only be refused from there: allow it in the page.
 
+**A call left without an answer.** A tool that acts, such as one that sends a mail, may do its work and its answer never come back. If the persona wants to make the same call again in that conversation, Bosco asks you, even under **« Toujours autoriser »**: check first that it is not already done. After Bosco restarts, it no longer remembers this.
+
 ## Answer a workflow
 
 In « Aujourd’hui », click « Voir la demande ».

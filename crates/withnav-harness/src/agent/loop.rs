@@ -2006,13 +2006,20 @@ async fn run_until_answered(
     let mut sent = 0;
     loop {
         let cancel = actor.cancel.child_token();
-        let result = actor
+        let mut result = actor
             .registry
             .dispatch(&call.name, call.args.clone(), cancel, cx)
             .await?;
         sent += 1;
         let again = actor.host.gate.as_ref().filter(|_| result.unanswered);
         let Some(pause) = again.and_then(|gate| gate.leaves_again(only_reads, sent)) else {
+            if let Some(note) = again.and_then(|gate| gate.unanswered_note(&call.name, only_reads))
+            {
+                result.output = format!("{}. {note}", result.output);
+                if let Some(error) = &mut result.error {
+                    error.message.clone_from(&result.output);
+                }
+            }
             return Ok(result);
         };
         tokio::select! {

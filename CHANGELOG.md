@@ -6,6 +6,12 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Bosco**: a tool call that may have acted and got no answer is no longer made again without you. The
+  persona reads that it may have been done; if it makes the same call again in that conversation, Bosco
+  asks you, even under « Toujours autoriser ». Until Bosco restarts.
+
 ## [0.16.1] - 2026-12-30
 
 **Bosco 0.16.1 does not read the data of 0.16.0.** It refuses to start on it, leaves it untouched, and

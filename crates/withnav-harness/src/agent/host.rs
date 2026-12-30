@@ -208,6 +208,18 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// What the model reads after the words of a call that got no answer and does not leave
+    /// again; `None` leaves the tool's words alone.
+    fn unanswered_note(&self, _tool: &str, _only_reads: bool) -> Option<&'static str> {
+        None
+    }
+
+    /// Why this very call is the Captain's to allow whatever allows it, because it may already
+    /// have been made: the question's reason. `None`: the decision stands.
+    fn doubt(&self, _session: &str, _tool: &str, _args: &serde_json::Value) -> Option<String> {
+        None
+    }
+
     /// Observes a tool result before the runtime publishes it. A result can
     /// represent a refusal or cancellation, not necessarily a dispatched call.
     fn tool_finished(&self, _session: &str, _call_id: &str, _result: &crate::tools::ToolResult) {}

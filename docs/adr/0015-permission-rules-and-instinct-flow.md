@@ -133,7 +133,9 @@ For each tool call, in this order:
    tool may declare a call that acts on nothing outside as progressing
    (`Tool::repeat_is_progress`): it counts as a repeat only when its result repeats, or from the
    tenth call; an assistant's owner had been asked five times in one answer for a tool that reads
-   the next batch each time. No tool of `nav` declares it.
+   the next batch each time. No tool of `nav` declares it. A host may hold a call the same way
+   without any repeat (`ToolGate::doubt`): it asks, whatever rule allows it. Bosco does for a
+   call that may already have been made and got no answer; `nav` has no such host.
 6. **Free read or temporary write**: a `read`, `grep` or `glob` inside the readable roots, or a
    native `write`/`edit` inside a temporary directory unless a written `ask` rule covers it, runs
    without the flow. Today the rules are

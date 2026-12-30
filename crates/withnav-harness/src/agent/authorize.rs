@@ -582,6 +582,21 @@ pub(super) async fn authorize_bound(
             Verdict::Run { .. } => {}
         }
     }
+    // A call that may already have been made is held as a loop is: asked once, never under a
+    // saved rule nor by a review.
+    if !matches!(decision.verdict, Verdict::Deny { .. })
+        && let Some(reason) = actor
+            .host
+            .gate
+            .as_ref()
+            .and_then(|gate| gate.doubt(&actor.permission_session, &call.name, &call.args))
+    {
+        decision.trace.doom_loop = true;
+        decision.verdict = Verdict::AskCaptain {
+            reason,
+            always: Vec::new(),
+        };
+    }
     match decision.verdict.clone() {
         Verdict::Run { approved_by } => {
             // A read inside the roots that no rule looked at was not decided
@@ -661,7 +676,7 @@ pub(super) async fn authorize_bound(
             // The scores behind the question, so that the card explains itself.
             request.reason = match flow_trace(&decision)
                 .map(|trace| decisions::trace_summary(&trace))
-                .filter(|scores| !scores.is_empty())
+                .filter(|scores| !scores.is_empty() && !decision.trace.doom_loop)
             {
                 Some(scores) => format!("{reason} (scores: {scores})"),
                 None => reason,

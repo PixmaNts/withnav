@@ -3422,6 +3422,12 @@ async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>)
         .with_priority(1)
         .mount(&model)
         .await;
+    reaching_shopper(mcp, model).await
+}
+
+/// A host whose Shopper holds `bash`, `fetch` and two tools of `mcp`, a call to which waits one
+/// second for its answer.
+async fn reaching_shopper(mcp: &MockServer, model: MockServer) -> Host {
     let declared = json!({"searxng": {"type": "http", "url": format!("{}/mcp", mcp.uri()),
         "call_timeout_ms": 1000}});
     let shopper = include_str!("../assets/personas/shopper.md").replace(
@@ -3544,6 +3550,79 @@ async fn a_send_with_no_answer_is_not_sent_again_by_a_task() {
     host.personas.close().await;
 }
 
+// Given a tool that may act, allowed by a written rule, and a server that leaves the first call
+//   without an answer
+// When the owner's conversation makes that call, then the same one again
+// Then the model reads that it may have been done, and the same call asks the owner: nothing leaves
+//   when he refuses, it leaves when he allows it, and once answered the rule rules again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_with_no_answer_asks_before_it_leaves_again() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&mcp)
+        .await;
+    let host = reaching_shopper(&mcp, support::scripted_model().await).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let id = host.create("shopper").await;
+    let send = format!("call {} un", support::SEARCH_WIRE);
+    let read = host.turn_all("shopper", &id, &send).await;
+    let read = tool_result(read.last().unwrap());
+    assert!(read.contains("may have been done"), "{read}");
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+
+    for (decision, left) in [("reject", 1), ("allow_once", 2), ("", 3)] {
+        let cursor = service
+            .session_summary(id.parse().unwrap())
+            .await
+            .unwrap()
+            .current_seq;
+        let sent = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": send}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let events = host.until_turn_end("shopper", &id, cursor).await;
+        let asked = events
+            .iter()
+            .find(|e| e["kind"] == "permission.requested")
+            .map(|e| &e["payload"]);
+        if decision.is_empty() {
+            assert!(asked.is_none(), "{asked:?}");
+        } else {
+            let asked = asked.expect("the same call asks the owner");
+            let reason = asked["reason"].as_str().unwrap();
+            assert!(reason.contains("peut-être déjà été fait"), "{reason}");
+            assert!(asked["always_label"].is_null(), "{asked}");
+            assert_eq!(
+                support::calls(&mcp).await.len(),
+                left - usize::from(left > 1)
+            );
+            host.answer_questions("shopper", &id, events, decision)
+                .await;
+        }
+        assert_eq!(support::calls(&mcp).await.len(), left, "{decision}");
+    }
+    host.personas.close().await;
+}
+
 // Given a scheduled task whose model calls a tool its server declares as only reading
 // When the server leaves its first call without an answer, or every one
 // Then the call leaves again by itself, three times at most; the task is done, notes a read, and
@@ -3579,6 +3658,7 @@ async fn a_read_with_no_answer_is_asked_again_by_a_task() {
         let requests = support::model_requests(&host.provider).await;
         let read = requests.last().unwrap().to_string();
         assert!(read.contains(heard), "{cuts}: {read}");
+        assert!(!read.contains("may have been done"), "{cuts}: {read}");
         let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
         let noted = "SELECT read_only FROM delegation_attempt_call WHERE tool_name=?1";
         assert!(

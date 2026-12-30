@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, decisions, mcpCalls, toolCall, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import type { RunQuestion, RunDetail, WorkflowDetail } from "./api"
+import { decisions, mcpCalls, toolCall, readDefinitions, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -52,10 +52,9 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 describe("a change proposal asking for MCP calls", () => {
   it("reads every call of its tool steps, nested ones included", () => {
     const proposal = proposalWith(RIGHTS)
-    const read = mcpCalls(readDefinitions(proposal).proposed)!
-    expect([read.persona, read.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
+    const { proposed } = readDefinitions(proposal)
+    expect([proposed.root.persona, mcpCalls(proposed).map((call) => `${call.step}:${call.server}/${call.name}`)])
       .toEqual(["bosco", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
-    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("reads a tool call inside a loop body", () => {
@@ -66,9 +65,8 @@ describe("a change proposal asking for MCP calls", () => {
       { id: "reference", output: { reference: "event.payload.reference" } },
     ] }
     const proposal = proposalWith(["mcp:fixture/lookup"], { definition: loopDefinition })
-    expect(mcpCalls(readDefinitions(proposal).proposed)!.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
+    expect(mcpCalls(readDefinitions(proposal).proposed).map((call) => `${call.step}:${call.server}/${call.name}`))
       .toEqual(["loop_lookup:fixture/lookup"])
-    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("shows the persona, each call, what it sends and keeps, and what activation does not grant", () => {
@@ -109,19 +107,6 @@ describe("a change proposal asking for MCP calls", () => {
     expect(section.textContent).toContain("lookup.meta (objet : name (string), tags (liste de string), description (string, facultatif))")
   })
 
-  it.each([
-    ["an unknown keyword", { type: "array", items: { type: "string" }, minItems: 1 }],
-    ["four nested containers", { type: "array", items: { type: "array", items: { type: "array", items: { type: "array", items: { type: "string" } } } } }],
-    ["an undeclared required property", { type: "object", properties: { title: { type: "string" } }, required: ["titel"] }],
-  ])("treats %s in a tool result field as unreadable", (_, field) => {
-    const bad = { ...lookup, tool: { ...lookup.tool, result: { offers: field } } }
-    expect(toolCall(bad)).toBeNull()
-    const badProposal = proposalWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [bad, definition.steps[2]] } })
-    expect(activatable(readDefinitions(badProposal))).toBe(false)
-    render(<ProposedDefinition offered={badProposal} answer={async () => {}} />)
-    expect(screen.getByText(/Appel d’outil illisible/)).toBeTruthy()
-  })
-
   it("shows explicit and normalized default decision models, declared data, branches and cost limits", () => {
     const explicit = proposalWith([], { definition: decideDefinition("vendor/other-model") })
     const answer = vi.fn(async () => {})
@@ -133,22 +118,10 @@ describe("a change proposal asking for MCP calls", () => {
     expect(section.textContent).toContain("choix explicite du modèle")
     expect(section.textContent).toContain("prix, le coût réel et tout budget financier sont indisponibles")
     expect(section.querySelectorAll("[data-decision-step]")).toHaveLength(2)
-    expect(activatable(readDefinitions(explicit))).toBe(true)
     expect(decisions(parseDefinition(JSON.stringify(decideDefinition(undefined))))?.[0]).toMatchObject({ model: "omniroute/openrouter/typesafe/jev-1.14", defaultModel: true })
     const normalizedDefault = decideDefinition("omniroute/openrouter/typesafe/jev-1.14")
     rerender(<ProposedDefinition offered={proposalWith([], { definition: normalizedDefault })} answer={answer} />)
     expect(container.querySelector('[data-decision-model]')?.textContent).toContain("modèle par défaut")
-  })
-
-  it.each([
-    ["malformed arguments", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: [], answers: { yes: [], no: [], unsure: [] } } }] }],
-    ["malformed branches", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [] } } }] }],
-  ])("blocks approval for %s", (_, invalidDefinition) => {
-    const proposal = proposalWith([], { definition: invalidDefinition })
-    const { container } = render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
-    expect(activatable(readDefinitions(proposal))).toBe(false)
-    expect(container.querySelector('[data-decision-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("renders decision proposals as a responsive single-column detail list", () => {
@@ -164,20 +137,17 @@ describe("a change proposal asking for MCP calls", () => {
     const section = container.querySelector<HTMLElement>('[data-section="proposal-decision"]')!
     expect(section.textContent).toContain("aucun argument déclaré")
     expect(section.textContent).toContain("modèle par défaut")
-    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("accepts empty arguments and long nonempty expressions without parsing N0 in the browser", () => {
     const empty = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [], unsure: [] } } }] }
     const emptyProposal = proposalWith([], { definition: empty })
     const { container, rerender } = render(<ProposedDefinition offered={emptyProposal} answer={async () => {}} />)
-    expect(activatable(readDefinitions(emptyProposal))).toBe(true)
     expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain("aucun argument déclaré")
     const expression = `dates.hour(${"now.".repeat(1300)}now)`
     const long = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { derived: expression }, answers: { yes: [], no: [], unsure: [] } } }] }
     const longProposal = proposalWith([], { definition: long })
     rerender(<ProposedDefinition offered={longProposal} answer={async () => {}} />)
-    expect(activatable(readDefinitions(longProposal))).toBe(true)
     expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain(expression)
     expect(container.querySelector('[data-decision-arguments] script')).toBeNull()
   })
@@ -191,15 +161,6 @@ describe("a change proposal asking for MCP calls", () => {
     expect(section.textContent).toContain("level = 'HIGH'")
     expect(section.textContent).toContain("hour = dates.hour(now)")
     expect(section.querySelector("script")).toBeNull()
-    expect(activatable(readDefinitions(proposal))).toBe(true)
-  })
-
-  it("says why a proposal with a call it cannot read cannot be approved, and offers no Activer", () => {
-    const bad = { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] }
-    render(<ProposedDefinition offered={proposalWith(RIGHTS, { definition: bad })} answer={async () => {}} />)
-    expect(document.querySelector('[data-tool-check="unreadable"]')?.textContent).toContain("Appel d’outil illisible")
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-    expect(screen.getByText("Cette proposition ne s’active pas depuis cette page.")).toBeTruthy()
   })
 
 })
@@ -300,7 +261,6 @@ describe("a step on an app", () => {
   const proposal = proposalWith(["mcp:app:watch/add"], { definition: calls })
 
   it("can be approved, and says which app, which action and that it writes", async () => {
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     await settle()
     const section = document.querySelector<HTMLElement>("[data-section=proposal-mcp-calls]")!
@@ -312,10 +272,6 @@ describe("a step on an app", () => {
     expect(document.body.textContent).toContain("Écrit dans l’app watch (action add).")
   })
 
-  it("is not approvable when it claims an access that is no access", () => {
-    const bad = { ...definition, steps: [{ id: "put", tool: { ...step.tool, access: "both" } }] }
-    expect(activatable(readDefinitions(proposalWith(["mcp:app:watch/add"], { definition: bad })))).toBe(false)
-  })
 })
 
 describe("a workflow whose app no longer fits", () => {

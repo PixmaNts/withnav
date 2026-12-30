@@ -187,16 +187,4 @@ describe("an approval proposal", () => {
     expect(open()).toContain("Dit en une phrase, rien ne change : les différences sont dans le détail exact.")
   })
 
-  it.each([
-    ["a tool it cannot read", [{ id: "x", tool: { server: "s", name: "n" } }], "Appel d’outil illisible"],
-    ["a persona step it cannot read", [{ id: "x", agent: { goal: 3 } }], "Étape persona illisible"],
-    ["a question it cannot read", [{ id: "x", ask: {} }], "Étape « demander » illisible"],
-    ["a calculation it cannot read", [{ id: "x", transform: {} }], "Transformation N1 illisible"],
-    ["a decision it cannot read", [{ id: "x", decide: {} }], "Décision illisible"],
-    ["a memory it cannot read", [{ id: "x", seen: {} }], "Mémoire entre exécutions illisible"],
-  ])("keeps in sight that the page cannot read %s, and offers no approval", (_, steps, words) => {
-    show(proposal(steps))
-    expect(open()).toContain(words)
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-  })
 })

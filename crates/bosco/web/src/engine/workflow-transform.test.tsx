@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, transformAsks, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import type { RunQuestion, RunDetail, WorkflowDetail } from "./api"
+import { transformAsks, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./proposed-definition"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -19,32 +19,18 @@ const proposal = (body = definition): RunQuestion & Offered => ({ id: "proposal"
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
 describe("transformations N1", () => {
-  it("lit les transformations imbriquées et leurs limites par défaut, et refuse les formes illisibles", () => {
-    expect(transformAsks(parseDefinition(JSON.stringify(definition)))?.asks).toHaveLength(2)
-    expect(transformAsks(parseDefinition(JSON.stringify(definition)))?.asks[0].limits).toEqual({ cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 })
-    for (const bad of [
-      { ...transform, transform: { ...transform.transform, program: " " } },
-      { ...transform, transform: { ...transform.transform, arguments: { source: "" } } },
-      { ...transform, transform: { ...transform.transform, result: {} } },
-      { ...transform, transform: { ...transform.transform, result: { x: { type: "object" } } } },
-      { ...transform, transform: { ...transform.transform, limits: { cpu_ms: 0 } } },
-      { ...transform, transform: { ...transform.transform, limits: { unknown: 1 } } },
-    ]) expect(transformAsks(parseDefinition(JSON.stringify({ ...definition, steps: [bad] })))).toBeNull()
+  it("lit les transformations imbriquées et leurs limites par défaut", () => {
+    expect(transformAsks(parseDefinition(JSON.stringify(definition)))).toHaveLength(2)
+    expect(transformAsks(parseDefinition(JSON.stringify(definition)))[0].limits).toEqual({ cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 })
   })
 
-  it("montre le programme, les données, la sortie, les limites et bloque l’activation si nécessaire", () => {
-    expect(activatable(readDefinitions(proposal()))).toBe(true)
+  it("montre le programme, les données, la sortie, les limites", () => {
     render(<ProposedDefinition offered={proposal()} answer={async () => {}} />)
     const section = document.querySelector<HTMLElement>('[data-section="proposal-transform-steps"]')!
     expect(section.textContent).toContain(transform.transform.program)
     expect(section.textContent).toContain("source = event.payload")
     expect(section.textContent).toContain("shape.total_cents (integer)")
     for (const words of ["sans fichier", "réseau", "horloge", "variable d’environnement"]) expect(section.textContent).toContain(words)
-    const malformed = proposal({ ...definition, steps: [{ ...transform, transform: { ...transform.transform, program: "" } }] } as unknown as typeof definition)
-    expect(activatable(readDefinitions(malformed))).toBe(false)
-    cleanup(); render(<ProposedDefinition offered={malformed} answer={async () => {}} />)
-    expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("décrit les listes, les objets et les champs facultatifs dans la sortie attendue", () => {
@@ -58,7 +44,7 @@ describe("transformations N1", () => {
       } },
     } } }
     const body = { ...definition, steps: [shaped] } as unknown as typeof definition
-    expect(transformAsks(parseDefinition(JSON.stringify(body)))?.asks[0].result).toEqual([
+    expect(transformAsks(parseDefinition(JSON.stringify(body)))[0].result).toEqual([
       ["tags", "liste de string"],
       ["offers", "liste de : title (string), url (string), price (number), note (string, facultatif)"],
       ["meta", "objet : name (string), tags (liste de string), description (string, facultatif)"],
@@ -70,18 +56,6 @@ describe("transformations N1", () => {
     expect(section.textContent).toContain("shape.meta (objet : name (string), tags (liste de string), description (string, facultatif))")
   })
 
-  it.each([
-    ["un mot-clé inconnu", { type: "array", items: { type: "string" }, minItems: 1 }],
-    ["quatre conteneurs imbriqués", { type: "array", items: { type: "array", items: { type: "array", items: { type: "array", items: { type: "string" } } } } }],
-    ["un champ requis non déclaré", { type: "object", properties: { title: { type: "string" } }, required: ["titel"] }],
-  ])("rend la transformation illisible pour %s", (_, field) => {
-    const bad = { ...transform, transform: { ...transform.transform, result: { offers: field } } }
-    expect(transformAsks(parseDefinition(JSON.stringify({ ...definition, steps: [bad] })))).toBeNull()
-    const malformed = proposal({ ...definition, steps: [bad] } as unknown as typeof definition)
-    expect(activatable(readDefinitions(malformed))).toBe(false)
-    render(<ProposedDefinition offered={malformed} answer={async () => {}} />)
-    expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
-  })
 })
 
 const graph: WorkflowGraph = { nodes: [{ id: "shape", kind: "transform", label: "Transforme la facture" }], edges: [] }

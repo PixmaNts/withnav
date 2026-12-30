@@ -1,4 +1,5 @@
-import { definitionSteps, type ObjectValue } from "./workflow-graph"
+import type { Step } from "./definition"
+import type { ObjectValue } from "./workflow-graph"
 import { objectValue } from "../json"
 
 /**
@@ -7,30 +8,13 @@ import { objectValue } from "../json"
  */
 export type TextCall = { step: string; server?: string; name: string; arguments: [string, string][]; maxBytes: number; truncates: boolean }
 
-/** The native tools a step may call: `STEP_NATIVE_TOOLS` of the engine's validator. */
-const NATIVE_TOOLS = new Set(["read", "grep", "glob", "fetch"])
-const MAX_TEXT_BYTES = 32_000
-
-/** A `tool` step as the text it reads, or null when it is not one in the shape the engine validates. */
-export function textCall(step: ObjectValue | undefined): TextCall | null {
-  const tool = objectValue(step?.tool)
-  const text = objectValue(tool?.text)
-  const args = objectValue(tool?.arguments)
-  if (!step || typeof step.id !== "string" || !tool || !text || !args || "result" in tool) return null
-  if (Object.values(args).some((value) => typeof value !== "string")) return null
-  const native = "native" in tool
-  const name = native ? tool.native : tool.name
-  if (typeof name !== "string" || !name || (native ? "server" in tool || "name" in tool || !NATIVE_TOOLS.has(name) : typeof tool.server !== "string" || !tool.server)) return null
-  const max = text.max_bytes
-  if (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1 || max > MAX_TEXT_BYTES) return null
-  if (text.too_long !== "refuse" && text.too_long !== "truncate") return null
-  return { step: step.id, ...(native ? {} : { server: tool.server as string }), name,
-    arguments: Object.entries(args) as [string, string][], maxBytes: max, truncates: text.too_long === "truncate" }
+/** A `tool` step as the text it reads, or null for any other. */
+export function textCall(step: Step | undefined): TextCall | null {
+  const tool = step?.tool
+  if (!tool?.text) return null
+  return { step: step!.id, ...(tool.native ? {} : { server: tool.server }), name: tool.native ?? tool.name!,
+    arguments: Object.entries(tool.arguments), maxBytes: tool.text.max_bytes, truncates: tool.text.too_long === "truncate" }
 }
-
-/** The text calls of a definition's steps, at any depth. */
-export const textCalls = (definition: ObjectValue | undefined): TextCall[] =>
-  [...definitionSteps(definition).values()].map(textCall).filter((call) => call !== null)
 
 /** Whether `step` calls one of the host's native tools rather than an MCP server's. */
 export const callsNative = (step: ObjectValue | undefined) => typeof objectValue(step?.tool)?.native === "string"

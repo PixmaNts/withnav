@@ -1,5 +1,4 @@
-import { callableContract, type CallableContract } from "./api"
-import type { Reading } from "./definition"
+import { callableContract, type CallableContract, type Reading } from "./definition"
 
 /** What activating a callable contract does for the model, and what it does not grant. */
 export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisés. Dès leur prochaine conversation, un persona épinglé reçoit ce workflow comme outil direct ; un autre persona autorisé le trouve à la demande avec workflow_search. Épingler ne donne aucun droit d’exécuter le workflow."
@@ -28,24 +27,15 @@ function changeParts(changes: PersonaChanges): string[] {
 
 /** The callable contract of a change proposal: the surface a persona would see, who may execute it,
  * who sees it pinned, and what changes against the active version. */
-export function CallableRequest({ reading, part }: { reading: Reading; part: "alert" | "detail" }) {
+export function CallableRequest({ reading }: { reading: Reading }) {
   const change = reading.change
-  if (!change || change.target_kind !== "workflow") return null
   const proposed = callableContract(reading.proposed)
   const baseVersion = change.base_version !== undefined
-  const base = baseVersion && change.base_definition ? callableContract(reading.base) ?? undefined : undefined
+  const base = baseVersion ? callableContract(reading.base) : undefined
   const delta = change.rights_delta
-  const executeInvolved = !!delta && [...delta.added, ...delta.removed].some((right) => right.startsWith("execute:"))
+  const executeInvolved = [...delta.added, ...delta.removed].some((right) => right.startsWith("execute:"))
   if (proposed === undefined && base === undefined && !executeInvolved) return null
-  if (proposed === null) {
-    return part === "detail" ? null : (
-      <p role="alert" data-callable-check="unreadable" className="m-0 text-meta text-destructive">
-        Contrat d’outil illisible : cette page ne peut pas activer cette proposition.
-      </p>
-    )
-  }
-  if (part === "alert") return null
-  const removed = proposed === undefined
+  const removed = !proposed
   const parts = changeParts(personaChanges(base, proposed))
   return (
     <section data-section="proposal-callable" aria-label="Outil appelable" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
@@ -58,7 +48,7 @@ export function CallableRequest({ reading, part }: { reading: Reading; part: "al
           <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
             <dt className="text-muted-foreground">Entrée</dt>
             <dd data-callable-input className="m-0 [overflow-wrap:anywhere]">
-              {proposed.input.length ? proposed.input.map((field) => `${field.name} (${field.type}${field.optional ? ", facultatif" : ""})`).join(", ") : "aucune entrée"}
+              {proposed.input || "aucune entrée"}
             </dd>
             <dt className="text-muted-foreground">Personas autorisés</dt>
             <dd data-callable-allow className="m-0 [overflow-wrap:anywhere]">{proposed.allow.join(", ")}</dd>

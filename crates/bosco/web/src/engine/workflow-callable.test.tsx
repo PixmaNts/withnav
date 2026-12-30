@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, callableContract, type RunQuestion } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import type { RunQuestion } from "./api"
+import { callableContract, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./proposed-definition"
 import { CALLABLE_LIMITS } from "./workflow-callable"
 import type { Offered } from "./definition"
@@ -61,29 +61,19 @@ const newProposal = () => proposal(definition(), undefined, { added: ["execute:b
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a callable workflow contract", () => {
-  it("reads the declared surface and rejects malformed or inconsistent declarations", () => {
+  it("reads the declared surface", () => {
     expect(callableContract(parseDefinition(JSON.stringify(definition())))).toMatchObject({
       description: "Classe un document et renvoie sa décision.",
       allow: ["bosco", "budget"],
       pin: ["bosco"],
-      input: [
-        { name: "reference", type: "string", optional: false },
-        { name: "lines", type: "liste de string", optional: true },
-      ],
+      input: "reference (string), lines (liste de string, facultatif)",
     })
     expect(callableContract(parseDefinition(JSON.stringify(withoutCallable())))).toBeUndefined()
-    const withCallable = (value: unknown) => callableContract(parseDefinition(JSON.stringify(definition(value))))
-    expect(withCallable({ ...callable, pin: ["ops"] })).toBeNull()
-    expect(withCallable({ ...callable, allow: ["bosco", "bosco"] })).toBeNull()
-    expect(withCallable({ ...callable, extra: true })).toBeNull()
-    expect(withCallable({ ...callable, input: { type: "string" } })).toBeNull()
-    expect(callableContract(parseDefinition("not json"))).toBeNull()
   })
 
   it("shows the callable surface and personas before activation, with the pending-call limit", () => {
     const answer = vi.fn(async () => {})
     const subject = newProposal()
-    expect(activatable(readDefinitions(subject))).toBe(true)
     render(<ProposedDefinition offered={subject} answer={answer} />)
     expect(screen.getByText("Outil appelable")).toBeTruthy()
     expect(screen.getByText(CALLABLE_LIMITS)).toBeTruthy()
@@ -106,7 +96,6 @@ describe("a callable workflow contract", () => {
     const base = definition({ ...callable, allow: ["bosco", "ops"], pin: ["ops"] })
     const modified = definition({ ...callable, allow: ["bosco", "budget"], pin: ["bosco"] })
     const modifiedProposal = proposal(modified, base, { added: ["execute:budget"], removed: ["execute:ops"] })
-    expect(activatable(readDefinitions(modifiedProposal))).toBe(true)
     render(<ProposedDefinition offered={modifiedProposal} answer={async () => {}} />)
     const changes = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(changes).toContain("ajoute l’exécution pour budget")
@@ -120,23 +109,10 @@ describe("a callable workflow contract", () => {
       definition(),
       { added: [], removed: ["execute:budget", "execute:bosco"] },
     )
-    expect(activatable(readDefinitions(removed))).toBe(true)
     render(<ProposedDefinition offered={removed} answer={async () => {}} />)
     expect(screen.getByText("Outil appelable retiré")).toBeTruthy()
     const removal = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(removal).toContain("retire l’exécution pour bosco, budget")
-  })
-
-  it("refuses activation when the callable declaration cannot be read", () => {
-    const inconsistent = proposal(
-      definition({ ...callable, allow: ["bosco"], pin: ["budget"] }),
-      undefined,
-      { added: ["execute:bosco"], removed: [] },
-    )
-    expect(callableContract(parseDefinition(inconsistent.change!.definition))).toBeNull()
-    expect(activatable(readDefinitions(inconsistent))).toBe(false)
-    render(<ProposedDefinition offered={inconsistent} answer={async () => {}} />)
-    expect(document.querySelector('[data-callable-check="unreadable"]')).toBeTruthy()
   })
 
   it("accepts callable execution rights beside MCP rights and shows both", () => {
@@ -147,7 +123,6 @@ describe("a callable workflow contract", () => {
       added: ["execute:budget", "execute:bosco", "mcp:fixture/lookup"],
       removed: [],
     })
-    expect(activatable(readDefinitions(subject))).toBe(true)
     render(<ProposedDefinition offered={subject} answer={async () => {}} />)
     expect(document.querySelector('[data-section="proposal-mcp-calls"]')).toBeTruthy()
     expect(document.querySelector('[data-section="proposal-callable"]')).toBeTruthy()

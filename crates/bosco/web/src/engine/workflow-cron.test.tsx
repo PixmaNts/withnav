@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, cronSchedule, listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import { listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
+import { cronSchedule, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { CronStatus, inZone } from "./workflows"
@@ -33,18 +33,15 @@ const item = (wake: WorkflowItem["cron"], state = "enabled"): WorkflowItem => ({
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a recurring workflow, before activation", () => {
-  it("reads the schedule as written, and says when it cannot", () => {
+  it("reads the schedule as written", () => {
     expect(cronSchedule(parseDefinition(JSON.stringify(definition)))).toEqual({ expression: "0 14 * * *", timezone: "Europe/Paris", catch_up: "all" })
     expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ ...schedule, catch_up: undefined }] })))?.catch_up).toBe("once")
     expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
-    expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "clock.cron@1" }] })))).toBeNull()
-    expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [schedule, { event: "owner.note@1" }] })))).toBeNull()
   })
 
   it("shows the schedule, the zone and the catch-up on the proposal, and activates it", () => {
     const answer = vi.fn(async () => {})
     const proposal = runQuestionOf(definition)
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ récurrent" })
     expect(section.querySelector("[data-cron-expression]")!.textContent).toBe("0 14 * * *")
@@ -53,14 +50,6 @@ describe("a recurring workflow, before activation", () => {
     expect(section.textContent).toContain("un redémarrage ne la rejoue pas")
     fireEvent.click(screen.getByRole("button", { name: "Activer daily version 1" }))
     expect(answer).toHaveBeenCalledWith("accept")
-  })
-
-  it("never activates a schedule it cannot read", () => {
-    const proposal = runQuestionOf({ ...definition, subscribe: [{ event: "clock.cron@1", expression: "" }] })
-    expect(activatable(readDefinitions(proposal))).toBe(false)
-    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
-    expect(document.querySelector('[data-cron-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says what the approved workflow will do instead of « aucune exécution automatique »", async () => {

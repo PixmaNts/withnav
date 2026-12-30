@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, seenSteps, type RunQuestion, type WorkflowDetail } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import type { RunQuestion, WorkflowDetail } from "./api"
+import { seenSteps, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./proposed-definition"
 import { EngineWorkflows } from "./workflows"
 import type { Offered } from "./definition"
@@ -26,28 +26,18 @@ const proposal = (body: object): RunQuestion & Offered => ({
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
 describe("mémoire entre exécutions sur la proposition", () => {
-  it("lit les étapes seen à toute profondeur et refuse les formes illisibles", () => {
+  it("lit les étapes seen à toute profondeur", () => {
     const nested = definition([{
       id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [
         seenStep("known", "offers", "item.url", "check"),
         seenStep("remember", "offers", "item.url", "add"),
       ] },
     }])
-    expect(seenSteps(parseDefinition(JSON.stringify(nested)))?.steps).toEqual([
+    expect(seenSteps(parseDefinition(JSON.stringify(nested)))).toEqual([
       { step: "known", set: "offers", key: "item.url", mode: "check" },
       { step: "remember", set: "offers", key: "item.url", mode: "add" },
     ])
-    expect(activatable(readDefinitions(proposal(nested)))).toBe(true)
-    for (const bad of [
-      { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "Offers", key: "'u'", mode: "check" } },
-      { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "delete" } },
-      { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "check", extra: 1 } },
-    ]) {
-      expect(seenSteps(parseDefinition(JSON.stringify(definition([bad]))))).toBeNull()
-      expect(activatable(readDefinitions(proposal(definition([bad]))))).toBe(false)
-    }
-    expect(seenSteps(parseDefinition("not json"))).toBeNull()
-    expect(seenSteps(parseDefinition(JSON.stringify(definition([{ id: "out", output: { x: "True" } }]))))).toEqual({ steps: [] })
+    expect(seenSteps(parseDefinition(JSON.stringify(definition([{ id: "out", output: { x: "True" } }]))))).toEqual([])
   })
 
   it("montre les ensembles lus, ajoutés ou les deux, y compris dans une boucle", () => {

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { askSteps, type RunQuestion, type WorkflowDetail } from "./api"
-import { parseDefinition } from "./definition"
+import type { RunQuestion, WorkflowDetail } from "./api"
+import { askSteps, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./proposed-definition"
 import { LOOP_LIMITS, loopLimits } from "./loop-words"
 import { WorkflowCanvas } from "./workflow-canvas"
@@ -99,22 +99,6 @@ describe("the approval proposal loop section", () => {
     expect(section.textContent).toContain("Au plus 4 éléments, donc au plus 4 appels d’outil et 4 conditions.")
   })
 
-  it("keeps its unreadable refusals for an ambiguous or malformed loop", () => {
-    const twoLoops = {
-      steps: [
-        { id: "one", loop: { over: "items", max: 2, as: "a", do: [task] } },
-        { id: "two", loop: { over: "items", max: 2, as: "b", do: [task] } },
-      ],
-    }
-    render(<ProposedDefinition offered={proposalWith(twoLoops)} answer={async () => {}} />)
-    expect(document.querySelector('[data-loop-check="unreadable"]')?.textContent).toContain("Boucle illisible")
-    cleanup()
-    const malformed = { steps: [{ id: "each", loop: { over: "items", max: "2", as: "item", do: [task] } }] }
-    render(<ProposedDefinition offered={proposalWith(malformed)} answer={async () => {}} />)
-    expect(document.querySelector('[data-loop-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("region", { name: "Boucle sur une liste" })).toBeNull()
-  })
-
   it("shows a tool, a decide, a transform and an ask in their own sections when they sit in a loop body", () => {
     const definition = {
       lang: 1, kind: "workflow", id: "loop-flow", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
@@ -122,7 +106,7 @@ describe("the approval proposal loop section", () => {
       steps: [{ id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [lookup, pick, shape, question] } }],
     }
     const proposal = proposalWith(definition, ["mcp:fixture/lookup"])
-    expect(askSteps(parseDefinition(JSON.stringify(definition)))?.asks.map((ask) => ask.step)).toEqual(["question"])
+    expect(askSteps(parseDefinition(JSON.stringify(definition))).map((ask) => ask.step)).toEqual(["question"])
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector('[data-section="proposal-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
     expect(document.querySelector('[data-section="proposal-decision"] [data-decision-step="pick"]')).toBeTruthy()

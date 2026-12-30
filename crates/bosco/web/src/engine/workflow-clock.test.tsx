@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, clockAt, listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import { listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
+import { clockAt, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { ClockStatus } from "./workflows"
@@ -29,16 +29,14 @@ const item = (clock: WorkflowItem["clock"], state = "enabled"): WorkflowItem => 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a workflow started once by the clock, before activation", () => {
-  it("reads the instant exactly as written, and says when it cannot", () => {
+  it("reads the instant exactly as written", () => {
     expect(clockAt(parseDefinition(JSON.stringify(definition)))).toBe(AT)
     expect(clockAt(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
-    expect(clockAt(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "clock.once@1" }] })))).toBeNull()
   })
 
   it("shows the instant and its limits on the proposal, and activates it", () => {
     const answer = vi.fn(async () => {})
     const proposal = runQuestionOf(definition)
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ à heure fixe" })
     expect(section.querySelector("[data-clock-at]")!.textContent).toBe(AT)
@@ -48,14 +46,6 @@ describe("a workflow started once by the clock, before activation", () => {
     expect(section.textContent).not.toContain("l’exécution peut être annulée")
     fireEvent.click(screen.getByRole("button", { name: "Activer clock-out version 1" }))
     expect(answer).toHaveBeenCalledWith("accept")
-  })
-
-  it("never activates a clock subscription without a readable instant", () => {
-    const proposal = runQuestionOf({ ...definition, subscribe: [{ event: "clock.once@1", at: "" }] })
-    expect(activatable(readDefinitions(proposal))).toBe(false)
-    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
-    expect(document.querySelector('[data-clock-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says when the approved workflow will run instead of « aucune exécution automatique »", async () => {

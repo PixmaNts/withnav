@@ -34,7 +34,7 @@ function serve(configured = true) {
 }
 
 const PARTS = [["fuseau", "Fuseau horaire"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
-  ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["adresse", "Adresse publique et proxy"], ["telegram", "Configurer Telegram"], ["webhook", "Source webhook"]]
+  ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["adresse", "Adresse publique et proxy"], ["telegram", "Configurer Telegram"]]
 const follow = async (hash: string) => act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) })
 const focused = () => document.activeElement?.textContent ?? ""
 

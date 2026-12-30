@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, transformAsks, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
@@ -91,7 +90,7 @@ const steps = definitionSteps({ steps: [transform] })
 const run = (failure?: string): RunDetail => ({ id: "run", workflow_id: "invoice-shape", definition_version: 1, state: failure ? "failed" : "succeeded", path: [{ node_id: "shape", iteration: 0, failure }], truncated: false, outputs: [], effects: [] })
 
 it("dessine l’état réussi et l’échec transform", () => {
-  const draw = (detail: RunDetail) => render(<WorkflowCanvas id="invoice-shape" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={runTrace(graph, workflow, detail)} run={detail} layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+  const draw = (detail: RunDetail) => render(<WorkflowCanvas id="invoice-shape" steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={runTrace(graph, workflow, detail)} run={detail} layout={layoutGraph(graph, steps)} />)
   draw(run())
   expect(document.querySelector('[data-node-id="shape"]')?.textContent).toContain("Transformation enregistrée")
   cleanup(); draw(run("transform_time_limit"))
@@ -116,7 +115,6 @@ it("décrit une liste de textes dans l’inspecteur de la transformation", async
     if (path === "/api/v1/workflows/invoice-shape") return jsonReply(detail)
     if (path === "/api/v1/workflows/invoice-shape/definition") return jsonReply({ definition: { ...definition, steps: [shaped] }, persona: "budget", version: 1 })
     if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
-    if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
     return new Response(null, { status: 404 })
   }))
   render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)

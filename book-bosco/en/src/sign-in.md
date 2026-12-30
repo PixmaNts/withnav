@@ -31,7 +31,7 @@ The phone must reach the machine through a private network, for example Tailscal
 4. Click **« Ajouter un appareil »** (add a device). A QR code appears.
 5. Scan it with the phone, within five minutes.
 
-Write the exact address, not `0.0.0.0`: the page would refuse your actions. Never open this port to the Internet. At this address, Bosco no longer receives [webhook calls](workflows.md#a-program-on-the-machine).
+Write the exact address, not `0.0.0.0`: the page would refuse your actions. Never open this port to the Internet.
 
 From now on, add `--url http://100.64.0.10:8711` to every `pair` command in this guide, except `pair --revoke-all`.
 
@@ -311,7 +311,6 @@ systemctl --user restart bosco
 
 - The old address, for example `http://127.0.0.1:8711`, no longer accepts changes.
 - « Appareils » shows the address each browser was opened from and the last one it was seen at. Bosco keeps both addresses as long as the device is connected, so they are in the backups too.
-- Bosco no longer receives [webhook calls](workflows.md#a-program-on-the-machine).
 
 ### If it does not work
 

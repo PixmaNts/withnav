@@ -79,13 +79,7 @@ export const CARD_WIDTH = 220
 const COL_GAP = 64, ROW_GAP = 34, MARGIN = 32
 const CARD_HEIGHT = 112, PORT_HEIGHT = 23, INLET_Y = 14
 
-export type Point = { x: number; y: number }
-export type Positions = ReadonlyMap<string, Point>
-const LIMIT = 12_000
-const coordinate = (n: number) => Math.round(Math.min(LIMIT, Math.max(8, n)))
-export const cardPosition = ({ x, y }: Point): Point => ({ x: coordinate(x), y: coordinate(y) })
-
-export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue>, positions?: Positions) {
+export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue>) {
   const outgoing = new Map<string, GraphEdge[]>()
   const indegree = new Map(graph.nodes.map((node) => [node.id, 0]))
   const edges = graph.edges.filter(({ from, to }) => indegree.has(from) && indegree.has(to))
@@ -122,8 +116,7 @@ export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue
     return column.map((node) => {
       const result = { ...node, x: MARGIN + col * (CARD_WIDTH + COL_GAP), y }
       y += node.height + ROW_GAP
-      const moved = positions?.get(node.id)
-      return moved ? { ...result, ...moved } : result
+      return result
     })
   })
   const byId = new Map(nodes.map((node) => [node.id, node]))

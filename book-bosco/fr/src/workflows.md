@@ -13,7 +13,6 @@ Pour en créer un, dites à Bosco quoi faire et quand, puis [acceptez la proposi
 | Une tâche terminée | « quand je termine la tâche Payer la taxe » | la tâche doit exister |
 | Une source | « quand ce flux météo publie une alerte » | une source à accepter |
 | Une note de vous | « quand je t’envoie une note pour ce workflow » | un droit à cocher |
-| Un programme de la machine | « quand mon script de sauvegarde finit » | une source webhook |
 
 ### Un horaire répété
 
@@ -44,19 +43,6 @@ L’adresse commence par `https://`, répond en JSON et ne demande aucune clé. 
 ### Une note de vous
 
 Bosco n’a pas ce droit au départ. Dans « Personas », ouvrez Bosco, puis dans « Droits (outils) », « Notes vers un workflow », cochez `workflow_run_note` et enregistrez. Écrivez ensuite votre note et dites à quel workflow l’envoyer.
-
-### Un programme de la machine
-
-Une **source webhook** laisse un programme de la même machine donner le signal, sans aucune donnée. Il n’y en a qu’une à la fois.
-
-1. Ouvrez « Administration », « Réglages », « Source webhook ».
-2. Dans « Identifiant du nouveau workflow », écrivez un nom qui n’existe pas encore, puis « Créer la source ».
-3. Copiez le jeton. Il ne sera plus affiché.
-4. Demandez à Bosco le workflow sous ce nom, et acceptez-le.
-
-« Comment l’appeler » donne la commande à mettre dans votre programme. Un `id` déjà reçu ne lance rien.
-
-Ce déclencheur ne marche que si Bosco écoute sur `127.0.0.1`, sans adresse publique.
 
 ## Ce qu’accepter un workflow lui permet
 

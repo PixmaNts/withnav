@@ -1,5 +1,5 @@
 //! Drive queued runs to their end. A run belongs to the source of the event that started it (a
-//! demonstration invoice, an owner's note, a clock, a finished task, a webhook, a called workflow,
+//! demonstration invoice, an owner's note, a clock, a finished task, a called workflow,
 //! an HTTP source): [`drain`] claims the queued runs of the sources it is given, several at once
 //! but one per workflow, and [`drive`] takes each from its stored position until it ends or waits.
 //! The engine drains at startup and after an admission; each worker that wakes runs drains those of
@@ -66,13 +66,12 @@ pub(crate) const BOSCO: &str = "bosco";
 const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
-/// or carry none (the clock, the owner finishing a task, a webhook source's data-free wake).
-pub(crate) const SOURCES: [&str; 5] = [
+/// or carry none (the clock, the owner finishing a task).
+pub(crate) const SOURCES: [&str; 4] = [
     crate::notes::SOURCE,
     crate::store::calls::SOURCE,
     crate::clock::SOURCE,
     crate::owner_done::SOURCE,
-    crate::webhook::SOURCE,
 ];
 
 /// The sources an owner's note is followed by a drain of: never the clock's or the owner
@@ -88,9 +87,6 @@ pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
 
 /// The owner-completion worker's source alone.
 pub(crate) const OWNER_DONE_SOURCES: [&str; 1] = [crate::owner_done::SOURCE];
-
-/// The webhook worker's source alone.
-pub(crate) const WEBHOOK_SOURCES: [&str; 1] = [crate::webhook::SOURCE];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would
@@ -144,8 +140,6 @@ pub(crate) struct HostPorts {
 pub(crate) struct CannedSteps {
     pub(crate) asks: BTreeMap<String, Option<String>>,
     pub(crate) calls: BTreeMap<String, Value>,
-    /// A replay stops at a list that has items: it has no answer to give. An empty one goes on.
-    pub(crate) stops_at_lists: bool,
 }
 
 /// Requeue the expired claims of the runs `sources` started, expire the pending step questions past
@@ -289,7 +283,7 @@ async fn claim(
 }
 
 /// How driving one run ended.
-enum Driven {
+pub(crate) enum Driven {
     /// The run ended: the driver ended it, or a call of unknown outcome stopped it.
     Finished,
     /// The claim was superseded or expired under the driver: the run is another's now.
@@ -297,13 +291,13 @@ enum Driven {
     /// The run released its worker: into `waiting` for an answer, an instant or a called
     /// workflow, or back into the queue until its paused persona is resumed.
     Waited,
-    /// A test hook or a replay stopped the driver, leaving the run claimed.
+    /// A hook stopped the driver, leaving the run claimed.
     Stopped,
 }
 
 /// Run a claimed run's remaining steps from its stored position, then finish it. A step that
 /// cannot run ends its run as failed; the caller goes on with the next run.
-async fn drive(
+pub(crate) async fn drive(
     store: &Store,
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
@@ -406,63 +400,6 @@ impl Course<'_> {
                 self.commit(at, *done, next, iteration, started).await
             }
         }
-    }
-}
-
-/// How one private replay run ended under the production driver.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplayDriven {
-    /// The driver finished the run (its final state is read from the store).
-    Finished,
-    /// The driver stopped before the step the hook declined, leaving the run claimed.
-    Stopped,
-    /// The claim was lost under the driver.
-    Lost,
-    /// The run parked on a question (the replay hook blocks ask steps before this).
-    Waited,
-}
-
-/// Run one private replay run through the production driver with no host ports: the hook can
-/// stop before steps the replay will not execute, and no tool, persona, model or transform is
-/// ever called.
-pub(crate) async fn replay_drive(
-    store: &Store,
-    claimed: ClaimedRun,
-    clock: Arc<dyn Clock>,
-    owner_zone: OwnerZone,
-    before_step: &BeforeStep,
-) -> Result<ReplayDriven, EngineError> {
-    simulated_drive(
-        store,
-        claimed,
-        clock,
-        HostPorts {
-            canned: Some(Arc::new(CannedSteps {
-                stops_at_lists: true,
-                ..CannedSteps::default()
-            })),
-            owner_zone,
-            ..HostPorts::default()
-        },
-        before_step,
-    )
-    .await
-}
-
-/// Run one private run through the production driver with the given ports: a test-case run
-/// passes canned ports, so every external step is answered from its fixture.
-pub(crate) async fn simulated_drive(
-    store: &Store,
-    claimed: ClaimedRun,
-    clock: Arc<dyn Clock>,
-    ports: HostPorts,
-    before_step: &BeforeStep,
-) -> Result<ReplayDriven, EngineError> {
-    match drive(store, claimed, clock, &ports, None, Some(before_step)).await? {
-        Driven::Finished => Ok(ReplayDriven::Finished),
-        Driven::Stopped => Ok(ReplayDriven::Stopped),
-        Driven::Lost => Ok(ReplayDriven::Lost),
-        Driven::Waited => Ok(ReplayDriven::Waited),
     }
 }
 

@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use super::admission::{Policy, SourceProof};
-use super::webhook::pause;
+use super::pause;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::engine::HandStart;

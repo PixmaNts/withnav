@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, decisions, mcpCalls, toolCall, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
@@ -232,8 +231,8 @@ const status = (run: RunDetail) => nodeRunStatus(graph.nodes[1], runTrace(graph,
 
 describe("an MCP tool step on the canvas and in a run", () => {
   it("draws the call as an Outil MCP proposal naming its server and tool", () => {
-    render(<WorkflowCanvas id="fixture-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
-      layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    render(<WorkflowCanvas id="fixture-note" steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
+      layout={layoutGraph(graph, steps)} />)
     const proposal = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
     expect(proposal.dataset.nodeKind).toBe("tool")
     expect(proposal.textContent).toContain("Outil MCP")
@@ -252,8 +251,8 @@ describe("an MCP tool step on the canvas and in a run", () => {
 
   it("marks a refused call on its proposal and leaves the rest of the path untaken", () => {
     const run = runOf("failed", [], "refused")
-    render(<WorkflowCanvas id="fixture-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={runTrace(graph, workflow, run)} run={run}
-      layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    render(<WorkflowCanvas id="fixture-note" steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={runTrace(graph, workflow, run)} run={run}
+      layout={layoutGraph(graph, steps)} />)
     const proposal = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
     expect([proposal.dataset.effect, proposal.dataset.trace]).toEqual(["refused", "stopped"])
     expect(proposal.getAttribute("aria-label")).toBe("Outil MCP : lookup. Appel refusé avant l’envoi : rien n’est parti")
@@ -282,7 +281,6 @@ describe("the workflow inspector of a tool step", () => {
       if (path === "/api/v1/workflows/fixture-note") return jsonReply(detail)
       if (path === "/api/v1/workflows/fixture-note/definition") return jsonReply({ definition: body, persona: "bosco", version: 1 })
       if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
-      if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
       return new Response(null, { status: 404 })
     }))
     render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)

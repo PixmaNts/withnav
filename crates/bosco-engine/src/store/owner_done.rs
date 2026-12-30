@@ -89,7 +89,7 @@ fn eligible(
     drop(statement);
     let mut eligible = Vec::with_capacity(candidates.len());
     for workflow in candidates {
-        if super::webhook::pause::paused(tx, &workflow)? {
+        if super::pause::paused(tx, &workflow)? {
             continue;
         }
         if super::limits::stopped_by_cap(tx, &workflow, now)? {

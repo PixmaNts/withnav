@@ -272,7 +272,7 @@ fn admit_call(
     if state != "enabled" {
         return Ok(CallOutcome::Refused(Refusal::WorkflowNotEnabled));
     }
-    if super::webhook::pause::paused(tx, workflow)? {
+    if super::pause::paused(tx, workflow)? {
         return Ok(CallOutcome::Refused(Refusal::WorkflowPaused));
     }
     if persona.is_some() {
@@ -341,8 +341,8 @@ fn admit_call(
     let sequence = next_admission_sequence(tx)?;
     tx.execute(
         "INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,
-            received,admission_sequence,content_hash,payload,evidence)
-         VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9,NULL)",
+            received,admission_sequence,content_hash,payload)
+         VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9)",
         params![
             sequence,
             SOURCE,

@@ -53,8 +53,6 @@ it ended (`run_end_seen`), so it is kept longer rather than less.
 - The number the owner confirms for a shorter duration is a snapshot; the rule keeps applying, and
   a run that reaches the age before the purge starts is erased with the others.
 - Reading an erased run says so (`detail_erased_at`), to the page and to the Coordinator.
-- Previewing a workflow change passes over erased events; before, one missing payload among the
-  latest events refused the whole preview.
 - Copies are not reached: backups, and the copy an upgrade makes of the database before it.
 - Not covered: declared outputs and card texts have no age limit yet, a workflow cannot ask for a
   shorter duration, and an event that started no run keeps its content.

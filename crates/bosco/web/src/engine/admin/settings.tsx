@@ -14,7 +14,6 @@ import { ConversationSettings } from "./conversations"
 import { PublicAccessSection } from "./public-access"
 import { TimeZoneSection } from "./timezone"
 import { TelegramSetup } from "./telegram"
-import { WebhookSetup } from "./webhook"
 import { Part, PartNav } from "./settings-parts"
 
 type LimitsDraft = {
@@ -219,9 +218,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         <PublicAccessSection onSignedOut={onSignedOut} notify={notify} onDirty={setAccessDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="telegram">{channel}</Part>
-      <Part id="webhook">
-        <WebhookSetup onSignedOut={onSignedOut} />
-      </Part>
       <p className="m-0 text-meta text-muted-foreground">Révision {settings.revision}</p>
       {dirty && (
         <SaveBar saving={busy} saveLabel="Enregistrer les réglages" discardLabel="Annuler les modifications des réglages"

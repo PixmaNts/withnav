@@ -161,7 +161,6 @@ impl Engine {
         self.scheduled_tasks.notify_one();
         self.clocks.notify_one();
         self.clock_drive.notify_one();
-        self.webhook.notify_one();
         self.answers.notify_one();
         self.store.schedule_changed.notify_one();
         Ok(resumed)

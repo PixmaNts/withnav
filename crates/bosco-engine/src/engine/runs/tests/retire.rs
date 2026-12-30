@@ -6,10 +6,10 @@ use bosco_core::api::web::{WorkflowRetirement, WorkflowRetirementRequest};
 use super::branch::fresh;
 use super::callable::callable_definition;
 use super::*;
+use crate::WorkflowCall;
 use crate::engine::{
     Finish, NewTask, WorkflowRetirementAction as Action, WorkflowRetirementOutcome as Outcome,
 };
-use crate::{WebhookEvent, WebhookProvisioned, WorkflowCall};
 
 fn flow(id: &str, subscribe: Value) -> Value {
     json!({
@@ -169,48 +169,6 @@ async fn a_retired_recurring_workflow_waits_for_nothing_and_resumes_at_the_next_
     assert!(states(&engine, "cinq").is_empty());
     clock.advance(Duration::from_secs(5 * 60));
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
-}
-
-const VERIFIER: &str = "0000000000000000000000000000000000000000000000000000000000000001";
-
-fn wake_event(id: &str) -> Vec<u8> {
-    json!({"id": id, "kind": "webhook.wake@1", "occurred": "2026-12-09T09:00:00Z", "payload": {}})
-        .to_string()
-        .into_bytes()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_webhook_of_a_retired_workflow_is_refused_as_a_stopped_source_is() {
-    let (_dir, _clock, engine) = fresh();
-    assert_eq!(
-        engine
-            .provision_webhook("relance", VERIFIER, false)
-            .await
-            .unwrap(),
-        WebhookProvisioned::Provisioned { generation: 1 }
-    );
-    propose(
-        &engine,
-        &flow(
-            "relance",
-            json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]),
-        ),
-        true,
-    )
-    .await;
-    retire(&engine, "relance").await;
-    let send = |id| {
-        let body = wake_event(id);
-        let engine = engine.clone();
-        async move { engine.admit_webhook(VERIFIER, &body).await.unwrap() }
-    };
-    assert_eq!(send("e-1").await, WebhookEvent::Unauthorized);
-    assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
-        "0"
-    );
-    restore(&engine, "relance").await;
-    assert!(matches!(send("e-1").await, WebhookEvent::Admitted { .. }));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -619,28 +577,13 @@ async fn a_paused_workflow_with_a_run_still_running_is_resumed_before_it_is_reti
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retiring_counts_and_cancels_the_runs_a_persona_pause_held() {
     let (_dir, _clock, engine) = fresh();
-    engine
-        .provision_webhook("relance", VERIFIER, false)
-        .await
-        .unwrap();
-    propose(
-        &engine,
-        &flow(
-            "relance",
-            json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]),
-        ),
-        true,
-    )
-    .await;
+    propose(&engine, &note("relance"), true).await;
     sql(
         &engine,
-        "UPDATE persona SET state='paused' WHERE id='budget';",
+        "UPDATE persona SET state='paused' WHERE id='budget';
+         INSERT INTO run(id,workflow_id,state,admission_sequence) VALUES ('old','relance','held',1);",
     )
     .await;
-    engine
-        .admit_webhook(VERIFIER, &wake_event("e-1"))
-        .await
-        .unwrap();
     assert_eq!(states(&engine, "relance"), ["held"]);
     let said = sentences(&engine, "relance");
     assert!(
@@ -793,40 +736,6 @@ async fn a_clock_workflow_that_already_ran_is_told_so() {
     let said = sentences(&engine, "une");
     assert!(said.contains("Il a déjà été lancé"), "{said}");
     assert!(!said.contains("il ne partira pas"), "{said}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retried_event_admitted_before_the_retirement_is_still_a_duplicate() {
-    let (_dir, _clock, engine) = fresh();
-    engine
-        .provision_webhook("relance", VERIFIER, false)
-        .await
-        .unwrap();
-    propose(
-        &engine,
-        &flow(
-            "relance",
-            json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]),
-        ),
-        true,
-    )
-    .await;
-    let first = engine
-        .admit_webhook(VERIFIER, &wake_event("e-1"))
-        .await
-        .unwrap();
-    assert_eq!(first, WebhookEvent::Admitted { admission_id: 1 });
-    let said = sentences(&engine, "relance");
-    assert!(said.contains("cesser d’envoyer"), "{said}");
-    assert!(said.contains("après la remise en service"), "{said}");
-    retire(&engine, "relance").await;
-    assert_eq!(
-        engine
-            .admit_webhook(VERIFIER, &wake_event("e-1"))
-            .await
-            .unwrap(),
-        WebhookEvent::Duplicate { admission_id: 1 }
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

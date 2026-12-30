@@ -37,11 +37,9 @@ mod rights;
 mod runs;
 mod scheduled_tasks;
 mod serving;
-pub(crate) mod simulation;
 mod source;
 mod tasks;
 mod test_cases;
-mod webhook;
 mod workflow_models;
 mod workflows;
 
@@ -71,10 +69,8 @@ pub use runs::{NoteRun, NoteSubmitted};
 pub use scheduled_tasks::{
     CheckedScheduledTask, ClaimedScheduledTask, MAX_ACTIVE_SCHEDULED_TASKS, StopScheduledTask,
 };
-pub use simulation::{ReplayInputUnavailable, ReplayOutcome};
 pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
-pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -145,11 +141,7 @@ pub struct Engine {
     board_changed: Arc<tokio::sync::Notify>,
     /// The latest test-case reports with their cases, newest last, kept in memory only: a
     /// restart forgets them.
-    test_reports: Arc<Mutex<VecDeque<test_cases::KeptTest>>>,
-    /// The single slot of a test-case run, for the owner's page and Bosco alike.
-    test_runs: Arc<tokio::sync::Semaphore>,
-    /// Woken after a webhook event is admitted, so the webhook worker drives its run.
-    webhook: Arc<tokio::sync::Notify>,
+    test_reports: Arc<Mutex<VecDeque<bosco_core::api::web::TestCasesReport>>>,
     /// Woken after an ask step's question is answered, so the event-run worker resumes the run (a note
     /// run has no other periodic driver).
     answers: Arc<tokio::sync::Notify>,
@@ -199,8 +191,6 @@ impl Engine {
             owner_done: Arc::new(tokio::sync::Notify::new()),
             board_changed: Arc::new(tokio::sync::Notify::new()),
             test_reports: Arc::default(),
-            test_runs: Arc::new(tokio::sync::Semaphore::new(1)),
-            webhook: Arc::new(tokio::sync::Notify::new()),
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),

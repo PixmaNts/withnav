@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { RunDetail, WorkflowDetail } from "./api"
-import { CARD_WIDTH, branchWords, cardPosition, definitionPlaces, definitionSteps, layoutGraph, portsOf, runTrace, recordedDecision, decisionUsageWords, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, definitionPlaces, definitionSteps, layoutGraph, portsOf, runTrace, recordedDecision, decisionUsageWords, type WorkflowGraph } from "./workflow-graph"
 
 const graph: WorkflowGraph = {
   nodes: [
@@ -24,16 +24,6 @@ const run: RunDetail = {
 }
 
 describe("workflow canvas graph", () => {
-  it("follows displaced nodes at both wire ends and expands the canvas without changing graph topology", () => {
-    const baseline = layoutGraph(graph, new Map())
-    const moved = layoutGraph(graph, new Map(), new Map([["event", cardPosition({ x: 900, y: 600 })], ["choice", cardPosition({ x: -200, y: -100 })]]))
-    const triggerWire = moved.wires.find(({ edge }) => edge.from === "event")!
-    expect(triggerWire.edge).toBe(graph.edges[0])
-    expect(triggerWire.d).toMatch(new RegExp(`^M ${900 + CARD_WIDTH} 723\\.5 .* 8 22$`))
-    expect(moved.width).toBeGreaterThan(900 + CARD_WIDTH)
-    expect(moved.height).toBeGreaterThan(600 + 135)
-    expect(moved.wires.map(({ edge }) => edge)).toEqual(baseline.wires.map(({ edge }) => edge))
-  })
   it("keeps loop body steps nested and indented in definition navigation", () => {
     const steps = definitionSteps({ steps: [{ id: "each", loop: { over: "items", max: 3, as: "item", do: [
       { id: "create", task: { create: { title: "item" } } },

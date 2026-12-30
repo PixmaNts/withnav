@@ -64,7 +64,7 @@ impl Policy for NotePolicy {
 
 /// Why `workflow` takes no note now, if it does not.
 fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Refusal>> {
-    if super::webhook::pause::paused(tx, workflow)? {
+    if super::pause::paused(tx, workflow)? {
         return Ok(Some(Refusal::WorkflowPaused));
     }
     let row: Option<(String, Option<i64>, Option<String>, bool)> = tx

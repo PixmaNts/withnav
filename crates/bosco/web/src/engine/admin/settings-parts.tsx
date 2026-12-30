@@ -10,7 +10,6 @@ export const PARTS = [
   { id: "sauvegardes", label: "Sauvegardes" },
   { id: "adresse", label: "Adresse publique" },
   { id: "telegram", label: "Telegram" },
-  { id: "webhook", label: "Webhook" },
 ] as const
 
 export type PartId = (typeof PARTS)[number]["id"]

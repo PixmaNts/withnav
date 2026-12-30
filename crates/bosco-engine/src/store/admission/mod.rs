@@ -8,12 +8,11 @@ use bosco_core::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex};
 
-/// Verified by the transport; the store must recheck it against current state.
+/// Who raises an event; the store must recheck it against current state.
 pub(crate) struct SourceProof {
     pub(super) source_id: String,
     pub(super) credential_id: String,
     pub(super) credential_version: i64,
-    pub(super) signed_at_seconds: Option<i64>,
 }
 
 impl SourceProof {
@@ -24,18 +23,11 @@ impl SourceProof {
             source_id: source.into(),
             credential_id: source.into(),
             credential_version: 1,
-            signed_at_seconds: None,
         }
     }
 
     pub(crate) fn is_internal(&self, source: &str) -> bool {
         self.source_id == source && self.credential_id == source && self.credential_version == 1
-    }
-
-    fn is_fresh(&self, now_ms: i64) -> bool {
-        self.signed_at_seconds.is_none_or(|seconds| {
-            (i128::from(now_ms) - i128::from(seconds) * 1_000).abs() <= 300_000
-        })
     }
 }
 
@@ -119,22 +111,19 @@ pub(super) fn next_admission_sequence(tx: &Transaction<'_>) -> rusqlite::Result<
 }
 
 /// Stores `event` and one run per workflow it routes to. A paused persona holds its workflow's
-/// run unless `persona_pause_holds` is false: a paused webhook workflow keeps its new event as a
-/// run pinned to the active version, which its claim barrier keeps from starting.
-pub(super) fn persist_new(
+/// run.
+fn persist_new(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,
     now: i64,
     policy: &dyn Policy,
-    persona_pause_holds: bool,
 ) -> rusqlite::Result<i64> {
     let (kind, version) = event.kind();
     let payload = serde_json::to_string(&event.envelope().payload)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    let evidence = event.envelope().evidence.as_ref().and_then(|e| e.as_ref());
     let sequence = next_admission_sequence(tx)?;
-    tx.execute("INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload,evidence) VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9,?10)", params![sequence,proof.source_id,event.envelope().id,kind,version,event.envelope().occurred,now,event.digest(),payload,evidence])?;
+    tx.execute("INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload) VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9)", params![sequence,proof.source_id,event.envelope().id,kind,version,event.envelope().occurred,now,event.digest(),payload])?;
     let id = sequence;
     let mut query = tx.prepare("SELECT w.id,w.state,w.active_version,p.state FROM subscription s JOIN workflow w ON w.id=s.workflow_id LEFT JOIN persona p ON p.id=w.persona_id WHERE s.kind=?1 AND s.kind_version=?2 ORDER BY w.id")?;
     let mut rows = query.query(params![kind, version])?;
@@ -153,9 +142,7 @@ pub(super) fn persist_new(
         }
         let version: Option<i64> = row.get(2)?;
         let persona: Option<String> = row.get(3)?;
-        let held = state != "enabled"
-            || (persona_pause_holds && persona.as_deref() == Some("paused"))
-            || version.is_none();
+        let held = state != "enabled" || persona.as_deref() == Some("paused") || version.is_none();
         let allowance = if held {
             None
         } else {
@@ -179,7 +166,7 @@ fn apply_batch(
         .map(|event| {
             let result = resolve_identity(tx, proof, event, now, policy)?;
             if result == Outcome::NewIdentity {
-                persist_new(tx, proof, event, now, policy, true).map(Outcome::Admitted)
+                persist_new(tx, proof, event, now, policy).map(Outcome::Admitted)
             } else {
                 Ok(result)
             }
@@ -187,14 +174,14 @@ fn apply_batch(
         .collect()
 }
 
-pub(super) fn resolve_identity(
+fn resolve_identity(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,
     now: i64,
     policy: &dyn Policy,
 ) -> rusqlite::Result<Outcome> {
-    if !proof.is_fresh(now) || !policy.recheck(tx, proof, now)? {
+    if !policy.recheck(tx, proof, now)? {
         return Ok(Outcome::Unauthorized);
     }
     let existing: Option<(i64, String)> = tx

@@ -1,4 +1,4 @@
-//! Workflows compose `task` steps with any trigger: a clock, a schedule or a webhook carries no
+//! Workflows compose `task` steps with any trigger: a clock or a schedule carries no
 //! payload, yet a literal task or a task built from an earlier step runs there. A `find` exposes
 //! the revision it read so an `update` never overwrites a concurrent change, and a created task
 //! carries a controlled literal assignee.
@@ -300,11 +300,11 @@ async fn an_unknown_assignee_is_refused_before_any_proposal() {
     }
 }
 
-// Given a recurring schedule and a webhook source, each with a literal task step
-// When their workflows are proposed
-// Then both are accepted: neither trigger carries a payload and neither step reads one
+// Given a recurring schedule with a literal task step
+// When its workflow is proposed
+// Then it is accepted: the trigger carries no payload and the step reads none
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn literal_task_steps_are_accepted_on_a_cron_and_a_webhook_trigger() {
+async fn literal_task_steps_are_accepted_on_a_cron_trigger() {
     let (_dir, _clock, engine) = fresh();
     let mut cron = clock_workflow(
         "cron-task",
@@ -317,26 +317,6 @@ async fn literal_task_steps_are_accepted_on_a_cron_and_a_webhook_trigger() {
     assert!(matches!(
         engine
             .propose_workflow(serde_json::to_vec(&cron).unwrap())
-            .await
-            .unwrap(),
-        Proposal::Proposed { .. }
-    ));
-
-    const VERIFIER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-    engine
-        .provision_webhook("hook-task", VERIFIER, false)
-        .await
-        .unwrap();
-    let mut hook = clock_workflow(
-        "hook-task",
-        json!([{"id": "make", "task": {"create": {
-            "assignee": "owner", "title": "'Signal'", "category": "ops", "data": {}}}}]),
-        json!({}),
-    );
-    hook["subscribe"] = json!([{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]);
-    assert!(matches!(
-        engine
-            .propose_workflow(serde_json::to_vec(&hook).unwrap())
             .await
             .unwrap(),
         Proposal::Proposed { .. }

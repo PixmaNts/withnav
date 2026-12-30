@@ -10,7 +10,7 @@ use bosco_core::api::web::{
 use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::rights::NATIVE_SERVER;
 use bosco_core::definitions::validator::{
-    AGENT_MCP_TOOL_PREFIX, clock_instant, cron_schedule, owner_done_binding, webhook_binding,
+    AGENT_MCP_TOOL_PREFIX, clock_instant, cron_schedule, owner_done_binding,
 };
 use bosco_core::definitions::workflow::{
     Agent, Ask, Call, Schedule, SeenMode, Step, StepKind, Task, Tool, Workflow,
@@ -405,14 +405,6 @@ fn cron(definition: &Value) -> Option<String> {
     cron_schedule(definition).map(|schedule| crate::clock::sentence(&schedule))
 }
 
-/// How a webhook workflow starts, for its question and its graph: the source, its generation, that
-/// it may start many times, and that the signal carries no data.
-fn webhook_trigger(source: &str, generation: i64) -> String {
-    format!(
-        "À chaque signal de la source {source} (génération {generation}), sans données ; peut démarrer plusieurs fois"
-    )
-}
-
 /// How a callable workflow with no event subscription starts, for its sentence and graph: the
 /// personas allowed to execute it and the separate pinned subset. A pin is never a right.
 fn callable_trigger(workflow: &Workflow) -> Option<String> {
@@ -443,9 +435,6 @@ fn graph(definition: &Value, workflow: &Workflow, subscriptions: &[KindRef]) -> 
         format!("{kinds} : {cron}")
     } else if let Some((task, revision)) = owner_done_binding(definition) {
         format!("{kinds} : une fois, quand vous terminez la tâche {task} (révision {revision})")
-    } else if let Some((source, generation)) = webhook_binding(definition) {
-        let trigger = webhook_trigger(&source, generation).to_lowercase();
-        format!("{kinds} : {trigger}")
     } else if subscriptions.is_empty() {
         callable_trigger(workflow).unwrap_or_default()
     } else {
@@ -696,8 +685,6 @@ fn trigger(definition: &Value, workflow: &Workflow, subscriptions: &[KindRef]) -
         capitalised(&cron)
     } else if let Some((task, revision)) = owner_done_binding(definition) {
         format!("Une fois, quand vous terminez la tâche {task} (révision {revision})")
-    } else if let Some((source, generation)) = webhook_binding(definition) {
-        webhook_trigger(&source, generation)
     } else if subscriptions.is_empty() {
         callable_trigger(workflow).unwrap_or_else(|| "Quand un autre workflow l’appelle".to_owned())
     } else {

@@ -80,7 +80,7 @@ fn facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<Facts>
     let Some(mut facts) = facts else {
         return Ok(None);
     };
-    facts.paused = super::webhook::pause::paused(tx, workflow)?;
+    facts.paused = super::pause::paused(tx, workflow)?;
     if let Some(persona) = &facts.persona {
         facts.persona_paused = super::persona::paused(tx, persona)?;
     }
@@ -302,12 +302,7 @@ fn trigger_sentences(facts: &Facts, action: Action, now_ms: i64) -> Vec<String> 
     if action == Action::Restore {
         return sentences;
     }
-    if definitions::webhook_binding(&facts.definition).is_some() {
-        sentences.push(
-            "Sa source webhook reste en place : pendant le retrait, l’émetteur reçoit un refus (401), comme pour une source arrêtée. Un émetteur peut alors cesser d’envoyer définitivement ; s’il réessaie, son événement sera accepté après la remise en service."
-                .into(),
-        );
-    } else if let Some((task, _)) = definitions::owner_done_binding(&facts.definition) {
+    if let Some((task, _)) = definitions::owner_done_binding(&facts.definition) {
         sentences.push(format!(
             "Si vous terminez la tâche {task} pendant le retrait, rien ne sera rejoué ensuite."
         ));

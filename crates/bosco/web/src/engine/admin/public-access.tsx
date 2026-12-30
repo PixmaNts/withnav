@@ -161,7 +161,6 @@ export function PublicAccessSection({ onSignedOut, notify, onDirty, onSaved, ori
             onChange={(event: { target: { value: string } }) => change({ address: event.target.value })} />
           <p id="public-origin-help" className="m-0 text-meta text-muted-foreground">
             Celle que vous tapez dans le navigateur, sans chemin. Bosco n’acceptera de changement que depuis elle. Laissez vide sans proxy.
-            Avec une adresse publique, Bosco ne reçoit plus les appels webhook.
           </p>
           {errors.address && <FieldError id="public-origin-error">{errors.address}</FieldError>}
         </Field>

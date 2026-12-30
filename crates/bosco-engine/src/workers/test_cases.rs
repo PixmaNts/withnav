@@ -36,10 +36,8 @@ use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner}
 use crate::store::Store;
 use crate::store::claim::Limits;
 use crate::store::effects::ToolTarget;
-use crate::store::simulation::{
-    ProposalSnapshot, ReplayInput, ReplayInputSnapshot, ReplayRunSnapshot,
-};
-use crate::workers::drive::{self, CannedSteps, HostPorts, ReplayDriven};
+use crate::store::test_cases::{CaseEvent, CaseRun, CreatedTask, ProposalSnapshot};
+use crate::workers::drive::{self, CannedSteps, Driven, HostPorts};
 
 /// The claim owner of a test-case run; private to the in-memory store.
 const OWNER: &str = "test-case-driver";
@@ -321,23 +319,14 @@ fn same_value(left: &Value, right: &Value) -> bool {
 }
 
 /// The event a case runs on, checked against the proposal: which kind it is and whether its
-/// payload fits the kind's (or the callable's) schema.
-struct Planned {
-    source: &'static str,
-    kind: String,
-    version: i64,
-    payload: Value,
-    occurred: String,
-    /// `occurred` as milliseconds after 1970, which the simulated clock counts in.
-    occurred_ms: u64,
-}
-
+/// payload fits the kind's (or the callable's) schema. With it, its time in milliseconds after
+/// 1970, which the simulated clock counts in.
 fn plan(
     workflow: &Workflow,
     snapshot: &ProposalSnapshot,
     event: &TestEvent,
     now_ms: i64,
-) -> Result<Planned, String> {
+) -> Result<(CaseEvent, u64), String> {
     let subscribed: Vec<&str> = workflow
         .subscribe
         .iter()
@@ -391,18 +380,18 @@ fn plan(
     let occurred_ms = instant::to_ms(at)
         .and_then(|ms| u64::try_from(ms).ok())
         .ok_or_else(|| "event.occurred is before 1970".to_owned())?;
-    Ok(Planned {
-        source: if is_call {
+    let planned = CaseEvent {
+        source_id: if is_call {
             crate::store::calls::SOURCE
         } else {
             crate::notes::SOURCE
         },
         kind: name.to_owned(),
-        version,
+        kind_version: version,
         payload: event.payload.clone(),
         occurred,
-        occurred_ms,
-    })
+    };
+    Ok((planned, occurred_ms))
 }
 
 fn bound(text: String) -> String {
@@ -449,10 +438,7 @@ fn describe_task(title: &str, assignee: &str, category: &str) -> Value {
     json!({"title": title, "assignee": assignee, "category": category})
 }
 
-fn matches_task(
-    expected: &ExpectedTask,
-    got: &crate::store::simulation::ReplayCreatedTask,
-) -> bool {
+fn matches_task(expected: &ExpectedTask, got: &CreatedTask) -> bool {
     expected.title == got.title
         && expected
             .assignee
@@ -465,11 +451,7 @@ fn matches_task(
 }
 
 /// What the run left, compared with what the case expects.
-fn check(
-    case: &TestCase,
-    run: &ReplayRunSnapshot,
-    tasks: &[crate::store::simulation::ReplayCreatedTask],
-) -> Vec<TestMismatch> {
+fn check(case: &TestCase, run: &CaseRun, tasks: &[CreatedTask]) -> Vec<TestMismatch> {
     let mut found = Vec::new();
     let expected_state = case.expect.state.as_deref().unwrap_or("succeeded");
     if run.state != expected_state {
@@ -532,10 +514,8 @@ pub(crate) async fn run_cases(
     now_ms: i64,
     owner_zone: OwnerZone,
 ) -> Result<Vec<TestCaseReport>, EngineError> {
-    let candidate = &snapshot.candidate;
-    let definition = &candidate.definition;
     let workflow = Arc::new(
-        Workflow::read(definition)
+        Workflow::read(&snapshot.definition)
             .map_err(|_| EngineError::Store("the proposal does not read".into()))?,
     );
     let allowance_ms = i64::try_from(workflow.limits.allowance_s.get())
@@ -545,7 +525,7 @@ pub(crate) async fn run_cases(
     let tools = ToolTarget::all(&workflow);
     let mut reports = Vec::with_capacity(cases.len());
     for (index, case) in cases.iter().enumerate() {
-        let planned = match plan(&workflow, snapshot, &case.event, now_ms) {
+        let (event, occurred_ms) = match plan(&workflow, snapshot, &case.event, now_ms) {
             Ok(planned) => planned,
             Err(reason) => {
                 reports.push(report(
@@ -565,51 +545,10 @@ pub(crate) async fn run_cases(
                 continue;
             }
         };
-        let clock = Arc::new(CaseClock(
-            UNIX_EPOCH + Duration::from_millis(planned.occurred_ms),
-        ));
-        let seed = ReplayInputSnapshot {
-            proposal: String::new(),
-            workflow_id: candidate.workflow_id.clone(),
-            base_version: 0,
-            proposed_version: candidate.proposed_version,
-            proposed_hash: candidate.proposed_hash.clone(),
-            definition: definition.clone(),
-            snapshot_ms: now_ms,
-            inputs: vec![ReplayInput {
-                admission_id: 1,
-                admission_sequence: 1,
-                source_id: planned.source.to_owned(),
-                event_id: format!("test-case-{index}"),
-                kind: planned.kind,
-                kind_version: planned.version,
-                occurred: planned.occurred,
-                payload: planned.payload,
-                content_hash: "test-case".into(),
-            }],
-            truncated: false,
-            tasks: Default::default(),
-            waiting_keys: Default::default(),
-            seen_keys: Default::default(),
-            kind_definitions: snapshot.kind_definitions.clone(),
-        };
-        let store = Store::replay_private_store(&seed)?;
-        store
-            .grant_replay_tool_rights(
-                candidate.workflow_id.clone(),
-                candidate.proposed_version,
-                tools.clone(),
-            )
-            .await?;
-        let run_id = store
-            .enqueue_replay_run(
-                1,
-                1,
-                candidate.workflow_id.clone(),
-                candidate.proposed_version,
-                allowance_ms,
-            )
-            .await?;
+        let clock = Arc::new(CaseClock(UNIX_EPOCH + Duration::from_millis(occurred_ms)));
+        let store =
+            Store::test_case_store(snapshot.clone(), event, tools.clone(), allowance_ms, now_ms)
+                .await?;
         let claimed = store
             .claim_next(
                 OWNER.into(),
@@ -669,17 +608,14 @@ pub(crate) async fn run_cases(
                 calls: fixtures(|kind| matches!(kind, StepKind::Call(_)))
                     .map(|(step, outputs)| (step.clone(), outputs.clone()))
                     .collect(),
-                stops_at_lists: false,
             })),
         };
-        let driven = drive::simulated_drive(&store, claimed, clock, ports, &hook).await?;
+        let driven = drive::drive(&store, claimed, clock, &ports, None, Some(&hook)).await?;
         drop(hook);
         let trace = std::mem::take(&mut *canned.trace.lock().unwrap_or_else(|e| e.into_inner()));
-        let run = store
-            .replay_run_snapshot(run_id)?
-            .ok_or_else(|| EngineError::Store("a test-case run could not be read back".into()))?;
+        let run = store.test_case_run()?;
         reports.push(match driven {
-            ReplayDriven::Finished
+            Driven::Finished
                 if run.failure_cause.as_deref() == Some(crate::workers::choose::UNLISTED) =>
             {
                 let step = run.next_node.clone().unwrap_or_default();
@@ -691,8 +627,8 @@ pub(crate) async fn run_cases(
                 )];
                 report(index, case, TestVerdict::Fail, None, trace, found, None)
             }
-            ReplayDriven::Finished => {
-                let tasks = store.replay_created_tasks()?;
+            Driven::Finished => {
+                let tasks = store.test_case_tasks()?;
                 let mismatches = check(case, &run, &tasks);
                 let verdict = if mismatches.is_empty() {
                     TestVerdict::Pass
@@ -709,7 +645,7 @@ pub(crate) async fn run_cases(
                     None,
                 )
             }
-            ReplayDriven::Stopped => match trace.stop {
+            Driven::Stopped => match trace.stop {
                 Some(Stop::Missing(ref step)) => {
                     let found = vec![mismatch(
                         "fixture_missing",
@@ -749,12 +685,12 @@ pub(crate) async fn run_cases(
                     ));
                 }
             },
-            ReplayDriven::Lost => {
+            Driven::Lost => {
                 return Err(EngineError::Store(
                     "a test-case run lost its private claim".into(),
                 ));
             }
-            ReplayDriven::Waited => {
+            Driven::Waited => {
                 return Err(EngineError::Store(
                     "a test-case run parked on a private question".into(),
                 ));

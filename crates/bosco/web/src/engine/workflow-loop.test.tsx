@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { askSteps, type RunQuestion, type WorkflowDetail } from "./api"
@@ -188,8 +187,8 @@ describe("the graph and the inspector of a loop body", () => {
     const places = definitionPlaces(mixedLoopDefinition)
     expect(places.get("lookup")).toEqual({ within: [{ step: "each", branch: "each" }], after: undefined })
     expect(places.get("made")).toEqual({ within: [{ step: "each", branch: "each" }, { step: "check", branch: "then" }], after: undefined })
-    render(<WorkflowCanvas id="loop-flow" graph={loopGraph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
-      layout={layoutGraph(loopGraph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    render(<WorkflowCanvas id="loop-flow" steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
+      layout={layoutGraph(loopGraph, steps)} />)
     for (const [id, kind] of [["lookup", "tool"], ["shape", "transform"], ["pick", "decide"], ["question", "ask"], ["check", "if"], ["made", "task"]] as const) {
       const proposal = document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
       expect(proposal?.dataset.nodeKind, id).toBe(kind)
@@ -208,7 +207,6 @@ describe("the graph and the inspector of a loop body", () => {
       if (path === "/api/v1/workflows/loop-flow") return json(detail)
       if (path === "/api/v1/workflows/loop-flow/definition") return json({ definition: mixedLoopDefinition, persona: "budget", version: 1 })
       if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
-      if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
       return new Response(null, { status: 404 })
     }))
     render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)

@@ -136,7 +136,6 @@ fn proof() -> SourceProof {
         source_id: "s".into(),
         credential_id: "key".into(),
         credential_version: 1,
-        signed_at_seconds: Some(1000),
     }
 }
 
@@ -204,31 +203,6 @@ async fn admission_deduplicates_and_conflicts() {
         })
         .await
         .unwrap();
-    clock.0.store(1_300_001, Ordering::SeqCst);
-    assert_eq!(
-        store
-            .admit_identity(proof(), admit(SAME), clock.clone(), policy.clone())
-            .await
-            .unwrap(),
-        Outcome::Unauthorized
-    );
-    clock.0.store(699_999, Ordering::SeqCst);
-    assert_eq!(
-        store
-            .admit_identity(proof(), admit(CHANGED), clock.clone(), policy.clone())
-            .await
-            .unwrap(),
-        Outcome::Unauthorized
-    );
-    clock.0.store(700_000, Ordering::SeqCst);
-    assert_eq!(
-        store
-            .admit_identity(proof(), admit(SAME), clock.clone(), policy.clone())
-            .await
-            .unwrap(),
-        Outcome::Duplicate(1)
-    );
-    clock.0.store(1_000_000, Ordering::SeqCst);
     let new =
         br#"{"id":"new","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
     assert_eq!(

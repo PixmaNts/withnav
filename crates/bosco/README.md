@@ -210,7 +210,6 @@ Traefik in [the guide](../../book-bosco/en/src/sign-in.md)):
 
 - `public_origin` is the address browsers open, `https://` or `http://` and a host, without a path.
   Changes are then accepted from that address alone, and the session cookie is `Secure` over HTTPS.
-  The webhook route is closed while it is set.
 - `trusted_proxies` are the addresses, or CIDR ranges, the proxies connect from. Only from them are
   `X-Forwarded-For` and `X-Forwarded-Proto` read: the request limit then counts each browser at its
   own address, which Administration › Appareils shows. A range that covers every address is refused.
@@ -242,8 +241,8 @@ Every start prints a warning of several lines that names the address, and `healt
 it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
 only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
 otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
-pass on the public name, or the address it connects to, as `Host`. The read-only bearer and the webhook
-token keep their rules.
+pass on the public name, or the address it connects to, as `Host`. The read-only bearer
+keeps its rules.
 
 **The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
 listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
@@ -714,8 +713,7 @@ refused or replaced. Owner routes. A second proposal for the same thing, or one 
 counted by when their event was received. Once the cap is reached, until midnight: a cron occurrence or a
 one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
 closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
-other workflows run, and it is not replayed), a webhook is refused as when the workflow cannot take it (a
-duplicate is still acknowledged). The proposal states the cap.
+other workflows run, and it is not replayed). The proposal states the cap.
 
 ## Pausing a workflow
 
@@ -727,8 +725,7 @@ occurrence up to the bound of 24 and then one for the latest, `skip` none of the
 while an on-time occurrence still runs; a daily cap (`limits.runs_per_day`) limits what resume
 starts); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
 which Bosco reports); a task closure is missed and never replayed (the task still
-closes and other workflows still wake); webhook events are kept, at most 100, and run after
-resume. A run waiting for an answer, a date or another run goes on only after the resume. The page
+closes and other workflows still wake). A run waiting for an answer, a date or another run goes on only after the resume. The page
 says this for the workflow's own triggers before the press, and, while paused, what waits and which
 missed due times the resume catches up.
 
@@ -740,8 +737,7 @@ persona can call it, while runs already admitted finish and its history, version
 stay. Runs held by a persona's pause are cancelled, and the confirmation says how many. Retiring a
 workflow stopped after three failures cancels the runs it kept waiting instead of releasing them,
 and so does a third failure of an already retired one. Unlike a pause, events received meanwhile
-are not kept to be replayed; its webhook sender gets `401` and may stop for good, while one that
-retries is accepted after the return. Coming back uses the active version and catches up on no
+are not kept to be replayed. Coming back uses the active version and catches up on no
 past occurrence. It is refused when a persona the workflow runs as or assigns tasks to no longer
 exists, or a model, tool, agent or N1 worker its version needs is unavailable. Retiring a paused
 workflow with unfinished runs is refused until it is resumed. Approving a new version of a retired
@@ -847,41 +843,6 @@ The host performs the fixed GET independently; user code receives data and has n
 capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
 N2 apps of the architecture (their own process, filesystem and network isolation) remain
 disabled pending target-host verification (ADR 0017, ADR 0032).
-
-## Webhook wake
-
-One source per home, `webhook`, wakes one workflow each time a program on this machine signals an event,
-with no business data. The owner creates it from the web app (Administration › Réglages), which
-shows the token once and can replace or stop it while the server runs. `engine.db` keeps only the
-token's SHA-256, with the generation and the target; the token stays out of the conversation and
-the logs, and nothing in Bosco shows it again, so a lost one is replaced, which moves to the next
-generation and mints a new token. The target must be an id no workflow has yet: an existing
-workflow is never modified, so it could never be approved again.
-
-Nothing is admitted until the owner accepts a new workflow whose only subscription
-names that source at that generation:
-
-```json
-"subscribe": [{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]
-```
-
-The proposal says the workflow may start many times and that the signal carries no data. Each admitted
-event starts one run of it; the same event again is the same admission and starts nothing, and
-other content under an id already admitted is a conflict, recorded. The event holds an id, the time
-the sender says it happened and an empty payload, so a definition has no `event.payload`: a
-workflow that needs data reads it with a tool its approved version may call. A `task` step is
-allowed with literals, `now` or earlier step results; reading `event` is refused because the
-signal carries no payload schema. A `202` says the event is stored with its run, never that the
-run has finished.
-
-`POST /api/v1/events` is served only on a loopback listener with no public origin; elsewhere it
-answers `404` like an unmounted path, whatever is provisioned. It takes the source's own bearer
-token alone: the server's read token and the owner's browser cookie are no credential there, and
-that token opens no other route. The owner stops the source from the web
-(`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
-after it the source acknowledges nothing, duplicates included, until a new provisioning at
-a new generation, with its own token and its own approval. Runs already admitted go on to their
-end.
 
 ## Personas
 
@@ -1046,17 +1007,6 @@ answers (one approval in the harness, but named for a wider scope), so every lat
 flow does not allow asks again.
 Allowing a workflow proposal never activates it: only the owner's Activer on its proposal in
 Aujourd'hui does (`POST /api/v1/proposals/{id}/answer`). From then on its triggers start it.
-
-A waiting modification of a workflow also offers **Prévisualiser sur les derniers événements**
-(`POST /api/v1/proposals/{id}/preview`). The proposed version is replayed offline over the most recent
-retained events that reached the workflow, in a private in-memory copy taken from one snapshot of
-current tasks and seen keys, so the panel « Simulé sur l'état du <date> » lists each event in order
-with what it would write, create or check. Nothing is activated, stored or sent: a step that would
-call a tool, a model, a persona or a transform stops the preview before it (« non simulé »), an
-`ask` step says it would ask, and each event's own time is the replay clock. When the candidate
-starts on a clock or changes the trigger, the panel says it replays past events to test the
-actions, not the new schedule or trigger. Only one preview runs at a time on a host; the preview
-never replaces or blocks accepting the proposal.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own

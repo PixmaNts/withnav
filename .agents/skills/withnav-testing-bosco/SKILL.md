@@ -203,6 +203,6 @@ In this order, keeping whatever predates the run:
    « Supprimer définitivement », or `rm -r`).
 7. Disconnect your browser (« Déconnecter ce navigateur »), then `A health` once more.
 
-The report ends with what was not covered (the replacement of the program and going back, webhook and HTTP
+The report ends with what was not covered (the replacement of the program and going back, HTTP
 sources, providers and secrets screens, forum topics, reminders and missions), what was left behind,
 and the way back recorded in A9.

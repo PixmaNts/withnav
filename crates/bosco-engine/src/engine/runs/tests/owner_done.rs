@@ -4,6 +4,7 @@
 use super::branch::{fresh, reopen};
 use super::*;
 use crate::engine::{Edit, Finish, NewTask, TaskEdit};
+use crate::workers::drive;
 
 /// A workflow `id` of Budget's, woken once when the owner finishes `task` at `revision`, that
 /// writes the hour it runs at.
@@ -157,16 +158,16 @@ async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
         engine
             .store
             .text_for_test(
-                "SELECT event_id || ' ' || kind || '@' || kind_version || ' ' || payload || ' ' || COALESCE(evidence,'-')
+                "SELECT event_id || ' ' || kind || '@' || kind_version || ' ' || payload
                  FROM event WHERE source_id='kanban'"
             )
             .unwrap(),
-        format!("owner_done:{task}:1 kanban.owner_done@1 {{}} -")
+        format!("owner_done:{task}:1 kanban.owner_done@1 {{}}")
     );
     assert_eq!(
         count(
             &engine,
-            "SELECT COUNT(*) FROM event WHERE payload LIKE '%Secret%' OR evidence LIKE '%Secret%'
+            "SELECT COUNT(*) FROM event WHERE payload LIKE '%Secret%'
                OR payload LIKE '%private-category%'"
         ),
         0,
@@ -477,6 +478,45 @@ async fn a_paused_workflow_misses_a_task_closure_and_never_replays_it() {
     assert_eq!(engine.drive_owner_done().await.unwrap(), 0);
     assert!(runs_of(&engine, "paused").is_empty());
     assert_eq!(kanban_events(&engine), 1);
+}
+
+// Given a run of a workflow claimed by the worker, not yet finished
+// When the owner pauses the workflow, Bosco stops, the claim expires and Bosco starts again
+// Then the run is queued again but not restarted while paused; the resume lets it finish
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_cut_off_after_a_pause_waits_for_the_resume() {
+    let (dir, clock, engine) = fresh();
+    let task = owner_task(&engine, &clock).await;
+    propose(&engine, &done_workflow("suite", &task, 0), true).await;
+    finish(&engine, &task, 0).await;
+    // Refusing the first step leaves the run claimed, as a process that dies there does.
+    drive::drain(
+        &engine.store,
+        Arc::new(clock.clone()),
+        engine.ports(),
+        &drive::OWNER_DONE_SOURCES,
+        None,
+        Some(&|_, _| false),
+    )
+    .await
+    .unwrap();
+    let paused = engine.pause_workflow("suite").await.unwrap().unwrap();
+    assert!(
+        paused
+            .sentences
+            .contains(&"1 exécution(s) sont encore en cours.".to_owned()),
+        "{paused:?}"
+    );
+
+    engine.close();
+    clock.advance(Duration::from_millis(drive::LEASE_MS as u64 * 2));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.drain_at_startup().await.unwrap(), 0);
+    assert_eq!(runs_of(&engine, "suite")[0].1, "queued");
+
+    engine.resume_workflow("suite").await.unwrap();
+    assert_eq!(engine.drive_owner_done().await.unwrap(), 1);
+    assert_eq!(runs_of(&engine, "suite")[0].1, "succeeded");
 }
 
 // Given a task with two approved workflows bound to it, and a store that refuses the second run

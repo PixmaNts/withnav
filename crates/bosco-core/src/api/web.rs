@@ -612,138 +612,14 @@ pub struct DefinitionChange {
     pub reading_tools: Vec<String>,
 }
 
-/// What asking for an offline preview found: the bound candidate and, per replayed event, only
-/// its outcome and bounded effects. Never an event payload, task title or data, or internal error
-/// text; nothing is persisted and no live step runs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalPreview {
-    pub proposal: String,
-    pub workflow: String,
-    pub base_version: i64,
-    pub proposed_version: i64,
-    /// When the current state was snapshotted, RFC 3339 UTC.
-    pub snapshot_at: String,
-    /// More matching retained events existed before the oldest included event.
-    pub history_truncated: bool,
-    /// At least one event stopped before the end of the proposed definition.
-    pub partial: bool,
-    /// At least one event's effect list or output value was cut by the bounds.
-    pub truncated: bool,
-    /// The replayed events in ascending admission order.
-    pub events: Vec<ProposalPreviewEvent>,
-}
-
-/// One replayed event, in admission order, with only its outcome and bounded effects.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalPreviewEvent {
-    pub admission_sequence: i64,
-    /// The event's own time, as admitted, RFC 3339: the clock of its replay.
-    pub occurred: String,
-    /// The event kind name, never its payload.
-    pub kind: String,
-    pub outcome: ProposalPreviewOutcome,
-    pub outputs: Vec<ProposalPreviewOutput>,
-    pub tasks: Vec<ProposalPreviewTaskEffect>,
-    pub seen: Vec<ProposalPreviewSeenEffect>,
-    /// This event's effect list or output value was cut by the bounds.
-    pub truncated: bool,
-}
-
-/// How one replayed event ended on the proposed definition.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum ProposalPreviewOutcome {
-    /// The production driver finished the run on the proposed definition.
-    Completed,
-    /// A deterministic step failed; `code` is a closed stable code when one was recorded.
-    Failed {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        step: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
-    },
-    /// The run reached an `ask` step: it would ask the owner; no question was created.
-    WouldAsk { step: String, options: Vec<String> },
-    /// The run stopped before external or unsupported work; earlier effects were kept.
-    Partial {
-        step: String,
-        reason: ProposalPreviewPartialReason,
-    },
-}
-
-/// What a replayed event stopped before, when it did not reach the end of the definition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalPreviewPartialReason {
-    WouldWait,
-    Tool,
-    Model,
-    Persona,
-    Transform,
-    Unsupported,
-}
-
-/// One declared output written by a replayed event; `value` is absent when its JSON exceeded the
-/// bound.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalPreviewOutput {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<Value>,
-}
-
-/// What a task step did on the private copy: identity, action and state only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposalPreviewTaskEffect {
-    pub id: String,
-    pub action: ProposalPreviewTaskAction,
-    pub state: String,
-}
-
-/// The task write a replayed step made on the private copy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalPreviewTaskAction {
-    Created,
-    Updated,
-}
-
-/// One seen-key check or add on the private copy: set, mode and boolean result, never the key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposalPreviewSeenEffect {
-    pub set: String,
-    pub mode: ProposalPreviewSeenMode,
-    pub result: bool,
-}
-
-/// Whether the seen step checked the key or added it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalPreviewSeenMode {
-    Check,
-    Add,
-}
-
 /// The most test cases one request may carry.
 pub const MAX_TEST_CASES: usize = 20;
 
 /// The longest test-case name, in characters: a label is read in a question, not a document.
 pub const MAX_TEST_CASE_NAME: usize = 120;
 
-/// `POST /api/v1/proposals/{id}/test-cases` body: bounded test cases for the workflow the
-/// proposal offers, new or modified; or `rerun: true` alone to run again the cases last
-/// run on this proposal (kept in memory, so a restart forgets them).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TestCasesRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cases: Option<Vec<TestCase>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rerun: bool,
-}
-
 /// One test case: a synthetic event, canned results keyed by step id, and what the run must
-/// come to. Nothing outside the private simulation is ever called.
+/// come to. Nothing outside the private store is ever called.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestCase {
@@ -807,7 +683,7 @@ pub struct ExpectedTask {
 pub enum TestVerdict {
     Pass,
     Fail,
-    /// The run reached a step the simulation cannot run; nothing was checked past it.
+    /// The run reached a step a test cannot run; nothing was checked past it.
     Partial,
 }
 
@@ -912,28 +788,6 @@ pub struct ClockTrigger {
     pub run_state: Option<String>,
 }
 
-/// The home's webhook source, as `GET /api/v1/sources/webhook` shows it: never its token or
-/// verifier.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct WebhookSource {
-    /// Always `webhook`: one source per home.
-    pub source: String,
-    /// Always `webhook.wake@1`: a data-free wake.
-    pub kind: String,
-    /// The credential generation, from 1; a replacement bumps it, and an approval names one.
-    pub generation: i64,
-    /// The one new workflow the source was provisioned for.
-    pub workflow: String,
-    /// `active`, or `stopped` by the owner: a stop is never undone by a restart; only an
-    /// offline replacement, at a new generation that needs a new approval, makes it admit again.
-    pub state: String,
-    /// The workflow's active version names this source at this generation as its only
-    /// subscription. Until then, no event is admitted.
-    pub approved: bool,
-    /// Events admitted from the source, every generation included.
-    pub events: i64,
-}
-
 /// One approved HTTP input source, as `GET /api/v1/sources` lists it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SourceItem {
@@ -1012,59 +866,6 @@ pub struct SourceOutage {
     /// When the first of these checks failed, RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
-}
-
-/// `POST /api/v1/sources/webhook`: create the source for a new workflow, or, with `replace` and
-/// the generation the owner saw, give it a new token for another new workflow.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebhookCreate {
-    pub workflow: String,
-    #[serde(default)]
-    pub replace: bool,
-    #[serde(default)]
-    pub generation: Option<i64>,
-}
-
-/// The one answer that holds the source's token; it cannot be read again. No `Debug`, so it is
-/// never written to a log by formatting it.
-#[derive(Serialize)]
-pub struct WebhookCreated {
-    pub token: String,
-    pub generation: i64,
-    pub workflow: String,
-    /// Where events are posted on this server.
-    pub path: String,
-}
-
-/// `GET /api/v1/sources/webhook`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct WebhookStatus {
-    /// Where the source stands, one of: `unprovisioned` (no source: `POST /api/v1/events`
-    /// answers `404`); `stopped` (the owner stopped it: `401`, for good until an offline
-    /// replacement); `awaiting_approval` (provisioned, its workflow not approved at this
-    /// generation: `401`); `listener_ineligible` (approved, but this server listens beyond
-    /// loopback or behind a public origin: `404`); `accepting`.
-    pub status: String,
-    /// A source is provisioned in this home.
-    pub configured: bool,
-    /// This server's listener admits source events: a loopback address and no public origin.
-    /// Otherwise `POST /api/v1/events` answers `404` whatever is provisioned.
-    pub listener_eligible: bool,
-    /// `POST /api/v1/events` admits events now: eligible listener, source active, workflow
-    /// approved at its generation.
-    pub accepting: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webhook: Option<WebhookSource>,
-}
-
-/// `POST /api/v1/events`'s `202`: the admission id of the event, new or already admitted. It
-/// says the event is stored with its run, never that the run has finished.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct EventAccepted {
-    pub admission_id: i64,
-    /// The same event (same id, same fields) was admitted before; nothing new was created.
-    pub duplicate: bool,
 }
 
 /// `GET /api/v1/workflows/{id}/pause`, and what `POST .../pause` and `.../resume` answer.

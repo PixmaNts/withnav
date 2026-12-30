@@ -14,7 +14,7 @@ use crate::n0::schema;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-pub use subscriptions::{clock_instant, cron_schedule, owner_done_binding, webhook_binding};
+pub use subscriptions::{clock_instant, cron_schedule, owner_done_binding};
 
 /// What the host knows that a definition is checked against.
 pub struct Context<'a> {

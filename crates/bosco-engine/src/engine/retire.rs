@@ -5,7 +5,6 @@
 use bosco_core::api::web::{WorkflowRetirement, WorkflowRetirementRequest};
 
 use super::{Engine, EngineError};
-use crate::webhook::valid_workflow_id;
 
 /// What the owner confirms.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,9 +32,6 @@ impl Engine {
         &self,
         workflow: &str,
     ) -> Result<Option<WorkflowRetirement>, EngineError> {
-        if !valid_workflow_id(workflow) {
-            return Ok(None);
-        }
         Ok(self.store.workflow_retirement(
             workflow.to_owned(),
             self.host(),
@@ -52,9 +48,6 @@ impl Engine {
         action: WorkflowRetirementAction,
         read: WorkflowRetirementRequest,
     ) -> Result<WorkflowRetirementOutcome, EngineError> {
-        if !valid_workflow_id(workflow) {
-            return Ok(WorkflowRetirementOutcome::Missing);
-        }
         let outcome = self
             .store
             .apply_workflow_retirement(

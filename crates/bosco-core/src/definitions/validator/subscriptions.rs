@@ -1,5 +1,5 @@
 //! What starts a workflow: each subscription names an approved event kind and only the fields its
-//! kind takes. The four kinds that bind a definition to a time, a task or a source are read back
+//! kind takes. The three kinds that bind a definition to a time or a task are read back
 //! here for the engine.
 
 use serde::Deserialize;
@@ -15,11 +15,6 @@ const CLOCK_ONCE: &str = "clock.once@1";
 const CLOCK_CRON: &str = "clock.cron@1";
 /// One wake when the owner finishes the task named, at the revision named, by marking it done.
 const KANBAN_OWNER_DONE: &str = "kanban.owner_done@1";
-/// A wake, possibly many times, each time the provisioned webhook source named signals an event.
-const WEBHOOK_WAKE: &str = "webhook.wake@1";
-/// The longest source id a `webhook.wake@1` subscription names.
-const MAX_SOURCE_ID: usize = 64;
-
 /// The definition's one subscription, when it has exactly one and it is of `kind`.
 fn only(definition: &Value, kind: &str) -> Option<Subscription> {
     let [subscription] = definition["subscribe"].as_array()?.as_slice() else {
@@ -63,31 +58,11 @@ pub fn owner_done_binding(definition: &Value) -> Option<(String, u64)> {
     ))
 }
 
-/// The source and credential generation of `definition`'s `webhook.wake@1` subscription, when it
-/// has exactly that one subscription with both.
-pub fn webhook_binding(definition: &Value) -> Option<(String, i64)> {
-    let subscription = only(definition, WEBHOOK_WAKE)?;
-    Some((
-        subscription
-            .source
-            .filter(|source| valid_source_id(source))?,
-        i64::from(subscription.generation?.get()),
-    ))
-}
-
 /// A task id as the engine writes them: never empty, never a control character. No length cap
 /// beyond the definition's own: a task a workflow step created is named after its run, workflow
 /// and step (`run:event:<n>:<workflow>:<step>:<iteration>`), which have none either.
 fn valid_task_id(task: &str) -> bool {
     !task.is_empty() && !task.chars().any(char::is_control)
-}
-
-fn valid_source_id(source: &str) -> bool {
-    !source.is_empty()
-        && source.len() <= MAX_SOURCE_ID
-        && source
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 pub(super) fn validate(subscriptions: &[Subscription], context: &Context<'_>) -> Vec<Diagnostic> {
@@ -150,15 +125,6 @@ fn foreign_fields(subscription: &Subscription, refuse: &mut impl FnMut(&'static 
                 ("/revision", s.revision.is_some()),
             ],
         ),
-        (
-            WEBHOOK_WAKE,
-            "unexpected_source",
-            "only a webhook.wake@1 subscription names a source and its generation",
-            &[
-                ("/source", s.source.is_some()),
-                ("/generation", s.generation.is_some()),
-            ],
-        ),
     ] {
         if s.event != kind {
             for (field, _) in fields.iter().filter(|(_, written)| *written) {
@@ -200,10 +166,6 @@ fn own_fields(
             owner_done(s, refuse);
             ("task_binding_not_alone", "the owner finishing a task")
         }
-        WEBHOOK_WAKE => {
-            webhook(s, refuse);
-            ("source_binding_not_alone", "a webhook source")
-        }
         _ => return,
     };
     if !alone {
@@ -228,22 +190,6 @@ fn owner_done(subscription: &Subscription, refuse: &mut impl FnMut(&'static str,
             "invalid_task_binding",
             "/revision",
             "a kanban.owner_done@1 subscription names the revision the task has before it is finished",
-        );
-    }
-}
-
-fn webhook(subscription: &Subscription, refuse: &mut impl FnMut(&'static str, &str, &str)) {
-    if !subscription.source.as_deref().is_some_and(valid_source_id) {
-        let message = format!(
-            "a webhook.wake@1 subscription names one provisioned source by its id, 1 to {MAX_SOURCE_ID} letters, digits, '-', '_' or '.'"
-        );
-        refuse("invalid_source_binding", "/source", &message);
-    }
-    if subscription.generation.is_none() {
-        refuse(
-            "invalid_source_binding",
-            "/generation",
-            "a webhook.wake@1 subscription names the source's credential generation, from 1",
         );
     }
 }

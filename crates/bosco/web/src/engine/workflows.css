@@ -125,8 +125,6 @@
   transition: box-shadow .15s ease, outline-color .15s ease;
 }
 .wf-node[data-node-kind='wait'] { outline-style: dashed; }
-.wf-node[data-movable='true'] { cursor: grab; touch-action: none; user-select: none; }
-.wf-node[data-dragging='true'] { z-index: 1; cursor: grabbing; outline-color: var(--wn-ac); }
 .wf-node[data-trace='off'] { background: color-mix(in srgb, var(--card) 50%, var(--background)); box-shadow: none; }
 .wf-node[data-trace='last'], .wf-node:hover { outline-color: var(--wn-ac); }
 .wf-node[aria-pressed='true'] { outline-color: var(--wn-ac); box-shadow: 0 0 0 4px var(--tint); }
@@ -243,5 +241,5 @@
 
 @media (prefers-reduced-motion: reduce) { .wf-node { transition: none; } }
 
-/* Pause of a webhook-only workflow: a quiet block in the inspector, and its confirmation dialog. */
+/* Pause of a workflow: a quiet block in the inspector, and its confirmation dialog. */
 .wf-pause { display: flex; flex-direction: column; gap: 8px; margin: 0 14px 14px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); font-size: 12.5px; overflow-wrap: anywhere; }

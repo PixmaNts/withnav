@@ -93,6 +93,5 @@ act outside. It is answered in the web app.
 | Tool | For | What it does |
 | --- | --- | --- |
 | **Test cases** | a new workflow or a change | runs 1 to 20 synthetic events through the real engine, in a private copy in memory, with canned answers for models, tools, transforms, called workflows and questions |
-| **Preview** | a change | replays the latest real events on a copy of the current state, and stops before the first step that would call a tool, a model, a persona or a transform |
 
-Neither calls a model or sends anything.
+It calls no model and sends nothing.

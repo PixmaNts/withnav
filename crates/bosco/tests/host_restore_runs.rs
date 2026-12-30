@@ -23,7 +23,7 @@ use bosco_engine::ports::tools::{
 use bosco_engine::run_questions::Client;
 use bosco_engine::{
     Edit, Engine, NewReminder, NewScheduledTask, NewTask, NoteSubmitted, Permit, Proposal,
-    ReminderCreator, TaskEdit, WebhookEvent,
+    ReminderCreator, TaskEdit,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -216,14 +216,21 @@ impl Copy {
             "on_refused": [{"id": "refused", "output": {"sent": "False"}}]
         }}]);
         approve(&source, workflow("asked", note_event, ask)).await;
-        let verifier = "a".repeat(64);
-        source
-            .provision_webhook("signal", &verifier, false)
-            .await
-            .unwrap();
-        let signal = json!({"event": "webhook.wake@1", "source": "webhook", "generation": 1});
+        // Finishing this task admits a run that stays queued until a worker drives it.
+        let task = NewTask {
+            title: "à clore".into(),
+            description: String::new(),
+            category: "memo".into(),
+            due_at: None,
+            assignee: "owner".into(),
+            result_request: false,
+        };
+        let task = source.create_owner_task(task, clock.now()).await;
+        let task = task.unwrap().item;
+        let closed = json!({"event": "kanban.owner_done@1", "task_id": task.id,
+            "revision": task.revision});
         let steps = json!([send_step("'behind'"), output]);
-        approve(&source, workflow("signal", signal, steps)).await;
+        approve(&source, workflow("finished", closed, steps)).await;
 
         assert_eq!(note(&source, "asked", "after the answer").await, "waiting");
         let slow = tokio::spawn({
@@ -236,17 +243,14 @@ impl Copy {
             || async { !outside.received().is_empty() },
         )
         .await;
-        let event = json!({"id": "e-1", "kind": "webhook.wake@1",
-            "occurred": "2026-12-12T22:00:00+01:00", "payload": {}});
-        let admitted = source
-            .admit_webhook(&verifier, event.to_string().as_bytes())
+        source
+            .finish_task_as_owner(&task.id, task.revision)
             .await
             .unwrap();
-        assert!(matches!(admitted, WebhookEvent::Admitted { .. }));
         let unfinished = pairs([
             ("asked", "waiting"),
             ("direct", "running"),
-            ("signal", "queued"),
+            ("finished", "queued"),
         ]);
         assert_eq!(states(&source), unfinished);
 
@@ -268,7 +272,7 @@ impl Copy {
             pairs([
                 ("asked", "succeeded"),
                 ("direct", "succeeded"),
-                ("signal", "succeeded")
+                ("finished", "succeeded")
             ])
         );
         assert_eq!(outside.received(), SENT_ONCE);
@@ -337,7 +341,7 @@ fn summary(engine: &Engine) -> (TaskItem, String) {
 const STOPPED: [(&str, &str); 3] = [
     ("asked", "stopped"),
     ("direct", "stopped"),
-    ("signal", "stopped"),
+    ("finished", "stopped"),
 ];
 
 // Given a restored home holding a run in the middle of an external call, a queued one and one
@@ -383,7 +387,7 @@ async fn a_restored_home_stops_its_unfinished_runs_and_sends_nothing_again() {
     for said in [
         "asked",
         "direct",
-        "signal",
+        "finished",
         "Rien n’a été renvoyé",
         "à son prochain événement ou à son prochain horaire",
         "Ce qui est urgent est à faire à la main",
@@ -393,7 +397,6 @@ async fn a_restored_home_stops_its_unfinished_runs_and_sends_nothing_again() {
     assert!(!text.contains("déclenchez"), "{text}");
 
     engine.drain_at_startup().await.unwrap();
-    engine.drive_webhook().await.unwrap();
     settle(&copy.home(), &engine).await;
     assert_eq!(states(&engine), pairs(STOPPED));
     assert_eq!(copy.outside.received(), SENT_ONCE);
@@ -440,7 +443,7 @@ async fn a_first_start_cut_off_is_taken_up_again() {
     let before = pairs([
         ("asked", "waiting"),
         ("direct", "running"),
-        ("signal", "queued"),
+        ("finished", "queued"),
     ]);
     assert_eq!(states(&engine), before);
     assert!(tasks(&engine, "effect_recovery").is_empty());

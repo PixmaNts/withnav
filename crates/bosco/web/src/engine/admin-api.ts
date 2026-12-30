@@ -423,13 +423,6 @@ export const getConversationSettings = () => ask<ConversationSettingsState>("GET
 
 export const writeConversationSettings = (write: ConversationSettingsWrite) => ask<ConversationSettingsState>("PUT", "/api/v1/admin/conversations", write)
 
-/** The one answer that holds the webhook source's token. */
-export type WebhookCreated = { token: string; generation: number; workflow: string; path: string }
-
-/** Create the webhook source, or (with `generation`) replace its token for another new workflow. */
-export const createWebhookSource = (workflow: string, generation: number | null) =>
-  ask<WebhookCreated>("POST", "/api/v1/sources/webhook", generation === null ? { workflow, replace: false } : { workflow, replace: true, generation })
-
 export type NotIncluded = { kind: string; path: string }
 export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; other_version: boolean; restore_command: string }
 export type AdminBackups = {

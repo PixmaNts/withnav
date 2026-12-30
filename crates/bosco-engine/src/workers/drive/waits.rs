@@ -159,12 +159,6 @@ pub(super) async fn ask_step<'d>(
     ask: &'d Ask,
 ) -> Result<StepEnd<'d>, EngineError> {
     let canned = step.ports.canned.as_deref();
-    if ask.choose.is_some()
-        && canned.is_some_and(|c| c.stops_at_lists)
-        && prepare(ask, &step.reading.env()).is_ok()
-    {
-        return Ok(StepEnd::left(Driven::Stopped));
-    }
     let asked = match canned.and_then(|c| c.asks.get(&step.at.next_node)) {
         Some(choice) => canned_ask(ask, choice.as_deref(), &step.reading.env()),
         None => drive_ask(step, ask).await?,

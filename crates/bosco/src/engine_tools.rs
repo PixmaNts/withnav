@@ -71,7 +71,7 @@ pub const READS: [&str; 5] = [
 ];
 /// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
 /// changes nothing live (it runs in a private copy) but is held back with them because it
-/// reads a waiting proposal and spends a simulation slot that belongs to the owner's page.
+/// reads a waiting proposal.
 pub const WRITES: [&str; 7] = [
     TASK_CREATE,
     WORKFLOW_PROPOSE,
@@ -620,16 +620,6 @@ impl EngineState {
                 return Err(refused(&format!(
                     "the proposal can no longer be accepted ({why}): propose again"
                 )));
-            }
-            TestCasesOutcome::NoKeptCases => {
-                return Err(refused("no case was run on this proposal"));
-            }
-            TestCasesOutcome::Busy => {
-                return Err(Refusal {
-                    code: "preview_in_progress",
-                    message: "another test run is in progress on this host: try again shortly"
-                        .to_owned(),
-                });
             }
         };
         let mut cases = Vec::new();

@@ -17,7 +17,7 @@
 //! mail must be reduced to data before any effect-capable work.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -1031,6 +1031,9 @@ pub(crate) fn model_of(text: &str) -> Option<String> {
     agent.model.filter(|model| !model.trim().is_empty())
 }
 
+/// Why a definition is refused: the header key at fault, and the reason.
+type Fault = (&'static str, String);
+
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
 /// The harness parses the agent file; the persona's rules are checked on top: a tool name must
 /// be one the harness's sessions can be offered, or an engine tool in Bosco's file
@@ -1040,9 +1043,10 @@ pub(crate) fn parse_definition(
     file: &Path,
     text: &str,
 ) -> Result<Definition, DefinitionError> {
-    let refused = |field: &str, reason: String| DefinitionError::new(file, Some(field), reason);
+    let unreadable = |reason: String| DefinitionError::new(file, None, reason);
+    let refused = |(field, reason): Fault| DefinitionError::new(file, Some(field), reason);
     if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
-        return Err(DefinitionError::new(file, None, "the file is too large"));
+        return Err(unreadable("the file is too large".into()));
     }
     let mut agent = AgentDefinition::from_file_text(persona.id(), text, AgentSource::Builtin)
         .map_err(|e| DefinitionError::new(file, None, e))?;
@@ -1052,124 +1056,28 @@ pub(crate) fn parse_definition(
             .map_err(|e| DefinitionError::new(file, None, e))?
             .contains("mode");
     if agent.mode == AgentMode::Subagent || written_all {
-        return Err(refused("mode", "a persona is a primary agent".into()));
+        return Err(refused(("mode", "a persona is a primary agent".into())));
     }
     let declares_mode = agent.mode == AgentMode::Primary;
     agent.mode = AgentMode::Primary;
     let header = read_header(std::mem::take(&mut agent.extra))
-        .map_err(|(field, reason)| refused(&field, reason))?;
+        .map_err(|(field, reason)| DefinitionError::new(file, Some(&field), reason))?;
     if let Some(why) = header.name.as_deref().and_then(invalid_name) {
-        return Err(refused("name", why));
+        return Err(refused(("name", why)));
     }
-    if !header.agents.is_empty() && !persona.is_bosco() {
-        return Err(refused(
-            "agents",
-            "entrusting work to an outside agent is granted to Bosco only for now".into(),
-        ));
-    }
-    if (header.agents.iter().enumerate())
-        .any(|(at, id)| !crate::acp_agents::valid_id(id) || header.agents[..at].contains(id))
-    {
-        return Err(refused(
-            "agents",
-            "each id is a declared agent's, named once".into(),
-        ));
-    }
+    check_outside_agents(persona, &header.agents).map_err(refused)?;
     let contract = std::mem::replace(&mut agent.prompt, BLOCKED_ACTION_RULE.to_owned());
     if contract.trim().is_empty() {
-        return Err(refused(
-            "body",
-            "the body, the persona's contract, is empty".into(),
-        ));
+        let why = "the body, the persona's contract, is empty";
+        return Err(refused(("body", why.into())));
     }
-    let mut tools = Vec::new();
-    for (name, granted) in &agent.tools {
-        let why = if name.starts_with("mcp__") {
-            Some(format!(
-                "{name}: an MCP tool is granted in \"mcp\" as a server and tool pair"
-            ))
-        } else {
-            // A tool set to `false` may be an excluded one: denying it changes nothing.
-            refusal(persona, name).filter(|_| *granted || !EXCLUDED_TOOLS.contains(&name.as_str()))
-        };
-        if let Some(why) = why {
-            return Err(refused("tools", why));
-        }
-        if *granted {
-            tools.push(name.clone());
-        }
-    }
-    for (at, id) in header.groups.iter().enumerate() {
-        let why = match ToolGroup::named(id) {
-            None => Some(format!(
-                "unknown group {id:?}; the groups are {}",
-                TOOL_GROUPS.map(|g| g.id).join(", ")
-            )),
-            Some(group) if !group.whole => Some(format!(
-                "{id} cannot be granted whole; grant its tools by name in \"tools\""
-            )),
-            Some(group) if group.bosco_only && !persona.is_bosco() => {
-                Some(format!("{id} holds engine tools, granted to Bosco only"))
-            }
-            Some(_) if header.groups[..at].contains(id) => Some(format!("{id} is named twice")),
-            Some(group) => group
-                .tools()
-                .into_iter()
-                .find(|tool| agent.tools.get(tool) == Some(&false))
-                .map(|tool| format!("{tool} is set to false but its group {id} is granted whole")),
-        };
-        if let Some(why) = why {
-            return Err(refused("groups", why));
-        }
-        let group = ToolGroup::named(id).expect("checked above");
-        tools.extend(
-            group
-                .tools()
-                .into_iter()
-                .filter(|tool| refusal(persona, tool).is_none()),
-        );
-    }
-    tools.sort();
-    tools.dedup();
-    let mut wires = BTreeSet::new();
-    for grant in &header.mcp {
-        if let Some(why) = grant.invalid() {
-            return Err(refused("mcp", why));
-        }
-        if !wires.insert(grant.wire()) {
-            return Err(refused(
-                "mcp",
-                format!("two grants share the tool name {}", grant.wire()),
-            ));
-        }
-    }
-    for (at, server) in header.mcp_servers.iter().enumerate() {
-        let why =
-            invalid_server(server)
-                .or_else(|| {
-                    header.mcp_servers[..at]
-                        .contains(server)
-                        .then(|| format!("{server} is named twice"))
-                })
-                .or_else(|| {
-                    header.mcp.iter().any(|grant| &grant.server == server).then(|| {
-                    format!("{server} is granted whole and by name in \"mcp\"; keep one of the two")
-                })
-                });
-        if let Some(why) = why {
-            return Err(refused("mcp_servers", why));
-        }
-    }
+    let tools = granted_tools(persona, &agent, &header.groups).map_err(refused)?;
+    check_mcp(&header).map_err(refused)?;
     if let Some(root) = &header.root
-        && (!root.is_absolute()
-            || root
-                .components()
-                .any(|c| c == std::path::Component::ParentDir))
+        && (!root.is_absolute() || root.components().any(|c| c == Component::ParentDir))
     {
-        return Err(refused(
-            "root",
-            format!("{} must be an absolute path without '..'", root.display()),
-        ));
+        let why = format!("{} must be an absolute path without '..'", root.display());
+        return Err(refused(("root", why)));
     }
     Ok(Definition {
         agent,
@@ -1178,6 +1086,105 @@ pub(crate) fn parse_definition(
         declares_mode,
         header,
     })
+}
+
+fn check_outside_agents(persona: &Persona, agents: &[String]) -> Result<(), Fault> {
+    if !agents.is_empty() && !persona.is_bosco() {
+        return Err((
+            "agents",
+            "entrusting work to an outside agent is granted to Bosco only for now".into(),
+        ));
+    }
+    let wrong =
+        |(at, id): (usize, &String)| !crate::acp_agents::valid_id(id) || agents[..at].contains(id);
+    if agents.iter().enumerate().any(wrong) {
+        return Err(("agents", "each id is a declared agent's, named once".into()));
+    }
+    Ok(())
+}
+
+/// The native tools `persona` holds: those `tools` grants by name, and those of the groups
+/// granted whole that it may hold.
+fn granted_tools(
+    persona: &Persona,
+    agent: &AgentDefinition,
+    groups: &[String],
+) -> Result<Vec<String>, Fault> {
+    let mut held = BTreeSet::new();
+    for (name, granted) in &agent.tools {
+        if name.starts_with("mcp__") {
+            let why = "an MCP tool is granted in \"mcp\" as a server and tool pair";
+            return Err(("tools", format!("{name}: {why}")));
+        }
+        // A tool set to `false` may be an excluded one: denying it changes nothing.
+        let checked = *granted || !EXCLUDED_TOOLS.contains(&name.as_str());
+        if let Some(why) = refusal(persona, name).filter(|_| checked) {
+            return Err(("tools", why));
+        }
+        if *granted {
+            held.insert(name.clone());
+        }
+    }
+    for (at, id) in groups.iter().enumerate() {
+        let Some(group) = ToolGroup::named(id) else {
+            let known = TOOL_GROUPS.map(|g| g.id).join(", ");
+            return Err((
+                "groups",
+                format!("unknown group {id:?}; the groups are {known}"),
+            ));
+        };
+        let tools = group.tools();
+        let why = if !group.whole {
+            Some(format!(
+                "{id} cannot be granted whole; grant its tools by name in \"tools\""
+            ))
+        } else if group.bosco_only && !persona.is_bosco() {
+            Some(format!("{id} holds engine tools, granted to Bosco only"))
+        } else if groups[..at].contains(id) {
+            Some(format!("{id} is named twice"))
+        } else {
+            tools
+                .iter()
+                .find(|tool| agent.tools.get(*tool) == Some(&false))
+                .map(|tool| format!("{tool} is set to false but its group {id} is granted whole"))
+        };
+        if let Some(why) = why {
+            return Err(("groups", why));
+        }
+        held.extend(
+            tools
+                .into_iter()
+                .filter(|tool| refusal(persona, tool).is_none()),
+        );
+    }
+    Ok(held.into_iter().collect())
+}
+
+/// The MCP grants: exact tools whose wire names differ, and whole servers, never both for one.
+fn check_mcp(header: &Header) -> Result<(), Fault> {
+    let mut wires = BTreeSet::new();
+    for grant in &header.mcp {
+        if let Some(why) = grant.invalid() {
+            return Err(("mcp", why));
+        }
+        if !wires.insert(grant.wire()) {
+            let why = format!("two grants share the tool name {}", grant.wire());
+            return Err(("mcp", why));
+        }
+    }
+    for (at, server) in header.mcp_servers.iter().enumerate() {
+        let why = if let Some(why) = invalid_server(server) {
+            why
+        } else if header.mcp_servers[..at].contains(server) {
+            format!("{server} is named twice")
+        } else if header.mcp.iter().any(|grant| &grant.server == server) {
+            format!("{server} is granted whole and by name in \"mcp\"; keep one of the two")
+        } else {
+            continue;
+        };
+        return Err(("mcp_servers", why));
+    }
+    Ok(())
 }
 
 /// The persona's own keys among those the harness left, or the refused key and why.

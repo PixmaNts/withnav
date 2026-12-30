@@ -249,13 +249,15 @@ type Asking<T> = {
   signal?: AbortSignal
   /** Whether a success's body says what was asked for: a change it does not prove may or may not have been made. */
   receipt?: (answer: T) => boolean
+  /** A 401 is the caller's to read: the signed-in page stays as it is. */
+  keepsPage?: boolean
 }
 
 /**
  * One call of the host with the paired cookie: what it answered, `null` for no content. A `Blob` is sent as its bytes,
  * anything else as JSON. A success that is not an object, or that `receipt` refuses, is unreadable. Throws an `EngineError`.
  */
-export async function ask<T = unknown>(method: Method, path: string, body?: unknown, { headers, signal, receipt }: Asking<T> = {}): Promise<T> {
+export async function ask<T = unknown>(method: Method, path: string, body?: unknown, { headers, signal, receipt, keepsPage }: Asking<T> = {}): Promise<T> {
   const changes = method !== "GET"
   const bytes = body instanceof Blob
   /** No answer to read: what a change did is not known. */
@@ -284,7 +286,7 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
   error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", code: e.code ?? "invalide", message: e.message ?? "" })) ?? []
   error.retryAfter = Number(response.headers.get("retry-after")) || undefined
   error.unknown = changes && !problem && [502, 503, 504].includes(response.status)
-  if (response.status === 401) disconnected.emit()
+  if (response.status === 401 && !keepsPage) disconnected.emit()
   throw error
 }
 
@@ -347,7 +349,7 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
 export async function followAuthentication(): Promise<void> {
   try {
-    const session = await withinFirstScreen((signal) => ask<{ via?: string }>("GET", "/api/v1/session", undefined, { signal }))
+    const session = await withinFirstScreen((signal) => ask<{ via?: string }>("GET", "/api/v1/session", undefined, { signal, keepsPage: true }))
     if (session.via !== undefined) setAuthenticationOff(session.via === "no_authentication")
   } catch (error) {
     // Asked for a session: authentication is back. Any other failure says nothing.

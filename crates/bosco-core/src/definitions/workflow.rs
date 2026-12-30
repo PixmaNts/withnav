@@ -702,10 +702,10 @@ pub(crate) mod tests {
         assert!(error.message.contains("timeout_s"), "{error:?}");
     }
 
-    /// The proposal sheet (`crates/bosco/web/src/engine/proposed-definition.tsx`) puts each of these
-    /// into words and quotes nothing else: give a new one its words there, then add it here.
+    /// A reminder, not a check of what is shown: these lists are written by hand. A new field needs
+    /// its words in `crates/bosco/web/src/engine/proposed-definition.tsx`, then its name here.
     #[test]
-    fn a_workflow_takes_only_what_the_proposal_sheet_says() {
+    fn a_new_workflow_field_is_a_reminder_for_the_proposal_sheet() {
         for (taken, said) in [
             (
                 taken::<Workflow>(),
@@ -736,6 +736,10 @@ pub(crate) mod tests {
                 "goal arguments tools max_turns max_output_tokens timeout_s result",
             ),
             (taken::<Transform>(), "program arguments result limits"),
+            (
+                taken::<TransformLimits>(),
+                "cpu_ms memory_bytes output_bytes",
+            ),
             (
                 taken::<WrittenTask>(),
                 "create find update state revision result",

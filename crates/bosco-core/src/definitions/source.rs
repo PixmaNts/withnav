@@ -207,9 +207,9 @@ mod tests {
     use super::*;
     use crate::definitions::workflow::tests::taken;
 
-    /// As for a workflow: the proposal sheet puts each of these into words.
+    /// A reminder, as for a workflow.
     #[test]
-    fn a_source_takes_only_what_the_proposal_sheet_says() {
+    fn a_new_source_field_is_a_reminder_for_the_proposal_sheet() {
         assert_eq!(
             taken::<Source>(),
             "lang kind id description schedule fetch program event"

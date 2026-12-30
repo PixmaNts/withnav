@@ -24,6 +24,8 @@ requests land in `develop`.
   persona reads that it may have been done; if it makes the same call again in that conversation, Bosco
   asks you, even under « Toujours autoriser ». Until Bosco restarts. A call its server refuses for an
   expired or missing token (HTTP 401/403) ran nothing and counts as not sent.
+- **Bosco** and **nav**: after a stop in the middle of a call, the model no longer reads that it may not
+  have run: it reads that it may have been done, to check before doing it again.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
 

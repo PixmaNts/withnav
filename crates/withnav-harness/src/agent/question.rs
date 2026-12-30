@@ -14,8 +14,12 @@ use crate::provider::ToolCall;
 use crate::provider::openai::ChatMessage;
 
 /// What the model reads for a call that was waiting or running when the process ended: whether
-/// it ran is unknown.
-pub(crate) const UNFINISHED: &str =
+/// it ran is unknown, and a send or a write made again could be made twice.
+pub(crate) const UNFINISHED: &str = "interrupted: the session ended before this call finished; \
+     it may have been done. If it changes something, check before doing it again";
+
+/// The line stored transcripts of earlier versions hold for the same.
+pub(crate) const UNFINISHED_BEFORE: &str =
     "interrupted: the session ended before this call finished; it may not have run";
 
 /// What the model reads for a question the owner ignored.

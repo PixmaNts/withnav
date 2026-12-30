@@ -3076,9 +3076,11 @@ async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
     );
     assert_eq!(actor.settle_unanswered_calls(), 2);
     for id in ["w1", "s1"] {
+        // The process may have stopped after the call acted: the model is not led to redo it.
+        let said = tool_result_of(&actor, id).expect("a settled result");
         assert!(
-            tool_result_of(&actor, id).is_some(),
-            "{id} has no settled result"
+            said.contains("may have been done") && said.contains("check before"),
+            "{id}: {said}"
         );
     }
 }

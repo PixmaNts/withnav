@@ -452,8 +452,8 @@ async fn a_tool_result_projects_nested_objects_and_drops_undeclared_properties()
 // Given the offers workflow
 // When the tool answers an element missing a required property, a string where the list is
 //   declared, or an object where an element's string is declared
-// Then each run fails as an invalid answer, the port was sent exactly once and a later drain
-//   sends nothing again
+// Then each run fails as an invalid answer with no result stored, the port was sent exactly once
+//   and a later drain sends nothing again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_result_outside_the_declared_shape_fails_and_is_never_resent() {
     for item in ["missing", "wronglist", "wrongtitle"] {
@@ -475,6 +475,11 @@ async fn a_tool_result_outside_the_declared_shape_fails_and_is_never_resent() {
                 "SELECT group_concat(state || ':' || outcome) FROM effect"
             ),
             "sent:the answer does not hold the declared result",
+            "{item}"
+        );
+        assert_eq!(
+            text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM node_result"),
+            "0",
             "{item}"
         );
         engine.drain_runs().await.unwrap();
@@ -1144,7 +1149,7 @@ async fn the_documented_loop_example_calls_the_tool_per_item_and_creates_tasks_w
 //   ("doubt")
 // When the process stops after each possible number of drained steps and the engine reopens
 // Then the tool received exactly the items before and including the first unknown outcome, once
-//   each, and the run stopped on the unknown outcome, with one incident, or succeeded otherwise
+//   each and none for a branch not taken ("skip"), and the run stopped on the unknown outcome, with one incident, or succeeded otherwise
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_at_any_point_of_a_tool_loop_never_resends_a_call() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1153,6 +1158,7 @@ async fn a_restart_at_any_point_of_a_tool_loop_never_resends_a_call() {
         (0, vec!["table"], 1),
         (0, vec!["doubt", "table"], 1),
         (1, vec!["table", "doubt"], 2),
+        (1, vec!["skip", "table"], 2),
         (1, vec!["table", "table", "doubt"], 2),
         (2, vec!["lampe", "table", "doubt"], 2),
     ] {
@@ -1182,8 +1188,10 @@ async fn a_restart_at_any_point_of_a_tool_loop_never_resends_a_call() {
             for _ in 0..2 {
                 e.drain_runs().await.unwrap();
             }
-            assert_eq!(t.items(), items[..end]);
-            let doubt = items[..end].contains(&"doubt");
+            let mut sent = items[..end].to_vec();
+            sent.retain(|item| *item != "skip");
+            assert_eq!(t.items(), sent);
+            let doubt = sent.contains(&"doubt");
             assert_eq!(
                 e.runs(&RunQuery::default()).unwrap().items[0].state,
                 if doubt { "stopped" } else { "succeeded" }

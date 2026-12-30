@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { typo, visible } from "../display/values"
 import { Callout, Pill } from "../ui"
 import { ProposalAbilities } from "./proposal-abilities"
-import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, ownerDoneBinding, parseDefinition, proposedSource, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, parseDefinition, proposedSource, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
 import type { ProposedChange } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
@@ -294,7 +294,6 @@ function CronRequest({ reading: { proposed } }: RequestProps) {
 }
 
 /** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
-export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en la déplaçant sur le tableau, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
 
 function LoopRequest({ reading: { proposed } }: RequestProps) {
   return proposed.steps.map(({ id, loop }) => loop && <section key={id} data-section="proposal-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
@@ -308,27 +307,6 @@ function LoopRequest({ reading: { proposed } }: RequestProps) {
     </dl>
     <p className="m-0 text-meta text-muted-foreground">{loopLimits(loop.do, loop.max)}</p>
   </section>)
-}
-
-/** The task link of a workflow started on its completion: its exact id, opening the task where the owner reads it. */
-export function OwnerDoneTask({ task, revision }: { task: string; revision: number }) {
-  return <>
-    la tâche <a data-owner-done-task={task} href={taskHref(task)} className="font-mono text-info underline underline-offset-2 [overflow-wrap:anywhere]">{task}</a>{" "}
-    (révision <span data-owner-done-revision className="font-mono">{revision}</span>)
-  </>
-}
-
-/** Which task a workflow would wait for, as its definition writes it. */
-function OwnerDoneRequest({ reading: { proposed } }: RequestProps) {
-  const binding = ownerDoneBinding(proposed)
-  if (!binding) return null
-  return (
-    <section data-section="proposal-owner-done" aria-label="Départ quand vous terminez une tâche" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
-      <p className="m-0 font-medium">Départ quand vous terminez une tâche</p>
-      <p className="m-0">Une fois, quand vous terminez <OwnerDoneTask task={binding.task_id} revision={binding.revision} />.</p>
-      <p className="m-0 text-meta text-muted-foreground">{OWNER_DONE_LIMITS}</p>
-    </section>
-  )
 }
 
 /** The persona steps a change proposal would activate. */
@@ -476,7 +454,7 @@ function ToolRequest({ reading: { proposed } }: RequestProps) {
   )
 }
 
-const REQUESTS = [SourceRequest, ClockRequest, CronRequest, OwnerDoneRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
+const REQUESTS = [SourceRequest, ClockRequest, CronRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
 
 /** A proposal in the order the owner decides: what will happen, when, what it may do; the definition is folded. */
 function ChangeRequest({ change: bound }: { change: ProposedChange }) {
@@ -515,8 +493,7 @@ function ChangeRequest({ change: bound }: { change: ProposedChange }) {
 }
 
 /** What can make a start that happens once not happen, or happen late. */
-const startAgain = (definition: Definition) => clockAt(definition) ? "Si Bosco est arrêté à cette heure, il part une fois à son retour."
-  : ownerDoneBinding(definition) ? "Si la tâche change avant, ce départ est perdu." : null
+const startAgain = (definition: Definition) => clockAt(definition) ? "Si Bosco est arrêté à cette heure, il part une fois à son retour." : null
 
 /** The sentence of the proposed version alone, without the note on a retired workflow the engine adds to it. */
 const plainSentence = (change: ProposedChange) => change.sentence.replace(/ Ce workflow est retiré :.*$/, "")
@@ -578,11 +555,10 @@ export function acceptedDefinition(change: ProposedChange): Outcome {
   if (change.retired) return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow }
   const definition = parseDefinition(change.definition)
   const at = clockAt(definition)
-  const done = ownerDoneBinding(definition)
   const cron = cronSchedule(definition)
   return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
     : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
-    : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : callableContract(definition)
+    : callableContract(definition)
     ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
     : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow }
 }

@@ -12,7 +12,6 @@ pub mod history;
 mod ids;
 pub mod kanban;
 pub mod notes;
-pub mod owner_done;
 pub mod ports;
 mod refusal;
 mod run;

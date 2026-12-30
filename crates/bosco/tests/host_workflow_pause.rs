@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use bosco::pairing::PairingStore;
 use bosco::web::{HostConfig, HostState, router};
-use bosco_engine::{Engine, NewTask, NoteSubmitted, Proposal};
+use bosco_engine::{Engine, NoteSubmitted, Proposal};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -55,35 +55,22 @@ async fn approve_relance(engine: &Engine) {
     .await;
 }
 
-/// A run of `relance` left queued: finishing its task admits it, and no worker drives it here.
+/// A run of `relance` left queued: started by hand, and no worker drives it here.
 async fn queue_a_run(engine: &Engine) {
-    let task = NewTask {
-        title: "à clore".into(),
-        description: String::new(),
-        category: "memo".into(),
-        due_at: None,
-        assignee: "owner".into(),
-        result_request: false,
-    };
-    let task = engine.create_owner_task(task, std::time::SystemTime::now());
-    let task = task.await.unwrap().item;
     approve(
         engine,
         json!({
             "lang": 1, "kind": "workflow", "id": "relance", "persona": "budget",
             "mode": "parallel", "sensitivity": "private", "inputs": [],
-            "subscribe": [{"event": "kanban.owner_done@1", "task_id": task.id,
-                           "revision": task.revision}],
+            "subscribe": [{"event": "clock.cron@1", "expression": "0 0 1 1 *",
+                           "timezone": "UTC"}],
             "limits": {"allowance_s": 60},
             "outputs": {"woken": {"type": "boolean"}},
             "steps": [{"id": "mark", "output": {"woken": "True"}}]
         }),
     )
     .await;
-    engine
-        .finish_task_as_owner(&task.id, task.revision)
-        .await
-        .unwrap();
+    engine.start_by_hand("relance").await.unwrap();
 }
 
 async fn note_relance(engine: &Engine, reference: &str) -> NoteSubmitted {

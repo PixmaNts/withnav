@@ -874,7 +874,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 // Given a recurring workflow whose step hangs
-// When another one comes due meanwhile, then the first again, and the owner finishes a task a third
+// When another one comes due meanwhile, then the first again, and the owner sends a note a third
 //   one waits for
 // Then the two others finish, and the first one's next run waits for the one going on
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -901,11 +901,11 @@ async fn a_hung_step_does_not_delay_another_workflow() {
             .any(|(_, state)| state == "succeeded")
     })
     .await;
-    let task = super::owner_done::owner_task(&engine, &clock).await;
     let mut after = cron_workflow("after", "0 0 1 1 *", "UTC", None);
-    after["subscribe"] = json!([{"event": "kanban.owner_done@1", "task_id": task, "revision": 0}]);
+    after["subscribe"] = json!([{"event": "owner.note@1"}]);
     approved(&engine, &after).await;
-    engine.finish_task_as_owner(&task, 0).await.unwrap();
+    engine.admit_note("after", "r1", "go", None).await.unwrap();
+    engine.store.runs_changed.notify_one();
     until("another source's run finishes meanwhile", || {
         runs_of(&engine, "after")
             .iter()

@@ -520,15 +520,7 @@ export type WorkflowItem = {
   clock?: ClockTrigger
   /** Its recurring schedule, for a workflow subscribed to `clock.cron@1`. */
   cron?: CronTrigger
-  /** Its one task, for a workflow subscribed to `kanban.owner_done@1`. */
-  owner_done?: OwnerDoneTrigger
 }
-/**
- * The task whose completion by the owner starts a workflow once, at the revision it had before. `pending`: still an
- * ordinary task to do at that revision. `stale`: it changed without starting the workflow, which never will.
- * `started`: its one run exists.
- */
-type OwnerDoneTrigger = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
 /**
  * When a clock workflow runs and where that stands. `at` is the instant as the approved version writes it, offset
  * included. `due`: the instant has passed and no run exists yet (the host catches up, or the workflow or its persona

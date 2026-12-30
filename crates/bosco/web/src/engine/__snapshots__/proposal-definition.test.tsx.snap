@@ -244,8 +244,6 @@ exports[`a change proposal, for every kind of definition > says after approval w
 
 exports[`a change proposal, for every kind of definition > says after approval when note starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change proposal, for every kind of definition > says after approval when owner done starts it 1`] = `"« jardin » version 1 est activé : il tournera une fois, quand vous terminerez la tâche t-1 (révision 2)."`;
-
 exports[`a change proposal, for every kind of definition > source 1`] = `
 [
   "nouvelle source jardin · version 1",
@@ -354,33 +352,6 @@ exports[`a change proposal, for every kind of definition > start note 1`] = `
   "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "Empreinte de la version : 7c1e90ab",
-  "[action=proposal-accept]",
-  "Activer",
-  "[action=proposal-refuse]",
-  "Écarter",
-]
-`;
-
-exports[`a change proposal, for every kind of definition > start owner done 1`] = `
-[
-  "nouveau workflow jardin · version 1",
-  "Une phrase.",
-  "Ce qu’il peut faire",
-  "- Garde comme résultat : x.",
-  "- N’appelle aucun outil et n’interroge aucun modèle.",
-  "- Tourne au plus 2 exécutions par jour.",
-  "[runCap=true]",
-  "Autres workflows affectés : aucun",
-  "[proposalDetail=true]",
-  "Le détail exact",
-  "Droits demandés : aucun",
-  "[section=proposal-owner-done]",
-  "Départ quand vous terminez une tâche",
-  "Une fois, quand vous terminez la tâche t-1 (révision 2).",
-  "[ownerDoneTask=t-1]",
-  "[ownerDoneRevision=true]",
-  "‹OWNER_DONE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
   "[action=proposal-accept]",
   "Activer",

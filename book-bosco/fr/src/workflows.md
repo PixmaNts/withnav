@@ -10,7 +10,6 @@ Pour en créer un, dites à Bosco quoi faire et quand, puis [acceptez la proposi
 |---|---|---|
 | Un horaire répété | « chaque lundi à 9 h » | rien |
 | Une date | « le 12 janvier à 8 h » | rien |
-| Une tâche terminée | « quand je termine la tâche Payer la taxe » | la tâche doit exister |
 | Une source | « quand ce flux météo publie une alerte » | une source à accepter |
 | Une note de vous | « quand je t’envoie une note pour ce workflow » | un droit à cocher |
 
@@ -25,10 +24,6 @@ Au plus un passage par minute. Dites quoi faire des départs manqués pendant un
 ### Une date
 
 Dans 366 jours au plus, et la proposition doit être acceptée avant l’heure prévue. Si Bosco est arrêté à ce moment-là, le workflow part une fois à son retour.
-
-### Une tâche terminée
-
-Un seul passage, quand vous terminez cette tâche. Si vous modifiez la tâche entre-temps, demandez une nouvelle version.
 
 ### Une source
 

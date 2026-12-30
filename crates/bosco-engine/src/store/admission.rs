@@ -142,7 +142,6 @@ pub(super) fn install_own_sources(connection: &mut Connection) -> rusqlite::Resu
     for (id, kind) in [
         (crate::notes::SOURCE, "owner"),
         (crate::clock::SOURCE, "clock"),
-        (crate::owner_done::SOURCE, "kanban"),
         (super::calls::SOURCE, "workflow_call"),
     ] {
         tx.execute(
@@ -151,12 +150,7 @@ pub(super) fn install_own_sources(connection: &mut Connection) -> rusqlite::Resu
         )?;
     }
     let [once, cron] = crate::clock::kind_definitions().map_err(abort)?;
-    for kind in [
-        crate::notes::kind_definition().map_err(abort)?,
-        once,
-        cron,
-        crate::owner_done::kind_definition().map_err(abort)?,
-    ] {
+    for kind in [crate::notes::kind_definition().map_err(abort)?, once, cron] {
         tx.execute(
             "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
              VALUES ('event_kind',?1,1,?2,?3)

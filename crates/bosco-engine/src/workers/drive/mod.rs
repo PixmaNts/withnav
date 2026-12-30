@@ -66,13 +66,17 @@ pub(crate) const BOSCO: &str = "bosco";
 /// Expired claims looked at per drain and source; these runs are a handful.
 const EXPIRED_BATCH: u32 = 64;
 
+/// The source of the runs started by the owner finishing a task, a start an earlier version had:
+/// those it admitted and left unfinished still finish.
+const RETIRED_OWNER_DONE: &str = "kanban";
+
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
-/// or carry none (the clock, the owner finishing a task).
+/// or carry none (the clock).
 pub(crate) const SOURCES: [&str; 4] = [
     crate::notes::SOURCE,
     crate::store::calls::SOURCE,
     crate::clock::SOURCE,
-    crate::owner_done::SOURCE,
+    RETIRED_OWNER_DONE,
 ];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`

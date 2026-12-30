@@ -4,14 +4,12 @@
 
 use crate::workers::choose::MAX_ITEMS;
 use bosco_core::api::web::{
-    ClockTrigger, CronTrigger, Graph, GraphEdge, GraphNode, KindRef, Outages, OwnerDoneTrigger,
-    Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
+    ClockTrigger, CronTrigger, Graph, GraphEdge, GraphNode, KindRef, Outages, Page, SeenSet,
+    WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::rights::NATIVE_SERVER;
-use bosco_core::definitions::validator::{
-    AGENT_MCP_TOOL_PREFIX, clock_instant, cron_schedule, owner_done_binding,
-};
+use bosco_core::definitions::validator::{AGENT_MCP_TOOL_PREFIX, clock_instant, cron_schedule};
 use bosco_core::definitions::workflow::{
     Agent, Ask, Call, Schedule, SeenMode, Step, StepKind, Task, Tool, Workflow,
 };
@@ -174,24 +172,6 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
             persona: row.persona,
             clock,
             cron,
-            owner_done: parsed
-                .as_ref()
-                .and_then(|(_, definition, _)| owner_done_binding(definition))
-                .map(|(task_id, revision)| {
-                    let (run_id, run_state) = row.owner_done_run.clone().unzip();
-                    let state = match (&run_id, row.owner_done_pending) {
-                        (Some(_), _) => "started",
-                        (None, Some(true)) => "pending",
-                        (None, _) => "stale",
-                    };
-                    OwnerDoneTrigger {
-                        task_id,
-                        revision,
-                        state: state.into(),
-                        run_id,
-                        run_state,
-                    }
-                }),
         },
         definition_hash: parsed.as_ref().map(|(hash, ..)| hash.clone()),
         graph: parsed
@@ -433,8 +413,6 @@ fn graph(definition: &Value, workflow: &Workflow, subscriptions: &[KindRef]) -> 
         format!("{kinds} : une fois, à {at}")
     } else if let Some(cron) = cron(definition) {
         format!("{kinds} : {cron}")
-    } else if let Some((task, revision)) = owner_done_binding(definition) {
-        format!("{kinds} : une fois, quand vous terminez la tâche {task} (révision {revision})")
     } else if subscriptions.is_empty() {
         callable_trigger(workflow).unwrap_or_default()
     } else {
@@ -683,8 +661,6 @@ fn trigger(definition: &Value, workflow: &Workflow, subscriptions: &[KindRef]) -
         }
     } else if let Some(cron) = cron(definition) {
         capitalised(&cron)
-    } else if let Some((task, revision)) = owner_done_binding(definition) {
-        format!("Une fois, quand vous terminez la tâche {task} (révision {revision})")
     } else if subscriptions.is_empty() {
         callable_trigger(workflow).unwrap_or_else(|| "Quand un autre workflow l’appelle".to_owned())
     } else {

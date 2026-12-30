@@ -100,11 +100,6 @@ impl Engine {
         self.drive_source_runs(crate::clock::SOURCE).await
     }
 
-    /// Drive the runs an owner's finishing of a task started.
-    pub async fn drive_owner_done(&self) -> Result<u64, EngineError> {
-        self.drive_source_runs(crate::owner_done::SOURCE).await
-    }
-
     /// Drive the runs of the persona calls.
     pub async fn drive_call_runs(&self) -> Result<u64, EngineError> {
         self.drive_source_runs(crate::store::calls::SOURCE).await

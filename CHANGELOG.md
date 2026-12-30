@@ -6,6 +6,12 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Removed
+
+- Bosco: « quand je termine cette tâche » is no longer a workflow start. A workflow that had it stays
+  readable and never starts again; a run it had already admitted still finishes. A task's « Attend »
+  fields, and the workflows that look tasks up by them, do not change. The data of 0.16.1 is read as it is.
+
 ### Fixed
 
 - **Bosco**: a tool call that may have acted and got no answer is no longer made again without you. The

@@ -82,7 +82,6 @@ mod hand_start;
 pub(crate) mod kanban;
 pub(crate) mod limits;
 pub(crate) mod notes;
-pub(crate) mod owner_done;
 pub(crate) mod pause;
 pub(crate) mod persona;
 pub(crate) mod proposals;

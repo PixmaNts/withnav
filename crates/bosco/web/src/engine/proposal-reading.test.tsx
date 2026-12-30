@@ -117,7 +117,6 @@ describe("an approval proposal", () => {
 
   it.each([
     [{ event: "clock.once@1", at: "2026-12-30T08:00:00+01:00" }, "Si Bosco est arrêté à cette heure, il part une fois à son retour."],
-    [{ event: "kanban.owner_done@1", task_id: "t", revision: 1 }, "Si la tâche change avant, ce départ est perdu."],
   ])("says in sight what can happen to the start %j", (subscription, words) => {
     show(proposal([water], {}, { subscribe: [subscription] }))
     expect(open()).toContain(words)

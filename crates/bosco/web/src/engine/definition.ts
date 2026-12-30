@@ -96,12 +96,6 @@ export function cronSchedule(definition: Definition) {
   return found && { expression: found.expression!, timezone: found.timezone!, catch_up: found.catch_up ?? "once" }
 }
 
-/** The task and revision of a definition subscribed to `kanban.owner_done@1`. */
-export function ownerDoneBinding(definition: Definition) {
-  const found = subscription(definition, "kanban.owner_done@1")
-  return found && { task_id: found.task_id!, revision: found.revision! }
-}
-
 /** One MCP or app call a workflow's `tool` step makes: what it sends and the fields it keeps. */
 export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; takes: Record<string, string>; result: [string, string][]; access?: string }
 

@@ -302,20 +302,14 @@ fn trigger_sentences(facts: &Facts, action: Action, now_ms: i64) -> Vec<String> 
     if action == Action::Restore {
         return sentences;
     }
-    if let Some((task, _)) = definitions::owner_done_binding(&facts.definition) {
-        sentences.push(format!(
-            "Si vous terminez la tâche {task} pendant le retrait, rien ne sera rejoué ensuite."
-        ));
-    } else {
-        for event in facts.definition["subscribe"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s["event"].as_str())
-            .filter(|event| !event.starts_with("clock."))
-        {
-            sentences.push(format!("Les événements {event} ne le lanceront plus."));
-        }
+    for event in facts.definition["subscribe"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["event"].as_str())
+        .filter(|event| !event.starts_with("clock."))
+    {
+        sentences.push(format!("Les événements {event} ne le lanceront plus."));
     }
     sentences
 }

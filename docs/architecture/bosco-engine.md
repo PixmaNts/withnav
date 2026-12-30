@@ -142,7 +142,6 @@ runs it starts together:
 | Input | Event | What it carries |
 | --- | --- | --- |
 | Clock | `clock.once@1`, `clock.cron@1` | no data; `now` is the scheduled instant (3.5) |
-| Owner finishes a task | `kanban.owner_done@1` | no data; names one task at one revision, once |
 | Owner's note | `owner.note@1` | a reference, a text, optional items; sent by Bosco at the owner's request, if it was granted that tool |
 | HTTP source | `source.<id>@1` | the fields declared by the source (3.7) |
 
@@ -426,9 +425,8 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
 - **Cancel** ends one run. A run that is executing stops at its next step; a call already sent is not
   cut.
 - **Daily cap** (`limits.runs_per_day`, optional). Once reached, and until midnight in the owner's time
-  zone, a schedule's occurrence is skipped, and a note or a call is refused. A task
-  the owner finishes, or an HTTP source's event, does not start the workflow; the other workflows of
-  that source still run.
+  zone, a schedule's occurrence is skipped, and a note or a call is refused. An HTTP source's event
+  does not start the workflow; the other workflows of that source still run.
 
 ## 5. Personas
 

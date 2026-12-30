@@ -58,7 +58,7 @@ impl StoredDefinition {
 }
 
 /// An event kind that carries nothing: a label only, so no expression reads its event. The
-/// clock, the recurring clock and the owner's completion all admit one.
+/// clock and the recurring clock admit one.
 pub(crate) fn payload_less_kind(
     id: &str,
     version: i64,
@@ -285,8 +285,10 @@ fn read_all(
 fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
     let kinds = tx
         .prepare(
+            // An older home still holds the kinds of starts since removed: nothing raises them.
             "SELECT target_id || '@' || version FROM definition_version
-             WHERE target_kind='event_kind' ORDER BY target_id, version",
+             WHERE target_kind='event_kind' AND target_id<>'kanban.owner_done'
+             ORDER BY target_id, version",
         )?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
@@ -639,43 +641,6 @@ fn engine_checks(
     errors
 }
 
-/// A `kanban.owner_done@1` subscription names a task that is, in the transaction storing or
-/// activating the version, an ordinary task to do at exactly the revision named: a task already
-/// finished, reopened or edited since the owner read it is refused, so a version is never
-/// activated for a transition that cannot come, or for one that came before its approval.
-fn task_binding_checks(tx: &Transaction<'_>, value: &Value) -> rusqlite::Result<Vec<Diagnostic>> {
-    let Some((task, revision)) = validator::owner_done_binding(value) else {
-        return Ok(Vec::new());
-    };
-    let row: Option<(String, String, i64)> = tx
-        .query_row(
-            "SELECT kind, state, revision FROM task WHERE id=?1",
-            [&task],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let refused = match row {
-        None => Some(("unknown_task", format!("no task {task:?}"))),
-        Some((kind, _, _)) if kind != "task" => Some((
-            "unsupported_task",
-            format!("{task:?} is not an ordinary task (an incident)"),
-        )),
-        Some((_, state, _)) if state != "todo" => {
-            Some(("task_not_todo", format!("{task:?} is {state}, not to do")))
-        }
-        Some((_, _, current)) if u64::try_from(current).ok() != Some(revision) => Some((
-            "task_revision_changed",
-            format!(
-                "{task:?} is at revision {current}, not {revision}: it changed since it was read"
-            ),
-        )),
-        Some(_) => None,
-    };
-    Ok(refused
-        .map(|(code, message)| vec![diagnostic(code, "/subscribe/0", &message)])
-        .unwrap_or_default())
-}
-
 /// The active version a modification is based on: its number, hash and parsed definition.
 struct Base {
     version: i64,
@@ -842,9 +807,6 @@ fn checked(
         let mut errors = validate(bytes, &catalogue, &tools, host, check_ports);
         if errors.is_empty() {
             errors = engine_checks(&value, &catalogue, host, now_ms, check_ports);
-        }
-        if errors.is_empty() {
-            errors = task_binding_checks(tx, &value)?;
         }
         errors
     };

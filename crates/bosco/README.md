@@ -312,11 +312,6 @@ The clock supplies no business data. `now` refers to the scheduled instant, not 
 catch-up. A step can fetch data through an approved MCP tool. See the
 [clock trigger](assets/skills/workflow-triggers/SKILL.md#schedule-one-run) for the format.
 
-A workflow bound to a task's revision starts when the owner finishes that task. The task update and
-the queued run are saved together, and the run receives none of the task's content. An intervening
-edit makes the trigger stale, reopening does not rearm it, and a completion missed while the
-workflow is disabled or the persona paused is not replayed.
-
 A condition (`if`) is evaluated without a model call; only the selected branch runs, then the shared
 steps, and a failed evaluation stops the run there. See the
 [authoring example](assets/skills/workflow-authoring/SKILL.md).

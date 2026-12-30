@@ -953,29 +953,6 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// The one task whose completion by the owner wakes a workflow, as its approved version names
-/// it, and where that stands.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct OwnerDoneTrigger {
-    /// The task, by id.
-    pub task_id: String,
-    /// The revision the task has before the owner finishes it; only that transition, from to do
-    /// to done, wakes the workflow, once.
-    pub revision: u64,
-    /// `pending`: the task is still an ordinary task to do at that revision; the owner's finish
-    /// or move to done wakes the workflow if it is then enabled and its persona not paused
-    /// (otherwise that completion wakes nothing and is not replayed). `stale`: the task changed
-    /// (edited, reopened, finished while the workflow could not take it, by someone else, or
-    /// removed) without waking it: it never will. `started`: its one run exists (`run_id`,
-    /// `run_state`).
-    pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    /// The run's state, as in [`RunItem::state`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_state: Option<String>,
-}
-
 /// A workflow as its list shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowItem {
@@ -1002,9 +979,6 @@ pub struct WorkflowItem {
     /// Its recurring schedule, for a workflow subscribed to `clock.cron@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<CronTrigger>,
-    /// Its one task, for a workflow subscribed to `kanban.owner_done@1`; absent otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_done: Option<OwnerDoneTrigger>,
 }
 
 /// A workflow's active version as stored: the owner's read of its definition.

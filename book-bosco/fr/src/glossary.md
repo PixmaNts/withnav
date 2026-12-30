@@ -29,7 +29,7 @@ Un mot, un sens.
 | **Tâche programmée** | Une tâche que Bosco recrée à l’heure dite, une fois ou régulièrement | Chaque lundi, le prix des courses |
 | **Workflow** | Une suite d’étapes écrite d’avance, acceptée par vous, rejouée à l’identique | Chaque matin, la météo puis l’arrosage |
 | **Exécution** | Un passage d’un workflow | Celui de ce matin 8 h |
-| **Déclencheur** | Ce qui fait partir quelque chose : une heure, une source, une tâche finie, un bouton | « Le 1er du mois » |
+| **Déclencheur** | Ce qui fait partir quelque chose : une heure, une source, un bouton | « Le 1er du mois » |
 | **Rappel** | Un déclencheur qui vous envoie seulement un message | Sortir les poubelles |
 | **Source** | Une adresse web relue régulièrement ; chaque nouveauté est un déclencheur | Le flux des alertes météo |
 

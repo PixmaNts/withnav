@@ -205,7 +205,6 @@ pub(crate) fn field_name(field: &str) -> Option<&'static str> {
         "outcome" => "issue",
         "output_tokens" => "jetons en sortie",
         "outputs" => "sorties",
-        "owner_done" => "attente de votre tâche",
         "partial" => "partiels",
         "passed" => "réussis",
         "path" => "chemin",

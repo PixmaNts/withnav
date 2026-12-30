@@ -25,11 +25,15 @@ interface Props {
   restarts: number;
   /** The agent a new conversation was asked for with. */
   agent?: string;
+  /** On screen: the other tabs stay mounted, hidden. */
+  shown: boolean;
+  /** Where the panel's strip takes the controls of the conversation on screen. */
+  aside: HTMLElement | null;
   onSession: (id: string) => void;
   onNew: (agent?: string) => void;
 }
 
-export function Conversation({ workspace, session, restarts, agent, onSession, onNew }: Props) {
+export function Conversation({ workspace, session, restarts, agent, shown, onSession, onNew }: Props) {
   const qc = useQueryClient();
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
@@ -89,8 +93,8 @@ export function Conversation({ workspace, session, restarts, agent, onSession, o
   // Nav opens files and holds the intent for the conversation the editor says it shows.
   const incarnation = chat.summary?.incarnation;
   useEffect(() => {
-    vscode.postMessage({ type: "session", id: session, ...(incarnation ? { incarnation } : {}) });
-  }, [session, incarnation, reopened]);
+    if (shown) vscode.postMessage({ type: "session", id: session, ...(incarnation ? { incarnation } : {}) });
+  }, [shown, session, incarnation, reopened]);
 
   const close = () => {
     setOverlay(null);
@@ -108,7 +112,7 @@ export function Conversation({ workspace, session, restarts, agent, onSession, o
       {/* A card that takes the keyboard would let an Enter typed in the editor allow a call. */}
       <PermissionFocusContext.Provider value={false}>
         <ImageProvider sessionId={session}>
-          <div className="vsc-panel">
+          <div className="vsc-chat">
             {connection && <div className="notice error" role="status">{connection}</div>}
             <main className="main">
               <CardActionsContext.Provider value={chat.cardActions}>

@@ -7,8 +7,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const host = vi.hoisted(() => {
   const posted: any[] = [];
-  (globalThis as any).acquireVsCodeApi = () => ({ postMessage: (message: unknown) => posted.push(message) });
-  return { posted };
+  const kept: { state?: unknown } = {};
+  (globalThis as any).acquireVsCodeApi = () => ({
+    postMessage: (message: unknown) => posted.push(message),
+    getState: () => kept.state,
+    setState: (state: unknown) => (kept.state = state),
+  });
+  return { posted, kept };
 });
 
 const { Panel } = await import("./Panel");
@@ -21,6 +26,9 @@ interface Session {
   incarnation: string;
   events: { seq: number; kind: string; payload: unknown }[];
   streams: Set<ReadableStreamDefaultController<Uint8Array>>;
+  /** What only the list tells. */
+  row: Record<string, unknown>;
+  bypass?: boolean;
 }
 
 const frame = (event: Session["events"][number]) => new TextEncoder().encode(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -32,9 +40,10 @@ function fakeNav() {
   let incarnations = 0;
   /** Summary reads still to answer with a 503. */
   const busy = { reads: 0 };
+  const refusals: { remove?: string } = {};
   const conversation = (id: string, said?: string, over: Partial<Session> = {}) => {
     const events = said ? [{ seq: 1, kind: "message.received", payload: { source: "user:http", content: said } }] : [];
-    sessions.set(id, { stopped: true, incarnation: "none", events, streams: new Set(), ...over });
+    sessions.set(id, { stopped: true, incarnation: "none", events, streams: new Set(), row: {}, ...over });
   };
   const emit = (id: string, kind: string, payload: unknown, seq?: number) => {
     const session = sessions.get(id)!;
@@ -62,7 +71,11 @@ function fakeNav() {
       Object.assign(sessions.get(target)!, { stopped: false, incarnation: `I${++incarnations}` });
       return json({ session_id: target, actor_state: "idle" });
     }
-    if (url.pathname === "/v1/sessions") return json({ sessions: [] });
+    if (url.pathname === "/v1/sessions") return json({ sessions: [...sessions].map(([id, session], at) => ({
+      id, title: `Title ${id}`, created_at: "2026-12-30T10:00:00Z", updated_at: `2026-12-30T10:0${at}:00Z`, message_count: 2,
+      agent: "build", model: "gateway/vendor/m-one", variant: null, live: !session.stopped, read_only: !!session.readOnly,
+      resume_disabled_reason: null, ...session.row,
+    })) });
     if (url.pathname === "/v1/models") return json({ models: [], default_agent: "build" });
     if (url.pathname === "/v1/agents") return json({ agents: [], default_agent: "build" });
     if (url.pathname === "/v1/commands") return json({ commands: [] });
@@ -71,6 +84,15 @@ function fakeNav() {
     if (!rest && busy.reads > 0) {
       busy.reads--;
       return json({ error: "starting" }, 503);
+    }
+    if (!rest && method === "DELETE") {
+      if (refusals.remove) return json({ error: refusals.remove }, 409);
+      sessions.delete(id!);
+      return new Response(null, { status: 204 });
+    }
+    if (rest === "bypass") {
+      session.bypass = body.enabled;
+      return json({ enabled: body.enabled, changed: true, bypass_seq: 90 });
     }
     if (rest === "events") {
       const after = Number(new Headers(init.headers).get("last-event-id") ?? -1);
@@ -93,9 +115,9 @@ function fakeNav() {
       return json({ accepted: true, actor_state: "running" });
     }
     if (rest === "context") return json({ error: "no" }, 404);
-    return json({ session_id: id, actor_state: session.stopped ? "stopped" : "idle", workspace: "/work", agent: "build", model: "m", incarnation: session.stopped ? null : session.incarnation, current_seq: 0, read_only: !!session.readOnly });
+    return json({ session_id: id, actor_state: session.stopped ? "stopped" : "idle", workspace: "/work", agent: "build", model: "m", incarnation: session.stopped ? null : session.incarnation, current_seq: 0, read_only: !!session.readOnly, bypass: !!session.bypass, bypass_seq: session.bypass ? 90 : 0 });
   };
-  return { fetch, calls, conversation, emit, kill, sessions, busy };
+  return { fetch, calls, conversation, emit, kill, sessions, busy, refusals };
 }
 
 let nav: ReturnType<typeof fakeNav>;
@@ -106,6 +128,7 @@ beforeEach(() => {
   nav = fakeNav();
   vi.stubGlobal("fetch", nav.fetch);
   host.posted.length = 0;
+  host.kept.state = undefined;
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -127,20 +150,35 @@ async function open(tabs?: unknown, workspace: string | null = "/work") {
   expect(host.posted).toEqual([{ type: "ready" }]);
   await fromHost({ type: "init", workspace, tabs });
 }
+/** The conversation on screen, among those kept mounted. */
+const shown = () => page.querySelector<HTMLElement>(".vsc-tab[data-shown]")!;
+const prompt = () => shown().querySelector("textarea")!;
+function type(area: HTMLInputElement | HTMLTextAreaElement, text: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(area), "value")!.set!.call(area, text);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const click = async (element: Element | null | undefined) => {
+  await act(async () => void (element as HTMLElement).click());
+  await settle();
+};
+const button = (name: string, within: Element = page) =>
+  [...within.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === name || b.textContent === name);
 async function write(text: string) {
-  const area = page.querySelector("textarea")!;
+  const area = prompt();
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
     area.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Send"))!.click());
+  await act(async () => [...shown().querySelectorAll("button")].find((b) => b.textContent?.includes("Send"))!.click());
   await settle();
 }
 const creations = () => nav.calls.filter((c) => c.method === "POST" && c.path === "/v1/sessions").map((c) => c.body);
 const posts = (type: string) => host.posted.filter((m) => m.type === type);
-const times = (text: string) => page.querySelector(".transcript")!.textContent!.split(text).length - 1;
+const times = (text: string) => shown().querySelector(".transcript")!.textContent!.split(text).length - 1;
 /** How many of the Captain's own messages say `text`. */
-const said = (text: string) => [...page.querySelectorAll(".msg-captain")].filter((message) => message.textContent!.includes(text)).length;
+const said = (text: string) => [...shown().querySelectorAll(".msg-captain")].filter((message) => message.textContent!.includes(text)).length;
 
 it("shows the active saved conversation, resumed without `editor`, and tells the host which one it is", async () => {
   nav.conversation("A", "hello from before");
@@ -158,15 +196,6 @@ it("creates a new conversation as an editor's one, does not resume it, and keeps
   expect(said("first words")).toBe(1);
   expect(posts("tabs").at(-1).tabs).toEqual({ sessions: ["NEW"], active: 0 });
   expect(posts("session").at(-1)).toEqual({ type: "session", id: "NEW", incarnation: "I1" });
-});
-
-it("New Conversation empties the active tab only, and unbinds", async () => {
-  nav.conversation("A", "old words");
-  await open({ sessions: ["B", "A"], active: 1 });
-  await fromHost({ type: "newSession" });
-  expect(times("old words")).toBe(0);
-  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: ["B", null], active: 1 });
-  expect(posts("session").at(-1)).toEqual({ type: "session", id: null });
 });
 
 it("takes the conversation up again after a restart, with nothing doubled and new messages shown", async () => {
@@ -200,14 +229,6 @@ it("leaves the keyboard where it is when a permission card arrives", async () =>
   expect(document.activeElement).toBe(document.body);
 });
 
-it("turns no bypass on: the confirmation is not here yet", async () => {
-  nav.conversation("A", "hi");
-  await open({ sessions: ["A"], active: 0 });
-  await write("/bypass on");
-  expect(nav.calls.filter((c) => /bypass|commands/.test(c.path) && c.method === "POST")).toEqual([]);
-  expect(page.textContent).toContain("Bypass cannot be turned on from this panel yet.");
-});
-
 it("says why when nav cannot be reached, and asks to open a folder without one", async () => {
   vi.stubGlobal("fetch", async () => { throw new Error("WithNav's language server is not running"); });
   await open();
@@ -216,7 +237,7 @@ it("says why when nav cannot be reached, and asks to open a folder without one",
   document.body.innerHTML = "";
   host.posted.length = 0;
   await open(undefined, null);
-  expect(page.querySelector("textarea")!.disabled || page.textContent!.includes("Open a folder")).toBe(true);
+  expect(prompt().disabled || page.textContent!.includes("Open a folder")).toBe(true);
 });
 
 it("takes the conversation up again after a brief error following a restart, and nav answers", async () => {
@@ -232,24 +253,7 @@ it("takes the conversation up again after a brief error following a restart, and
   await write("still there?");
   expect(times("Nav answers: still there?")).toBe(1);
   expect(said("before the restart")).toBe(1);
-  expect(page.querySelector(".composer-error")?.textContent ?? "").toBe("");
-});
-
-it("starts a New Conversation with nothing of the previous one's draft or attachments", async () => {
-  nav.conversation("A", "hi");
-  await open({ sessions: ["A"], active: 0 });
-  const area = () => page.querySelector("textarea")!;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area(), "half written");
-    area().dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  const input = page.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["x"], "a.png", { type: "image/png" })], configurable: true });
-  await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
-  expect(page.querySelectorAll(".pending-images li")).toHaveLength(1);
-  await fromHost({ type: "newSession" });
-  expect(area().value).toBe("");
-  expect(page.querySelectorAll(".pending-images li")).toHaveLength(0);
+  expect(shown().querySelector(".composer-error")?.textContent ?? "").toBe("");
 });
 
 it("/new plan leaves the previous conversation's agent alone and gives the new one to plan", async () => {
@@ -282,6 +286,76 @@ it("a creation that answers after New Conversation does not take the screen back
   await write("first words");
   await fromHost({ type: "newSession" });
   await release();
-  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: [null], active: 0 });
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: ["NEW", null], active: 1 });
   expect(said("first words")).toBe(0);
+});
+
+/** The tabs of the strip, by their titles. */
+const strip = () => [...page.querySelectorAll(".vsc-tabs [data-tab]")];
+const titles = () => strip().map((tab) => tab.textContent);
+const tab = (title: string) => strip().find((t) => t.textContent === title)!;
+async function attach(name: string) {
+  const input = shown().querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["x"], name, { type: "image/png" })], configurable: true });
+  await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+}
+const images = () => shown().querySelectorAll(".pending-images li").length;
+
+it("keeps each tab's draft and attachment, gives the one on screen the cursor, and only it is announced", async () => {
+  nav.conversation("A", "words of A");
+  nav.conversation("B", "words of B");
+  await open({ sessions: ["A", "B"], active: 0 });
+  expect(titles()).toEqual(["Title A", "Title B"]);
+  // Both are live, only the one on screen is the editor's.
+  expect(creations()).toEqual([{ workspace: "/work", resume: "A" }, { workspace: "/work", resume: "B" }]);
+  expect(posts("session").map((m) => m.id)).toEqual(expect.arrayContaining(["A"]));
+  expect(posts("session").map((m) => m.id)).not.toContain("B");
+  type(prompt(), "half written");
+  await attach("a.png");
+  await click(tab("Title B"));
+  expect([prompt().value, images(), times("words of B")]).toEqual(["", 0, 1]);
+  expect(document.activeElement).toBe(prompt());
+  expect(posts("session").at(-1)).toMatchObject({ id: "B" });
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: ["A", "B"], active: 1 });
+  await click(tab("Title A"));
+  expect([prompt().value, images()]).toEqual(["half written", 1]);
+});
+
+it("+ opens an empty tab and unbinds, /new starts the same tab anew", async () => {
+  nav.conversation("A", "old words");
+  await open({ sessions: ["A"], active: 0 });
+  type(prompt(), "half written");
+  await attach("a.png");
+  await fromHost({ type: "newSession" });
+  expect([prompt().value, images(), times("old words")]).toEqual(["", 0, 0]);
+  expect(titles()).toEqual(["Title A", "New session"]);
+  expect(posts("session").at(-1)).toEqual({ type: "session", id: null });
+  await click(tab("Title A"));
+  expect(prompt().value).toBe("half written");
+  // A command goes without files.
+  await click(shown().querySelector(".chip-x"));
+  await write("/new");
+  expect([prompt().value, times("old words")]).toEqual(["", 0]);
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: [null, null], active: 0 });
+});
+
+it("closes a tab by its cross, a middle click and Delete, and leaves one empty tab", async () => {
+  for (const id of ["A", "B", "C"]) nav.conversation(id, id);
+  await open({ sessions: ["A", "B", "C"], active: 1 });
+  await click(button("Close Title B"));
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: ["A", "C"], active: 1 });
+  await act(async () => void tab("Title A").dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })));
+  await settle();
+  expect(titles()).toEqual(["Title C"]);
+  await act(async () => void tab("Title C").dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Delete" })));
+  await settle();
+  expect(titles()).toEqual(["New session"]);
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: [null], active: 0 });
+  expect(posts("session").at(-1)).toEqual({ type: "session", id: null });
+});
+
+it("shows how many messages the conversation on screen has", async () => {
+  nav.conversation("A", "hi", { row: { message_count: 12 } });
+  await open({ sessions: ["A"], active: 0 });
+  expect(page.querySelector(".vsc-strip")!.textContent).toContain("12 msgs");
 });

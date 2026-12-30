@@ -1,6 +1,6 @@
 import { Crew } from "./Crew";
 import { ArrowUp, Camera, File as FileIcon, Image as ImageIcon, Paperclip, Stop, X } from "@phosphor-icons/react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
@@ -153,6 +153,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  /** A screen may keep several composers mounted. */
+  const prompt = useId();
   const picker = useRef<HTMLInputElement>(null);
   const documents = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
@@ -372,11 +374,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             ))}
           </ul>
         )}
-        <label className="sr-only" htmlFor="prompt">
+        <label className="sr-only" htmlFor={prompt}>
           {said.message}
         </label>
         <textarea
-          id="prompt"
+          id={prompt}
           ref={area}
           rows={1}
           value={text}

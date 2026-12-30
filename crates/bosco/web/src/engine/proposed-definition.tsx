@@ -1,22 +1,20 @@
-import { isObject } from "../json"
 import { dateTimeFr } from "./owner-zone"
 import { nameOf } from "./persona-names"
-import { useMemo } from "react"
 import { ArrowRightIcon, CheckIcon, ClockIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { typo, visible } from "../display/values"
 import { Callout, Pill } from "../ui"
 import { ProposalAbilities } from "./proposal-abilities"
-import { readDefinitions, parseDefinition, type Definition, type Offered, type Reading } from "./definition"
-import { activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, appInServer, mcpCalls, mcpRight, seenSteps, proposedSource, taskWaits, transformAsks, type AgentAsk, type ProposedChange, type McpCall, type TransformAsk } from "./api"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, ownerDoneBinding, parseDefinition, proposedSource, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, undescribed, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
+import type { ProposedChange } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowTestReport } from "./workflow-test-report"
-import { textCalls, textRight, toolWords, type TextCall } from "./workflow-tool-text"
+import { textRight, toolWords, type TextCall } from "./workflow-tool-text"
 
 /** The proposed definition, every line an addition: a new workflow has no previous version to compare with. */
 function Additions({ text }: { text: string }) {
@@ -77,7 +75,6 @@ function DefinitionDiff({ lines, baseVersion }: { lines: DefinitionDiffLine[]; b
 }
 
 function rightsFr(c: ProposedChange) {
-  if (!c.rights_delta) return "inconnus"
   const { added, removed } = c.rights_delta
   if (added.length === 0 && removed.length === 0) return "aucun"
   return [added.length > 0 && `ajoute ${added.join(", ")}`, removed.length > 0 && `retire ${removed.join(", ")}`].filter(Boolean).join(" ; ")
@@ -92,10 +89,10 @@ export function McpCallFacts({ call }: { call: McpCall }) {
         ? <><dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
           <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd></>
         : <><dt className="text-muted-foreground">App</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{app}</dd>
-          <dt className="text-muted-foreground">Action</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code> : {call.access === "write" ? "écrit dans ses données" : "lit ses données"}</dd></>}
+          <dt className="text-muted-foreground">Action</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code> : {call.access === "read" ? "lit ses données" : "écrit dans ses données"}</dd></>}
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
       <dt className="text-muted-foreground">Envoie</dt>
-      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code>{call.takes[name] && ` (attend ${call.takes[name]})`}</span>) : "aucun argument"}</dd>
       <dt className="text-muted-foreground">Garde</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{call.step}.{name}</code> ({type})</span>)}</dd>
     </dl>
@@ -128,18 +125,14 @@ export const FETCH_RULES = "Activer autorise à lire les sites publics écrits d
 /** What `fetch` hands over here for a page: Bosco's program holds no HTML converter. */
 export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
 
-/**
- * What a change proposal asks for, one component per kind of request. Each has two parts, drawn apart: what the page
- * cannot read or must not let pass stays in sight, and the exact facts stand under « Le détail exact ».
- */
-type RequestProps = { reading: Reading; part: "alert" | "detail" }
+/** What a change proposal asks for, one component per kind of request: the exact facts, under « Le détail exact ». */
+type RequestProps = { reading: Reading }
 
 /** The calls of a change proposal whose answer is kept as text. */
-function TextRequest({ reading: { change, proposed }, part }: RequestProps) {
-  if (part === "alert" || change.target_kind !== "workflow") return null
-  const calls = textCalls(proposed?.root)
+function TextRequest({ reading: { proposed } }: RequestProps) {
+  const calls = textCalls(proposed)
   if (!calls.length) return null
-  const persona = mcpCalls(proposed)?.persona
+  const persona = proposed.root.persona
   return (
     <section data-section="proposal-text-calls" aria-label="Textes lus par des outils" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Textes lus par des outils</p>
@@ -174,14 +167,12 @@ export function TransformAskFacts({ ask }: { ask: TransformAsk }) {
   </dl>
 }
 
-/** The cross-run sets a change proposal's workflow reads or adds keys to, or why the page cannot show them. */
-function SeenRequest({ reading: { proposed }, part }: RequestProps) {
-  const read = seenSteps(proposed)
-  if (!read) return part === "alert" ? <p role="alert" data-seen-check="unreadable" className="m-0 text-meta text-destructive">Mémoire entre exécutions illisible : cette page ne peut pas montrer les ensembles de clés du workflow.</p> : null
-  if (!read.steps.length) return null
-  if (part === "alert") return null
+/** The cross-run sets a change proposal's workflow reads or adds keys to. */
+function SeenRequest({ reading: { proposed } }: RequestProps) {
+  const specs = seenSteps(proposed)
+  if (!specs.length) return null
   const sets = new Map<string, { reads: boolean; adds: boolean }>()
-  for (const spec of read.steps) {
+  for (const spec of specs) {
     const entry = sets.get(spec.set) ?? { reads: false, adds: false }
     if (spec.mode === "check") entry.reads = true
     else entry.adds = true
@@ -201,14 +192,12 @@ function SeenRequest({ reading: { proposed }, part }: RequestProps) {
   )
 }
 
-function TransformRequest({ reading: { proposed }, part }: RequestProps) {
-  const read = transformAsks(proposed)
-  if (!read) return part === "alert" ? <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette proposition ne peut pas être activée.</p> : null
-  if (!read.asks.length) return null
-  if (part === "alert") return null
+function TransformRequest({ reading: { proposed } }: RequestProps) {
+  const asks = transformAsks(proposed)
+  if (!asks.length) return null
   return <section data-section="proposal-transform-steps" aria-label="Transformations N1" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Transformations N1</p>
-    <ul className="m-0 flex list-none flex-col gap-2 p-0">{read.asks.map((ask) => <li key={ask.step} data-transform-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><TransformAskFacts ask={ask} /></li>)}</ul>
+    <ul className="m-0 flex list-none flex-col gap-2 p-0">{asks.map((ask) => <li key={ask.step} data-transform-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><TransformAskFacts ask={ask} /></li>)}</ul>
     <p className="m-0 text-meta text-muted-foreground">{TRANSFORM_LIMITS}</p>
   </section>
 }
@@ -248,15 +237,12 @@ export const agentLimits = (asks: AgentAsk[]) => asks.some((ask) => ask.tools.le
 
 export const DECIDE_LIMITS = "« unsure » est un choix explicite du modèle, pas un score de confiance ni un seuil automatique. L’appel au modèle peut être facturé. Le prix, le coût réel et tout budget financier sont indisponibles ici ; choisir le modèle ne fixe pas de budget."
 
-function DecisionRequest({ reading: { proposed }, part }: RequestProps) {
-  const parsed = decisions(proposed)
-  if (!proposed?.steps.some((item) => isObject(item) && "decide" in item)) return null
-  if (!parsed) return part === "alert" ? <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette proposition ne peut pas être activée.</p> : null
-  if (!parsed.length) return null
-  if (part === "alert") return null
+function DecisionRequest({ reading: { proposed } }: RequestProps) {
+  const found = decisions(proposed)
+  if (!found.length) return null
   return <section data-section="proposal-decision" aria-label="Décision du modèle" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Décision du modèle</p>
-    <ul className="m-0 flex list-none flex-col gap-3 p-0">{parsed.map((decision) => <li key={decision.step} data-decision-step={decision.step} className="border-t pt-2 first:border-t-0 first:pt-0">
+    <ul className="m-0 flex list-none flex-col gap-3 p-0">{found.map((decision) => <li key={decision.step} data-decision-step={decision.step} className="border-t pt-2 first:border-t-0 first:pt-0">
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
         <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{decision.step}</dd>
         <dt className="text-muted-foreground">Modèle</dt><dd data-decision-model className="m-0 font-mono [overflow-wrap:anywhere]">{decision.defaultModel ? `${decision.model} (modèle par défaut)` : decision.model}</dd>
@@ -280,12 +266,10 @@ export const CRON_CATCH_UP: Record<string, string> = {
   skip: "Si Bosco était arrêté, les occurrences manquées sont ignorées ; seule la prochaine part.",
 }
 
-/** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
-function ClockRequest({ reading: { proposed }, part }: RequestProps) {
+/** When a clock workflow would start, as its definition writes it. */
+function ClockRequest({ reading: { proposed } }: RequestProps) {
   const at = clockAt(proposed)
-  if (at === undefined) return null
-  if (at === null) return part === "alert" ? <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
-  if (part === "alert") return null
+  if (!at) return null
   return (
     <section data-section="proposal-clock" aria-label="Départ à heure fixe" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Départ à heure fixe</p>
@@ -295,12 +279,10 @@ function ClockRequest({ reading: { proposed }, part }: RequestProps) {
   )
 }
 
-/** When a recurring workflow would start, as its definition writes it, or why the page cannot say. */
-function CronRequest({ reading: { proposed }, part }: RequestProps) {
+/** When a recurring workflow would start, as its definition writes it. */
+function CronRequest({ reading: { proposed } }: RequestProps) {
   const schedule = cronSchedule(proposed)
-  if (schedule === undefined) return null
-  if (schedule === null) return part === "alert" ? <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
-  if (part === "alert") return null
+  if (!schedule) return null
   return (
     <section data-section="proposal-cron" aria-label="Départ récurrent" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Départ récurrent</p>
@@ -314,32 +296,18 @@ function CronRequest({ reading: { proposed }, part }: RequestProps) {
 /** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
 export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en la déplaçant sur le tableau, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
 
-function LoopRequest({ reading: { proposed }, part }: RequestProps) {
-  const loops: { id: string; loop: Record<string, unknown> }[] = []
-  for (const raw of proposed?.steps ?? []) {
-    if (!isObject(raw)) continue
-    const loop = raw.loop
-    if (isObject(loop)) loops.push({ id: String(raw.id ?? ""), loop })
-  }
-  if (!loops.length) return null
-  if (loops.length !== 1) return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier les limites de chaque boucle, ni activer cette proposition.</p> : null
-  const { id, loop } = loops[0]
-  const body = Array.isArray(loop.do) ? loop.do : null
-  if (typeof loop.over !== "string" || !Number.isSafeInteger(loop.max) || typeof loop.as !== "string" || !body?.length) {
-    return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier ses limites, ni activer cette proposition.</p> : null
-  }
-  if (part === "alert") return null
-  return <section data-section="proposal-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+function LoopRequest({ reading: { proposed } }: RequestProps) {
+  return proposed.steps.map(({ id, loop }) => loop && <section key={id} data-section="proposal-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Boucle sur une liste</p>
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono">{id}</dd>
       <dt className="text-muted-foreground">Parcourt</dt><dd className="m-0"><code className="font-mono">{loop.over}</code></dd>
-      <dt className="text-muted-foreground">Maximum</dt><dd className="m-0">{String(loop.max)} éléments</dd>
+      <dt className="text-muted-foreground">Maximum</dt><dd className="m-0">{loop.max} éléments</dd>
       <dt className="text-muted-foreground">Élément courant</dt><dd className="m-0"><code className="font-mono">{loop.as}</code></dd>
-      <dt className="text-muted-foreground">Corps</dt><dd className="m-0">{body.length} {body.length === 1 ? "étape" : "étapes"}</dd>
+      <dt className="text-muted-foreground">Corps</dt><dd className="m-0">{loop.do.length} {loop.do.length === 1 ? "étape" : "étapes"}</dd>
     </dl>
-    <p className="m-0 text-meta text-muted-foreground">{loopLimits(body, loop.max)}</p>
-  </section>
+    <p className="m-0 text-meta text-muted-foreground">{loopLimits(loop.do, loop.max)}</p>
+  </section>)
 }
 
 /** The task link of a workflow started on its completion: its exact id, opening the task where the owner reads it. */
@@ -350,12 +318,10 @@ export function OwnerDoneTask({ task, revision }: { task: string; revision: numb
   </>
 }
 
-/** Which task a workflow would wait for, as its definition writes it, or why the page cannot say. */
-function OwnerDoneRequest({ reading: { proposed }, part }: RequestProps) {
+/** Which task a workflow would wait for, as its definition writes it. */
+function OwnerDoneRequest({ reading: { proposed } }: RequestProps) {
   const binding = ownerDoneBinding(proposed)
-  if (binding === undefined) return null
-  if (binding === null) return part === "alert" ? <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette proposition.</p> : null
-  if (part === "alert") return null
+  if (!binding) return null
   return (
     <section data-section="proposal-owner-done" aria-label="Départ quand vous terminez une tâche" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Départ quand vous terminez une tâche</p>
@@ -365,34 +331,28 @@ function OwnerDoneRequest({ reading: { proposed }, part }: RequestProps) {
   )
 }
 
-/** The persona steps a change proposal would activate, or why the page cannot show them. */
-function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
-  const read = agentAsks(proposed)
-  if (read?.asks.length === 0) return null
-  if (!read || !read.persona) {
-    return part === "alert" ? <p data-agent-check="unreadable" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Étape persona illisible : cette page ne peut pas montrer ce qu’elle demanderait, ni activer cette proposition.</p> : null
-  }
-  if (part === "alert") return null
+/** The persona steps a change proposal would activate. */
+function AgentRequest({ reading: { change, proposed } }: RequestProps) {
+  const asks = agentAsks(proposed)
+  if (!asks.length) return null
   return (
-    <section data-agent-check="ok" data-section="proposal-agent-steps" aria-label="Questions posées au persona" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-agent-steps" aria-label="Questions posées au persona" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Questions posées au persona</p>
-      <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={read.persona} /></p>
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={proposed.root.persona!} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={change.reading_tools} /></li>)}
+        {asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={change.reading_tools} /></li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
-      {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{AGENT_FETCH}</p>}
+      <p className="m-0 text-meta text-muted-foreground">{agentLimits(asks)}</p>
+      {asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{AGENT_FETCH}</p>}
     </section>
   )
 }
 
-/** What waits and task searches a change proposal would activate, or why the page cannot show them. */
-function WaitsRequest({ reading: { proposed }, part }: RequestProps) {
+/** What waits and task searches a change proposal would activate. */
+function WaitsRequest({ reading: { proposed } }: RequestProps) {
   const read = taskWaits(proposed)
-  if (!read) return part === "alert" ? <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette proposition ne peut pas être activée.</p> : null
   if (!read.creations.length && !read.finds.length && !read.autoStarts.length && !read.resultRequests.length) return null
   const hasWaitsOrFinds = read.creations.length > 0 || read.finds.length > 0
-  if (part === "alert") return null
   return (
     <section data-section="proposal-waits" aria-label="Attentes et recherches de tâches" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Attentes et recherches de tâches</p>
@@ -433,19 +393,21 @@ export const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’é
 /** What a workflow's `ask` steps wait for and how answers resume the run. */
 export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse dans Aujourd’hui : une seule question en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser, ignorer ou laisser la question expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
 
-function AskStepsRequest({ reading: { proposed }, part }: RequestProps) {
-  const read = askSteps(proposed)
-  if (read?.asks.length === 0) return null
-  if (!read) {
-    return part === "alert" ? <p role="alert" data-ask-steps-check="unreadable" className="m-0 text-meta text-destructive">Étape « demander » illisible : cette page ne peut pas montrer sa question, ses options ou ce qui suit votre réponse. Cette proposition ne peut pas être activée.</p> : null
-  }
-  if (part === "alert") return <p data-ask-telegram className="m-0 font-medium">{proposed?.root.ask_on_telegram === true ? "Ses questions vous sont aussi envoyées sur Telegram."
+/** Where its questions reach him: said in sight, before he activates. */
+function AskTelegram({ reading: { proposed } }: RequestProps) {
+  if (!askSteps(proposed).length) return null
+  return <p data-ask-telegram className="m-0 font-medium">{proposed.root.ask_on_telegram === true ? "Ses questions vous sont aussi envoyées sur Telegram."
     : "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram."}</p>
+}
+
+function AskStepsRequest({ reading: { proposed } }: RequestProps) {
+  const asks = askSteps(proposed)
+  if (!asks.length) return null
   return (
     <section data-section="proposal-ask-steps" aria-label="Questions posées au propriétaire" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Questions posées au propriétaire</p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {read.asks.map((ask) => <li key={ask.step} data-ask-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0">
+        {asks.map((ask) => <li key={ask.step} data-ask-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0">
           <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
             <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
             <dt className="text-muted-foreground">Contexte</dt><dd className="m-0"><code className="font-mono [overflow-wrap:anywhere]">{ask.context}</code></dd>
@@ -455,19 +417,15 @@ function AskStepsRequest({ reading: { proposed }, part }: RequestProps) {
           </dl>
         </li>)}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}{read.asks.some((ask) => ask.from) && ` ${CHOOSE_LIMITS}`}</p>
+      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}{asks.some((ask) => ask.from) && ` ${CHOOSE_LIMITS}`}</p>
     </section>
   )
 }
 
 /** The source a change proposal would install: what it reads, its network access, schedule, program and event fields. */
-function SourceRequest({ reading, part }: RequestProps) {
-  if (reading.change.target_kind !== "source") return null
+function SourceRequest({ reading }: RequestProps) {
   const source = proposedSource(reading)
-  if (!source) {
-    return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette proposition ne peut pas être activée.</p> : null
-  }
-  if (part === "alert") return null
+  if (!source) return null
   return (
     <section data-section="proposal-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Source HTTP</p>
@@ -492,45 +450,52 @@ function SourceRequest({ reading, part }: RequestProps) {
 const rightFr = (right: string) => right.startsWith("execute:") ? `être lancé par ${nameOf(right.slice(8))}` : right.startsWith("net:") ? `lire ${right.slice(4)}` : toolWords(right).replace(/^mcp:/, "")
 
 /** The rights this version asks for and loses. */
-function RightsAlert({ reading }: { reading: Reading }) {
-  const { change } = reading
-  if (!change.rights_delta) return <p className="m-0 text-meta text-destructive">Droits demandés : inconnus</p>
+function RightsAlert({ change }: { change: ProposedChange }) {
   return <>
     {change.rights_delta.added.length > 0 && <p data-rights-added className="m-0 [overflow-wrap:anywhere]">Ajoute : {change.rights_delta.added.map(rightFr).join(", ")}</p>}
     {change.rights_delta.removed.length > 0 && <p data-rights-removed className="m-0 text-destructive [overflow-wrap:anywhere]">Retire : {change.rights_delta.removed.map(rightFr).join(", ")}</p>}
   </>
 }
 
-/** The MCP calls a change proposal asks for. The calls that keep a text are described by [TextRequest]. */
-function ToolRequest({ reading, part }: RequestProps) {
-  if (reading.change.target_kind !== "workflow") return null
-  const check = mcpCalls(reading.proposed)
-  if (part === "alert") return check ? null : <p role="alert" data-tool-check="unreadable" className="m-0 text-meta text-destructive">Appel d’outil illisible : cette page ne peut pas montrer ce que ce workflow demanderait, ni activer cette proposition.</p>
-  if (!check?.calls.length) return null
-  const title = check.calls.every((call) => appInServer(call.server)) ? "Appels à vos apps demandés" : "Appels d’outils MCP demandés"
+/** The MCP and app calls a change proposal asks for. The calls that keep a text are described by [TextRequest]. */
+function ToolRequest({ reading: { proposed } }: RequestProps) {
+  const calls = mcpCalls(proposed)
+  if (!calls.length) return null
+  const persona = proposed.root.persona
+  const title = calls.every((call) => appInServer(call.server)) ? "Appels à vos apps demandés" : "Appels d’outils MCP demandés"
   return (
     <section data-section="proposal-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">{title}</p>
-      {check.persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>}
+      {persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={persona} /></p>}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
+        {calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
-      {check.calls.some((call) => !appInServer(call.server)) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
-      {check.calls.some((call) => appInServer(call.server)) && <p className="m-0 text-meta text-muted-foreground">{APP_LIMITS}</p>}
+      {calls.some((call) => !appInServer(call.server)) && <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>}
+      {calls.some((call) => appInServer(call.server)) && <p className="m-0 text-meta text-muted-foreground">{APP_LIMITS}</p>}
     </section>
+  )
+}
+
+/** What the definition holds that no sentence above speaks of: quoted as written, never left out. */
+function Undescribed({ definition }: { definition: Definition }) {
+  const found = undescribed(definition)
+  if (!found.length) return null
+  return (
+    <div data-undescribed className="rounded-lg border border-warn/50 bg-warn/6 p-3 [overflow-wrap:anywhere]">
+      <p className="m-0 font-medium">Cette page ne sait pas décrire cette partie de la définition :</p>
+      {found.map(([where, value]) => <p key={where} className="m-0 text-meta"><code className="font-mono">{where}</code> : <code className="font-mono">{value}</code></p>)}
+    </div>
   )
 }
 
 const REQUESTS = [SourceRequest, ClockRequest, CronRequest, OwnerDoneRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
 
 /** A proposal in the order the owner decides: what will happen, when, what it may do; the definition is folded. */
-function ChangeRequest({ reading }: { reading: Reading }) {
-  const bound = reading.change
-  // What is drawn writes out the characters that hide or reorder others; what is checked is the definition itself.
+function ChangeRequest({ change: bound }: { change: ProposedChange }) {
+  // What is drawn writes out the characters that hide or reorder others.
   const change = { ...bound, definition: visible(bound.definition), base_definition: bound.base_definition && visible(bound.base_definition),
     sentence: visible(bound.sentence), does: bound.does && visible(bound.does), starts: bound.starts && visible(bound.starts), base_sentence: bound.base_sentence && visible(bound.base_sentence) }
-  // Checked and drawn are two texts, so each is read.
-  const drawn = readDefinitions({ id: reading.id, change })
+  const drawn = readDefinitions({ change })
   const again = startAgain(drawn.proposed)
   const cron = cronSchedule(drawn.proposed)
   const lines = change.base_definition === undefined ? null : definitionDiff(change.base_definition, change.definition)
@@ -543,17 +508,18 @@ function ChangeRequest({ reading }: { reading: Reading }) {
       {change.retired && <Callout tone="warn" className="p-3"><p className="m-0">Ce workflow est retiré : accepter cette version ne le remet pas en service.</p></Callout>}
       {change.base_sentence !== undefined && <p data-proposal-before className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{change.base_sentence === plainSentence(change)
         ? "Dit en une phrase, rien ne change : les différences sont dans le détail exact." : typo(`Avant : ${change.base_sentence}`)}</p>}
-      <RightsAlert reading={reading} />
+      <RightsAlert change={bound} />
       <WithdrawnRequest change={change} />
-      {REQUESTS.map((Request, i) => <Request key={i} reading={reading} part="alert" />)}
+      <Undescribed definition={drawn.proposed} />
+      <AskTelegram reading={drawn} />
       <ProposalAbilities reading={drawn} />
       <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers === null ? "non vérifié" : change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
       <details data-proposal-detail className="more min-w-0">
         <summary className="inline-flex min-h-7 items-center gap-1 rounded text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">Le détail exact{lines && ` (${added} ${added > 1 ? "lignes ajoutées" : "ligne ajoutée"}, ${removed} ${removed > 1 ? "retirées" : "retirée"})`}</summary>
         <div className="flex min-w-0 flex-col gap-2 pt-1 pb-1">
           {lines ? <DefinitionDiff lines={lines} baseVersion={change.base_version} /> : <Additions text={change.definition} />}
-          {change.rights_delta && <p className="m-0 [overflow-wrap:anywhere]">Droits demandés : {rightsFr(change)}</p>}
-          {REQUESTS.map((Request, i) => <Request key={i} reading={drawn} part="detail" />)}
+          <p className="m-0 [overflow-wrap:anywhere]">Droits demandés : {rightsFr(change)}</p>
+          {REQUESTS.map((Request, i) => <Request key={i} reading={drawn} />)}
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{change.proposed_hash.slice(0, 8)}</code></p>
         </div>
       </details>
@@ -562,7 +528,7 @@ function ChangeRequest({ reading }: { reading: Reading }) {
 }
 
 /** What can make a start that happens once not happen, or happen late. */
-const startAgain = (definition: Definition | null) => clockAt(definition) ? "Si Bosco est arrêté à cette heure, il part une fois à son retour."
+const startAgain = (definition: Definition) => clockAt(definition) ? "Si Bosco est arrêté à cette heure, il part une fois à son retour."
   : ownerDoneBinding(definition) ? "Si la tâche change avant, ce départ est perdu." : null
 
 /** The sentence of the proposed version alone, without the note on a retired workflow the engine adds to it. */
@@ -592,8 +558,7 @@ const WRAP = "max-w-full shrink whitespace-normal [overflow-wrap:anywhere]"
 
 /** A workflow or source to accept: what it will do, what it may do, its tries, and the buttons when `answer` is given. */
 export function ProposedDefinition({ offered, busy = false, blocked = false, answer }: { offered: Offered; busy?: boolean; blocked?: boolean; answer?: (choice: "accept" | "refuse") => void }) {
-  const reading = useMemo(() => readDefinitions(offered), [offered])
-  const { change } = reading
+  const change = offered.change!
   const source = change.target_kind === "source"
   const named = `${change.target_id} version ${change.version}`
   return (
@@ -601,12 +566,10 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
       <p className="m-0"><Pill className={WRAP}>{change.base_version !== undefined
         ? `modification de ${source ? "la source " : ""}${change.target_id} · version ${change.version} (remplace la version ${change.base_version})`
         : `${source ? "nouvelle source" : "nouveau workflow"} ${change.target_id} · version ${change.version}`}</Pill></p>
-      <ChangeRequest reading={reading} />
+      <ChangeRequest change={change} />
       {answer && (
         <div className="flex flex-wrap gap-2">
-          {activatable(reading)
-            ? <Button size="sm" data-action="proposal-accept" disabled={busy || blocked} aria-label={`Activer ${named}`} onClick={() => answer("accept")}><CheckIcon aria-hidden />Activer</Button>
-            : <p className="m-0 w-full text-meta text-muted-foreground">Cette proposition ne s’active pas depuis cette page.</p>}
+          <Button size="sm" data-action="proposal-accept" disabled={busy || blocked} aria-label={`Activer ${named}`} onClick={() => answer("accept")}><CheckIcon aria-hidden />Activer</Button>
           <Button size="sm" variant="outline" data-action="proposal-refuse" disabled={busy} aria-label={`Écarter ${named}`} onClick={() => answer("refuse")}>Écarter</Button>
         </div>
       )}
@@ -632,7 +595,7 @@ export function acceptedDefinition(change: ProposedChange): Outcome {
   const cron = cronSchedule(definition)
   return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
     : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
-    : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : callableContract(definition) !== undefined
+    : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : callableContract(definition)
     ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
     : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow }
 }

@@ -7,7 +7,8 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
-import { EngineError, appInServer, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, listSources, stopSource, recentRuns, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineSource, type ProposalItem, type RunDetail, type RunItem, type WorkflowDetail, type WorkflowItem } from "./api"
+import { EngineError, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, listSources, stopSource, recentRuns, stepFailureWords, failureDetail, reasonOf, type EngineSource, type ProposalItem, type RunDetail, type RunItem, type WorkflowDetail, type WorkflowItem } from "./api"
+import { agentAsk, appInServer, seenStep, toolCall, transformAsk, type Step } from "./definition"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
 import { RUN_STATE, unfinished } from "./run-states"
@@ -557,13 +558,14 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const names = writes ? Object.keys(writes) : []
   const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
   const taken = node && takenBranch(trace, node.id)
-  const call = node?.kind === "tool" ? toolCall(step) : null
-  const text = node?.kind === "tool" ? textCall(step) : null
+  const read = step as Step | undefined
+  const call = node?.kind === "tool" ? toolCall(read) : null
+  const text = node?.kind === "tool" ? textCall(read) : null
   const decision = node?.kind === "decide" ? objectValue(step?.decide) : undefined
   const decisionBranches = objectValue(decision?.answers)
-  const ask = node?.kind === "agent" ? agentAsk(step) : null
-  const transform = node?.kind === "transform" ? transformAsk(step) : null
-  const seen = node?.kind === "seen" ? seenStep(step) : null
+  const ask = node?.kind === "agent" ? agentAsk(read) : null
+  const transform = node?.kind === "transform" ? transformAsk(read) : null
+  const seen = node?.kind === "seen" ? seenStep(read) : null
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>

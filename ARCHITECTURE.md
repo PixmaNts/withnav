@@ -1172,10 +1172,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - A card's sentences come from `bosco-engine`'s `engine/workflows.rs` and `engine/reading.rs`
   (what a definition does, without an expression) and from the page's `engine/proposal-abilities.tsx`
-  (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `proposal-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.
-  The page parses a proposed definition (`engine/definition.ts`) once for what it checks and once for what it
-  draws, where hidden characters are written out; after an approval it parses it again to say what starts it.
-  A step's branches are listed in one place, `armsOf` in `engine/workflow-graph.ts`.
+  (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `proposal-reading.test.tsx` and `workflows.rs` check in every place a step can stand.
+  The page reads a definition (`engine/definition.ts`) to show it and checks nothing again: the server read it
+  first. A new kind of step or field is typed and listed there (`DESCRIBED`), or the card quotes it as it has
+  no words for it. A proposal is drawn with hidden characters written out. A step's branches are listed in one place, `armsOf` in `engine/workflow-graph.ts`.
 
 - What the owner attaches to a conversation: images follow nav's attachment store, other files go
   to the persona's folder unopened (`persona_files.rs`, `web/conversation_attachments.rs`). The

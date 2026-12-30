@@ -1,17 +1,15 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { appInServer, agentAsks, agentToolActsOutside, agentToolWords, callableContract, decisions, proposedSource, taskWaits, type AgentAsk } from "./api"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, callableContract, decisions, proposedSource, taskWaits, undescribed, type AgentAsk, type Reading, type Step } from "./definition"
 import { typo, words } from "../display/values"
 import { plural } from "../ui"
-import type { Reading } from "./definition"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
-import { type ObjectValue } from "./workflow-graph"
 import { objectValue } from "../json"
 
 /**
  * What approving a version lets it do, in short sentences Bosco derives from the definition: never from what its
- * author says of it. The exact facts stand folded under them, and what cannot be read is said by the proposal.
+ * author says of it. The exact facts stand folded under them.
  */
 type Ability = { icon: Icon; text: ReactNode; key: string }
 
@@ -22,13 +20,12 @@ const B = ({ children }: { children: ReactNode }) => <strong className="font-sem
 const written = (expression: unknown) => /^'([^'\\]*)'$/.exec(String(expression))?.[1] ?? String(expression)
 
 /** How long a `schedule` step holds the run. */
-function wait(schedule: ObjectValue): string {
-  const total = schedule.in_minutes
-  if (typeof total === "number") {
+function wait({ in_minutes: total, at: instant }: NonNullable<Step["schedule"]>): string {
+  if (total) {
     const parts = [[Math.floor(total / 1440), "jour"], [Math.floor(total % 1440 / 60), "heure"], [total % 60, "minute"]] as const
     return `Attend ${list(parts.filter(([n]) => n > 0).map(([n, unit]) => plural(n, unit)))} avant de continuer.`
   }
-  const at = /^'([^'\\]*)'$/.exec(String(schedule.at))?.[1]
+  const at = /^'([^'\\]*)'$/.exec(String(instant))?.[1]
   const day = at && words(at)
   return `Attend ${day && day !== at ? `jusqu’au ${day}` : "jusqu’à une date connue à ce moment-là"} avant de continuer.`
 }
@@ -46,27 +43,24 @@ function abilities(reading: Reading): Ability[] {
       { key: "event", icon: LightningIcon, text: <>Prévient les workflows qui attendent <B>{source.eventKind}</B>.</> },
     ] : []
   }
-  if (!definition) return []
-  const { root } = definition
-  const persona = nameOf(definition.persona ?? "")
-  const steps = definition.steps.map(objectValue).filter((step) => step !== undefined)
-  const asks = new Map((agentAsks(definition)?.asks ?? []).map((ask) => [ask.step, ask]))
-  const models = new Map((decisions(definition) ?? []).map((decision) => [decision.step, decision]))
+  const { root, steps } = definition
+  const persona = nameOf(root.persona ?? "")
+  const asks = new Map(agentAsks(definition).map((ask) => [ask.step, ask]))
+  const models = new Map(decisions(definition).map((decision) => [decision.step, decision]))
   const waits = taskWaits(definition)
-  const several = steps.some((step) => "loop" in step)
-  const often = (has: (step: ObjectValue) => boolean) => (several ? 2 : steps.filter(has).length)
+  const several = steps.some((step) => step.loop)
+  const often = (has: (step: Step) => boolean) => (several ? 2 : steps.filter(has).length)
   const found = new Map<string, Ability>()
   const add = (key: string, icon: Icon, text: ReactNode) => { if (!found.has(key)) found.set(key, { key, icon, text }) }
   for (const step of steps) {
-    const id = String(step.id ?? "")
-    const tool = objectValue(step.tool), task = objectValue(step.task), ask = objectValue(step.ask), seen = objectValue(step.seen)
-    if (tool && typeof tool.native === "string") {
+    const { id, tool, task, ask, seen } = step
+    if (tool?.native) {
       if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, sur les seuls sites écrits dans sa définition.")
       else add("files", BookOpenIcon, `Lit des fichiers du dossier de travail de ${persona}.`)
     } else if (tool && appInServer(String(tool.server))) {
-      const writes = tool.access === "write"
-      add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>{writes ? "Écrit dans" : "Lit dans"} l’app <B>{appInServer(String(tool.server))}</B> (action <B>{String(tool.name)}</B>).</>)
-    } else if (tool) add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>Appelle l’outil <B>{String(tool.name)}</B> du serveur <B>{String(tool.server)}</B>, au nom de {persona}, si une règle écrite l’autorise.</>)
+      const writes = tool.access !== "read"
+      add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>{writes ? "Écrit dans" : "Lit dans"} l’app <B>{appInServer(String(tool.server))}</B> (action <B>{tool.name}</B>).</>)
+    } else if (tool) add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>Appelle l’outil <B>{tool.name}</B> du serveur <B>{tool.server}</B>, au nom de {persona}, si une règle écrite l’autorise.</>)
     const agent = asks.get(id)
     if (agent) {
       const outside = agent.tools.filter((tool) => agentToolActsOutside(tool) && !change.reading_tools?.includes(tool))
@@ -75,41 +69,44 @@ function abilities(reading: Reading): Ability[] {
     }
     const decision = models.get(id)
     if (decision) add(`decide:${decision.model}`, SparkleIcon, `Pose une question à un modèle (${decision.model}).`)
-    if ("transform" in step) add("transform", CalculatorIcon, "Fait un calcul, sans fichier ni réseau.")
-    const choose = objectValue(ask?.choose)
-    if (choose) add(`ask:${id}`, HandPointingIcon, `S’arrête pour vous faire choisir un élément, ou aucun, dans « ${String(choose.from).split(".").pop()} » (20 au plus). « Aucun », une question expirée ou une liste vide suivent le chemin « aucun »${Array.isArray(ask!.on_refused) && ask!.on_refused.length ? "" : ", qui ne fait rien"}.`)
-    if (ask && Array.isArray(ask.options)) add(`ask:${id}`, HandPointingIcon, `S’arrête pour vous demander de choisir : ${list(ask.options.map(String), "ou")}. Refuser ou laisser la question expirer suit le chemin du refus${Array.isArray(ask.on_refused) && ask.on_refused.length ? "" : ", qui ne fait rien"}.`)
-    const create = objectValue(task?.create)
+    if (step.transform) add("transform", CalculatorIcon, "Fait un calcul, sans fichier ni réseau.")
+    const choose = ask?.choose
+    if (choose) add(`ask:${id}`, HandPointingIcon, `S’arrête pour vous faire choisir un élément, ou aucun, dans « ${choose.from.split(".").pop()} » (20 au plus). « Aucun », une question expirée ou une liste vide suivent le chemin « aucun »${ask.on_refused.length ? "" : ", qui ne fait rien"}.`)
+    if (ask?.options) add(`ask:${id}`, HandPointingIcon, `S’arrête pour vous demander de choisir : ${list(ask.options, "ou")}. Refuser ou laisser la question expirer suit le chemin du refus${ask.on_refused.length ? "" : ", qui ne fait rien"}.`)
+    const create = task?.create
     if (create) {
-      const to = typeof create.assignee === "string" && create.assignee.startsWith("persona:") ? nameOf(create.assignee.slice(8)) : "vous"
-      const keys = Object.entries(objectValue(create.waiting_for) ?? {}).map(([key, expression]) => `${key} : ${written(expression)}`)
+      const to = create.assignee.startsWith("persona:") ? nameOf(create.assignee.slice(8)) : "vous"
+      const keys = Object.entries(create.waiting_for ?? {}).map(([key, expression]) => `${key} : ${written(expression)}`)
       if (keys.length) add(`wait:${id}`, HourglassIcon, `Crée une tâche « En attente » pour ${to}, reconnue par ${keys.join(", ")}. Elle attend qu’un workflow la retrouve, ou que ${to === "vous" ? "vous la terminiez" : "quelqu’un la termine"}.`)
-      const one = often((other) => objectValue(objectValue(other.task)?.create)?.assignee === create.assignee) < 2
+      const one = often((other) => other.task?.create?.assignee === create.assignee) < 2
       if (!keys.length) add(`create:${to}`, CheckSquareIcon, `Crée ${one ? "une tâche" : "des tâches"} pour ${to}.`)
     }
-    if (task && "update" in task) add("update", CheckSquareIcon, "Fait avancer une tâche existante.")
-    if ((task && "find" in task) || "find_tasks" in step) add("find", BookOpenIcon, "Cherche parmi vos tâches.")
-    if (seen) add(`seen:${seen.set}`, RepeatIcon, `Se souvient de ce qu’il a déjà vu (${String(seen.set)}).`)
-    const schedule = objectValue(step.schedule), loop = objectValue(step.loop)
+    if (task?.update) add("update", CheckSquareIcon, "Fait avancer une tâche existante.")
+    if (task?.find || step.find_tasks) add("find", BookOpenIcon, "Cherche parmi vos tâches.")
+    if (seen) add(`seen:${seen.set}`, RepeatIcon, `Se souvient de ce qu’il a déjà vu (${seen.set}).`)
+    const { schedule, loop, call } = step
     if (schedule) add(`schedule:${id}`, HourglassIcon, wait(schedule))
-    if (loop) add(`loop:${id}`, RepeatIcon, `Recommence pour chaque élément : ${loopTotals(loop.do, loop.max).replace(/^Au/, "au") || "sans maximum lisible."}`)
-    const call = objectValue(step.call)
-    if (call) add(`call:${call.workflow}`, LightningIcon, <>Lance le workflow <B>{String(call.workflow)}</B>.</>)
+    if (loop) add(`loop:${id}`, RepeatIcon, `Recommence pour chaque élément : ${loopTotals(loop.do, loop.max).replace(/^Au/, "au")}`)
+    if (call) {
+      const sent = Object.entries(call.arguments).map(([name, expression]) => `${name} = ${expression}`).join(", ")
+      add(`call:${call.workflow}:${sent}`, LightningIcon, <>Lance le workflow <B>{call.workflow}</B>{sent && ` avec ${sent}`}.</>)
+    }
   }
-  for (const { persona: alone } of waits?.autoStarts ?? []) add(`auto:${alone}`, RobotIcon, `${nameOf(alone)} commencera sa tâche sans attendre votre accord, si ses tâches automatiques sont activées.`)
-  if (waits?.resultRequests.length) add("telegram", LightningIcon, "Vous envoie le résultat sur Telegram.")
-  const outputs = steps.flatMap((step) => Object.keys(objectValue(step.output) ?? {}))
+  for (const { persona: alone } of waits.autoStarts) add(`auto:${alone}`, RobotIcon, `${nameOf(alone)} commencera sa tâche sans attendre votre accord, si ses tâches automatiques sont activées.`)
+  if (waits.resultRequests.length) add("telegram", LightningIcon, "Vous envoie le résultat sur Telegram.")
+  const outputs = steps.flatMap((step) => Object.keys(step.output ?? {}))
   if (outputs.length) add("output", TextAlignLeftIcon, `Garde comme résultat : ${[...new Set(outputs)].join(", ")}.`)
-  if (steps.some((step) => { const server = objectValue(step.tool)?.server; return typeof server === "string" && !appInServer(server) })) add("unknown", PlugIcon, "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.")
+  if (steps.some(({ tool }) => tool?.server && !appInServer(tool.server))) add("unknown", PlugIcon, "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.")
   if (asks.size) add("replay", RobotIcon, "Une étape de persona interrompue avant d’enregistrer sa réponse peut être refaite, et facturée de nouveau.")
   if (asks.size || models.size) add("cost", GaugeIcon, "Ses appels à un modèle peuvent être facturés.")
-  const acts = steps.some((step) => "tool" in step || "agent" in step || "decide" in step || "call" in step) || !!waits?.autoStarts.length
+  // Nothing is claimed absent when a part of the definition is one this page cannot read.
+  const acts = steps.some((step) => step.tool || step.agent || step.decide || step.call) || waits.autoStarts.length > 0 || undescribed(definition).length > 0
   if (!acts && steps.length) add("none", ProhibitIcon, "N’appelle aucun outil et n’interroge aucun modèle.")
   const contract = callableContract(definition), before = change.base_definition ? callableContract(reading.base) : undefined
   if (contract) add("callable", LightningIcon, `Peut être lancé par ${list(contract.allow.map(nameOf), "ou")}${contract.pin.length ? ` ; ${list(contract.pin.map(nameOf))} ${contract.pin.length > 1 ? "l’ont" : "l’a"} comme outil direct` : ""}.`)
-  else if (contract === undefined && before) add("callable", ProhibitIcon, "Plus aucun persona ne pourra le lancer.")
+  else if (before) add("callable", ProhibitIcon, "Plus aucun persona ne pourra le lancer.")
   const cap = objectValue(root.limits)?.runs_per_day
-  if (typeof cap === "number" && Number.isSafeInteger(cap) && cap >= 1 && cap <= 1000) add("cap", GaugeIcon, <span data-run-cap>Tourne au plus {cap} {cap === 1 ? "exécution" : "exécutions"} par jour.</span>)
+  if (typeof cap === "number") add("cap", GaugeIcon, <span data-run-cap>Tourne au plus {cap} {cap === 1 ? "exécution" : "exécutions"} par jour.</span>)
   return [...found.values()]
 }
 

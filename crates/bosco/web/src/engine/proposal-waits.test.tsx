@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import { activatable, taskWaits, type RunQuestion } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import type { RunQuestion } from "./api"
+import { taskWaits, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./proposed-definition"
 import type { Offered } from "./definition"
 
@@ -28,7 +28,7 @@ const proposal = (body: object = definition): RunQuestion & Offered => ({ id: "p
 afterEach(cleanup)
 
 describe("attentes et recherches de tâches sur la proposition", () => {
-  it("lit la tâche créée en attente et les recherches imbriquées, et rend la proposition activable", () => {
+  it("lit la tâche créée en attente et les recherches imbriquées", () => {
     const read = taskWaits(parseDefinition(JSON.stringify(definition)))!
     expect(read.creations.map(({ step, creation }) => [step, creation.waiting_for])).toEqual([
       ["open", { reference: "event.payload.reference", supplier: "event.payload.supplier" }],
@@ -37,9 +37,6 @@ describe("attentes et recherches de tâches sur la proposition", () => {
       ["match", true, "'attentes'"],
       ["lookup", false, "'attentes'"],
     ])
-    expect(activatable(readDefinitions(proposal()))).toBe(true)
-    expect(taskWaits(parseDefinition("not json"))).toBeNull()
-    expect(taskWaits(parseDefinition("{}"))).toBeNull()
   })
 
   it("montre l’étape, les clés, les critères, les trois issues et la phrase sur les attentes", () => {
@@ -61,7 +58,6 @@ describe("attentes et recherches de tâches sur la proposition", () => {
 
   it("n’affiche aucune section sans attente ni recherche de tâche", () => {
     const plain = { ...definition, steps: [{ id: "done", output: { route: "'done'" } }] }
-    expect(activatable(readDefinitions(proposal(plain)))).toBe(true)
     render(<ProposedDefinition offered={proposal(plain)} answer={async () => {}} />)
     expect(document.querySelector('[data-section="proposal-waits"]')).toBeNull()
     expect(screen.queryByText("Attentes et recherches de tâches")).toBeNull()

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, proposedSource, type RunQuestion, type EngineSource } from "./api"
-import { readDefinitions } from "./definition"
+import type { RunQuestion, EngineSource } from "./api"
+import { proposedSource, readDefinitions } from "./definition"
 import { ProposedDefinition } from "./proposed-definition"
 import { EngineWorkflows } from "./workflows"
 import type { Offered } from "./definition"
@@ -43,7 +43,6 @@ describe("a source change proposal", () => {
     const answer = vi.fn(async () => {})
     const proposal = proposedSourceOf()
     expect(proposedSource(readDefinitions(proposal))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Source HTTP" })
     expect(section.querySelector("[data-source-description]")!.textContent).toBe("Lit le flux des prix")
@@ -57,8 +56,7 @@ describe("a source change proposal", () => {
     expect(answer).toHaveBeenCalledWith("accept")
   })
 
-  it("refuses activation when the definition is unreadable", () => {
-    expect(activatable(readDefinitions(proposedSourceOf({ ...definition, program: "" })))).toBe(false)
+  it("reads each event field of its payload", () => {
     expect(proposedSource(readDefinitions(proposedSourceOf(definition)))?.fields).toEqual([
       { name: "id", text: "string", optional: false },
       { name: "amount", text: "integer", optional: false },

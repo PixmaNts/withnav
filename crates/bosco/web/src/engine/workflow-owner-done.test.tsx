@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { activatable, listWorkflows, ownerDoneBinding, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import { listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
+import { ownerDoneBinding, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { EngineWorkflows, OwnerDoneStatus } from "./workflows"
@@ -33,19 +33,14 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe("a workflow started when the owner finishes a task, before activation", () => {
-  it("reads the exact task id and revision, and says when it cannot", () => {
+  it("reads the exact task id and revision", () => {
     expect(ownerDoneBinding(parseDefinition(JSON.stringify(definition)))).toEqual({ task_id: TASK, revision: 2 })
     expect(ownerDoneBinding(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "owner.note@1" }] })))).toBeUndefined()
-    for (const subscribe of [[{ event: "kanban.owner_done@1", task_id: TASK }], [{ event: "kanban.owner_done@1", task_id: "", revision: 2 }],
-      [{ event: "kanban.owner_done@1", task_id: TASK, revision: 1.5 }], [definition.subscribe[0], definition.subscribe[0]]]) {
-      expect(ownerDoneBinding(parseDefinition(JSON.stringify({ ...definition, subscribe })))).toBeNull()
-    }
   })
 
   it("shows the task, its revision and the limits on the proposal, asks for no right and activates it", () => {
     const answer = vi.fn(async () => {})
     const proposal = runQuestionOf(definition)
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ quand vous terminez une tâche" })
     const link = section.querySelector<HTMLAnchorElement>("[data-owner-done-task]")!
@@ -57,21 +52,6 @@ describe("a workflow started when the owner finishes a task, before activation",
     expect(screen.getByText("Droits demandés : aucun")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer after-task version 1" }))
     expect(answer).toHaveBeenCalledWith("accept")
-  })
-
-  it("keeps the persona step check on this trigger", () => {
-    const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(readDefinitions(runQuestionOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(readDefinitions(runQuestionOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
-    expect(activatable(readDefinitions(runQuestionOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
-  })
-
-  it("never activates a task subscription it cannot read", () => {
-    const proposal = runQuestionOf({ ...definition, subscribe: [{ event: "kanban.owner_done@1", task_id: TASK }] })
-    expect(activatable(readDefinitions(proposal))).toBe(false)
-    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
-    expect(document.querySelector('[data-owner-done-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says what will start the approved workflow instead of « aucune exécution automatique »", async () => {

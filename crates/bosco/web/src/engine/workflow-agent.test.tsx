@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, agentAsk, agentAsks, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
-import { readDefinitions, parseDefinition } from "./definition"
+import type { RunQuestion, RunDetail, WorkflowDetail } from "./api"
+import { agentAsk, agentAsks, parseDefinition } from "./definition"
 import { AgentAskFacts, ProposedDefinition } from "./proposed-definition"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
@@ -38,9 +38,8 @@ afterEach(cleanup)
 
 describe("a change proposal with persona steps", () => {
   it("reads every agent step, nested ones included, under the workflow's persona", () => {
-    const read = agentAsks(parseDefinition(JSON.stringify(definition)))!
-    expect(read.persona).toBe("shopper")
-    expect(read.asks.map((ask) => [ask.step, ask.arguments, ask.maxOutputTokens, ask.timeoutS])).toEqual([
+    const read = agentAsks(parseDefinition(JSON.stringify(definition)))
+    expect(read.map((ask) => [ask.step, ask.arguments, ask.maxOutputTokens, ask.timeoutS])).toEqual([
       ["classify", [["text", "event.payload.text"]], 64, 15],
       ["explain", [["text", "event.payload.text"], ["label", "classify.answer"]], 128, 20],
     ])
@@ -49,7 +48,6 @@ describe("a change proposal with persona steps", () => {
   it("shows the persona, goal, data sent, ceilings and answer of an agent-only proposal that asks for no right, and activates it", () => {
     const answer = vi.fn(async () => {})
     const proposal = runQuestionOf(definition)
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={answer} />)
     expect(screen.getByText("Droits demandés : aucun")).toBeTruthy()
     const section = screen.getByRole("region", { name: "Questions posées au persona" })
@@ -71,33 +69,15 @@ describe("a change proposal with persona steps", () => {
 
   it("shows both the MCP call and the persona steps of a mixed proposal", () => {
     const proposal = runQuestionOf({ ...definition, steps: [lookup, ...definition.steps] }, ["mcp:fixture/lookup"])
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector('[data-section="proposal-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
     expect(document.querySelectorAll('[data-section="proposal-agent-steps"] [data-agent-step]')).toHaveLength(2)
-  })
-
-  it.each([
-    ["an unknown tool", { ...classify, agent: { ...classify.agent, tools: ["curl"] } }],
-    ["a tool listed twice", { ...classify, agent: { ...classify.agent, tools: ["read", "read"] } }],
-    ["no turn allowed", { ...classify, agent: { ...classify.agent, max_turns: 0 } }],
-    ["more than forty turns", { ...classify, agent: { ...classify.agent, max_turns: 41 } }],
-    ["a result that is not an object schema", { ...classify, agent: { ...classify.agent, result: { type: "string" } } }],
-    ["a blank goal", { ...classify, agent: { ...classify.agent, goal: "  " } }],
-    ["no output ceiling", { ...classify, agent: { ...classify.agent, max_output_tokens: undefined } }],
-  ])("refuses to activate a persona step with %s it cannot show as the engine runs it", (_, step) => {
-    const proposal = runQuestionOf({ ...definition, steps: [{ ...definition.steps[1], then: [step] }] })
-    expect(activatable(readDefinitions(proposal))).toBe(false)
-    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
-    expect(document.querySelector('[data-agent-check="unreadable"]')).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("shows the tools of an agent step with the outside marker on the ones that can act, the turn limit and the result fields", () => {
     const research = { id: "research", agent: { ...classify.agent, tools: ["read", "grep", "bash", "write", "edit", "fetch", "workflow:send-report"], max_turns: 8,
       result: { type: "object", properties: { priority: { type: "string" }, count: { type: "integer" } }, required: ["priority"] } } }
     const proposal = runQuestionOf({ ...definition, steps: [research, ...definition.steps.slice(1)] })
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     const step = document.querySelector<HTMLElement>('[data-agent-step="research"]')!
     expect([...step.querySelectorAll("[data-agent-tool]")].map((el) => [el.getAttribute("data-agent-tool"), !!el.querySelector("[data-agent-outside]")])).toEqual([
@@ -120,15 +100,11 @@ describe("a change proposal with persona steps", () => {
   })
 
   it("reads the tools, turns and result of an agent step", () => {
-    const read = agentAsks(parseDefinition(JSON.stringify({ ...definition, steps: [{ id: "s", agent: { ...classify.agent, tools: ["read", "workflow:w"], max_turns: 3, result: { type: "object", properties: { a: { type: "boolean" } } } } }] })))!
-    expect(read.asks[0]).toMatchObject({ tools: ["read", "workflow:w"], maxTurns: 3, result: [["a", "boolean, facultatif"]] })
-    expect(agentAsks(parseDefinition(JSON.stringify(definition)))!.asks[0]).toMatchObject({ tools: [], maxTurns: 1, result: null })
+    const read = agentAsks(parseDefinition(JSON.stringify({ ...definition, steps: [{ id: "s", agent: { ...classify.agent, tools: ["read", "workflow:w"], max_turns: 3, result: { type: "object", properties: { a: { type: "boolean" } } } } }] })))
+    expect(read[0]).toMatchObject({ tools: ["read", "workflow:w"], maxTurns: 3, result: [["a", "boolean, facultatif"]] })
+    expect(agentAsks(parseDefinition(JSON.stringify(definition)))[0]).toMatchObject({ tools: [], maxTurns: 1, result: null })
   })
 
-  it("refuses a persona step with no workflow persona to show", () => {
-    const { persona: _, ...anonymous } = definition
-    expect(activatable(readDefinitions(runQuestionOf(anonymous)))).toBe(false)
-  })
 })
 
 // Representative workflow graph with an approved bounded persona step.

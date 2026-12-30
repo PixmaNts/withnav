@@ -2,8 +2,7 @@
 import { toolWords } from "./workflow-tool-text"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import { activatable, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
-import { readDefinitions } from "./definition"
+import type { RunQuestion, RunDetail, WorkflowDetail } from "./api"
 import { ProposedDefinition } from "./proposed-definition"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -24,14 +23,9 @@ const runQuestionOf = (added: string[]): RunQuestion & Offered => {
 afterEach(cleanup)
 
 describe("a tool step that keeps a text", () => {
-  it("is read only in the engine's shape", () => {
+  it("is read with its tool, what it sends and its limit", () => {
     expect(textCall(read)).toEqual({ step: "page", name: "read", arguments: [["path", "'notes.md'"]], maxBytes: 4000, truncates: true })
     expect(textCall(mcp)).toEqual({ step: "help", server: "docs", name: "get", arguments: [], maxBytes: 10, truncates: false })
-    for (const tool of [
-      { ...read.tool, native: "bash" }, { ...read.tool, server: "docs" }, { ...read.tool, result: {} }, { ...read.tool, text: undefined },
-      { ...read.tool, text: { max_bytes: 40_000, too_long: "refuse" } }, { ...read.tool, text: { max_bytes: 10, too_long: "ask" } },
-      { ...read.tool, arguments: { path: 1 } }, { ...mcp.tool, server: "" },
-    ]) expect(textCall({ id: "x", tool })).toBeNull()
   })
 
   it("is shown on the proposal with its exact tool, what it sends and what a longer text does", () => {
@@ -43,13 +37,6 @@ describe("a tool step that keeps a text", () => {
     expect(section.textContent).toContain("au plus 4000 octets ; un texte plus long est coupé et page.truncated vaut vrai")
     expect(section.textContent).toContain("au plus 10 octets ; un texte plus long fait échouer l’étape")
     expect(section.textContent).toContain("reste dans le dossier de travail du persona")
-  })
-
-  it("is approvable only when its text calls can be read", () => {
-    const proposal = runQuestionOf(["mcp:docs/get", "native:read"])
-    expect(activatable(readDefinitions(proposal))).toBe(true)
-    proposal.change!.definition = proposal.change!.definition.replace('"truncate"', '"ask"')
-    expect(activatable(readDefinitions(proposal))).toBe(false)
   })
 
   it("offers Activer and names the persona, without an empty MCP list", () => {
@@ -67,7 +54,6 @@ describe("a tool step that keeps a text", () => {
     change.definition = JSON.stringify({ lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [] })
     change.rights_delta = { added: [], removed: ["mcp:docs/get", "native:read"] }
     proposal.request = { rights_delta: change.rights_delta }
-    expect(activatable(readDefinitions(proposal))).toBe(true)
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : docs/get, l’outil natif read")
   })

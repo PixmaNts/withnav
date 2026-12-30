@@ -9,11 +9,9 @@ import { FIND_TASKS_ROUTES } from "./task-step-facts"
 import { CALLABLE_LIMITS } from "./workflow-callable"
 
 /**
- * What a change card shows and whether « Activer » appears, for every kind of step and every way a definition can be
- * unreadable. The owner reads this before activating: a difference here is a difference in what he approves.
- *
- * Whether « Activer » appears and which alerts are shown is written out in `VERDICT`. The snapshot holds the rest,
- * with each fixed explanation under its name: it says where the explanation stands, not how it is worded.
+ * What a change card shows for every kind of step. The owner reads this before activating: a difference here is a
+ * difference in what he approves. The snapshot holds each fixed explanation under its name: it says where the
+ * explanation stands, not how it is worded.
  */
 
 const LEAVES = "p,dt,dd,pre,summary,button,h2"
@@ -30,17 +28,7 @@ const FIXED = Object.entries({
   UNKNOWN_OUTCOME: "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.",
 }).map(([name, text]) => [name, spaces(text)]).sort(([, a], [, b]) => b.length - a.length)
 
-/** An alert keeps what it says is wrong, not the fixed words around it. */
-const shorten = (line: string, element: Element) => {
-  const state = Object.entries((element as HTMLElement).dataset).find(([key]) => key.endsWith("Check"))?.[1]
-  if (state === "unreadable") return line.replace(/ : .*/s, " : …")
-  if (state === "mismatch") return line.replace(/ Cette page ne peut pas activer cette proposition\.$/, "")
-  return FIXED.reduce((short, [name, text]) => short.replaceAll(text, `‹${name}›`), line)
-}
-
-/** The alerts shown, by the name of their check. */
-const alerts = () => Array.from(document.body.querySelectorAll<HTMLElement>("*"))
-  .flatMap((element) => Object.entries(element.dataset).filter(([key, value]) => key.endsWith("Check") && (value === "unreadable" || value === "mismatch")).map(([key]) => key.slice(0, -"Check".length)))
+const shorten = (line: string) => FIXED.reduce((short, [name, text]) => short.replaceAll(text, `‹${name}›`), line)
 
 /** The proposal as lines: its data attributes and the text of each block. The proposed text itself is left out. */
 function shown(): string[] {
@@ -49,8 +37,8 @@ function shown(): string[] {
   for (const element of article.querySelectorAll("*")) {
     const data = Object.entries((element as HTMLElement).dataset).filter(([key]) => key !== "slot" && key !== "variant" && key !== "size" && key !== "diff").map(([key, value]) => `${key}=${value}`)
     if (data.length) lines.push(`[${data.join(" ")}]`)
-    if (element.matches(LEAVES) && !element.parentElement?.closest(LEAVES) && !element.matches("pre[aria-label]")) lines.push(shorten(spaces(element.textContent!), element))
-    else if (element.matches("li") && !element.querySelector(LEAVES)) lines.push(shorten(spaces(`- ${element.textContent}`), element))
+    if (element.matches(LEAVES) && !element.parentElement?.closest(LEAVES) && !element.matches("pre[aria-label]")) lines.push(shorten(spaces(element.textContent!)))
+    else if (element.matches("li") && !element.querySelector(LEAVES)) lines.push(shorten(spaces(`- ${element.textContent}`)))
   }
   return lines
 }
@@ -87,20 +75,13 @@ const several = { id: "many", find_tasks: { category: "'c'", none: [], one: [], 
 const loop = { id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [tool] } }
 const condition = { id: "match", if: "true", then: [], else: [] }
 const schedule = { id: "wait", schedule: { in_minutes: 90 } }
-const call = { id: "go", call: { workflow: "autre" } }
+const call = { id: "go", call: { workflow: "autre", arguments: {} } }
 const output = { id: "out", output: { x: "True" } }
 
 const WELL_FORMED: [string, unknown, string[]?][] = [
   ["tool", tool, ["mcp:banque/transactions"]], ["app", app, ["mcp:app:watch/add"]], ["native text", page, ["native:fetch"]], ["mcp text", help, ["mcp:docs/get"]],
   ["agent", agent], ["decide", decide], ["transform", transform], ["ask options", options], ["ask choose", choose], ["seen", seen], ["task create", creation], ["task find", find],
   ["find tasks", several], ["loop", loop, ["mcp:banque/transactions"]], ["if", condition], ["schedule", schedule], ["call", call], ["output", output],
-]
-
-const MALFORMED: [string, unknown, string[]?][] = [
-  ["tool", { id: "read", tool: { server: "banque", name: "" } }], ["text call", { ...help, tool: { ...help.tool, text: { max_bytes: 0, too_long: "truncate" } } }],
-  ["agent", { id: "sum", agent: { ...agent.agent, tools: ["curl"] } }], ["decide", { id: "sort", decide: { question: "", answers: {} } }],
-  ["transform", { id: "calc", transform: { program: "" } }], ["ask", { id: "pick", ask: { context: "1", options: [] } }], ["seen", { id: "known", seen: { set: "A" } }],
-  ["loop", { id: "each", loop: { over: "x", as: "item", do: [] } }], ["two loops", [loop, { ...loop, id: "again" }], ["mcp:banque/transactions"]], ["step not an object", 5],
 ]
 
 /** Where a step can hide: each branch of each kind of step, and a branch its kind does not have. */
@@ -110,13 +91,13 @@ const NESTS: [string, (inner: unknown) => unknown][] = [
   ["ask answer", (s) => ({ ...options, ask: { ...options.ask, on_answer: { garder: [s], jeter: [] } } })],
   ["ask refused", (s) => ({ ...options, ask: { ...options.ask, on_refused: [s] } })], ["loop body", (s) => ({ ...loop, loop: { ...loop.loop, do: [s] } })],
   ["find none", (s) => ({ ...several, find_tasks: { ...several.find_tasks, none: [s] } })], ["find one", (s) => ({ ...several, find_tasks: { ...several.find_tasks, one: [s] } })],
-  ["find several", (s) => ({ ...several, find_tasks: { ...several.find_tasks, several: [s] } })], ["then without if", (s) => ({ id: "n", output: { y: "1" }, then: [s] })],
+  ["find several", (s) => ({ ...several, find_tasks: { ...several.find_tasks, several: [s] } })],
 ]
 
 const STARTS: [string, object][] = [
-  ["clock", { event: "clock.once@1", at: "2027-01-02T08:00:00Z" }], ["clock unreadable", { event: "clock.once@1" }],
-  ["cron", { event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris" }], ["cron unreadable", { event: "clock.cron@1" }],
-  ["owner done", { event: "kanban.owner_done@1", task_id: "t-1", revision: 2 }], ["owner done unreadable", { event: "kanban.owner_done@1" }],
+  ["clock", { event: "clock.once@1", at: "2027-01-02T08:00:00Z" }], 
+  ["cron", { event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris" }], 
+  ["owner done", { event: "kanban.owner_done@1", task_id: "t-1", revision: 2 }], 
   ["note", { event: "owner.note@1" }],
 ]
 
@@ -128,132 +109,49 @@ const source = {
 }
 const proposedSource = (definition: string, change: Partial<ProposedChange> = {}) => runQuestionOf(definition, { rights: ["net:https://example.org"], change: { target_kind: "source", ...change } })
 
-const UNREADABLE: [string, string][] = [["not JSON", "{"], ["null", "null"], ["a list", "[]"], ["a string", "\"x\""], ["no steps", "{}"], ["steps not a list", workflow("x")]]
-
 const modified = (definition: string, base: string | undefined, extra: Extra = {}) =>
   runQuestionOf(definition, { ...extra, change: { base_version: 1, version: 2, base_definition: base, base_sentence: "Avant." } })
 
 const PROPOSALS: [string, RunQuestion][] = [
   ...WELL_FORMED.map(([name, step, rights]): [string, RunQuestion] => [`step ${name}`, runQuestionOf(workflow([step]), { rights })]),
-  ...MALFORMED.map(([name, step, rights]): [string, RunQuestion] => [`malformed ${name}`, runQuestionOf(workflow([step].flat()), { rights })]),
   ...NESTS.flatMap(([name, nest]): [string, RunQuestion][] => [
     [`tool in ${name}`, runQuestionOf(workflow([nest(tool)]), { rights: ["mcp:banque/transactions"] })],
-    [`bad agent in ${name}`, runQuestionOf(workflow([nest({ id: "bad", agent: {} })]))],
   ]),
-  ["branch not a list", runQuestionOf(workflow([{ id: "n", if: "true", then: 5 }]))],
-  ["decide answers not an object", runQuestionOf(workflow([{ id: "n", decide: { answers: ["x"] } }]))],
   ...STARTS.map(([name, start]): [string, RunQuestion] => [`start ${name}`, runQuestionOf(workflow([output], { subscribe: [start] }))]),
   ["callable", runQuestionOf(workflow([output], { callable }), { rights: ["execute:shopper"] })],
-  ["callable unreadable", runQuestionOf(workflow([output], { callable: 5 }))],
   ["callable removed", modified(workflow([output]), workflow([output], { callable }), { removed: ["execute:shopper"] })],
-  ...UNREADABLE.flatMap(([name, text]): [string, RunQuestion][] => [[`definition ${name}`, runQuestionOf(text)], [`base ${name}`, modified(workflow([output]), text)]]),
   ["base missing", modified(workflow([output]), undefined)],
   ["modification", modified(workflow([tool]), workflow([output]), { rights: ["mcp:banque/transactions"] })],
   ["modification new trigger", modified(workflow([output], { subscribe: [{ event: "clock.once@1", at: "2027-01-02T08:00:00Z" }] }), workflow([output]))],
   ["rights the definition does not ask", runQuestionOf(workflow([tool]))],
   ["hidden character in a tool", runQuestionOf(workflow([{ ...tool, tool: { ...tool.tool, name: "a\u202eb" } }]), { rights: ["mcp:banque/a\u202eb"] })],
   ["source", proposedSource(JSON.stringify(source))],
-  ["source unreadable", proposedSource("{")],
-  ["source without program", proposedSource(JSON.stringify({ ...source, program: "" }))],
-  ["source base unreadable", proposedSource(JSON.stringify(source), { base_version: 1, base_definition: "{" })],
 ]
-
-/**
- * For each proposal: « Activer » when the button appears, then the alerts shown. Some record known defects: a source card
- * alerts as if it were a workflow, and an unreadable loop alerts without withholding the button.
- */
-const VERDICT: Record<string, string> = {
-  "bad agent in ask answer": "agent",
-  "bad agent in ask refused": "agent",
-  "bad agent in decide answer": "agent",
-  "bad agent in else": "agent",
-  "bad agent in find none": "agent",
-  "bad agent in find one": "agent",
-  "bad agent in find several": "agent",
-  "bad agent in loop body": "agent",
-  "bad agent in then": "agent",
-  "bad agent in then without if": "agent",
-  "base a list": "Activer",
-  "base a string": "Activer",
-  "base missing": "Activer",
-  "base no steps": "Activer",
-  "base not JSON": "Activer",
-  "base null": "Activer",
-  "base steps not a list": "Activer",
-  "branch not a list": "tool",
-  "callable": "Activer",
-  "callable removed": "Activer",
-  "callable unreadable": "callable",
-  "decide answers not an object": "decision",
-  "definition a list": "tool callable agent transform seen waits askSteps",
-  "definition a string": "tool callable agent transform seen waits askSteps",
-  "definition no steps": "transform seen waits askSteps",
-  "definition not JSON": "tool callable agent transform seen waits askSteps",
-  "definition null": "tool callable agent transform seen waits askSteps",
-  "definition steps not a list": "tool transform seen waits askSteps",
-  "hidden character in a tool": "Activer",
-  "malformed agent": "agent",
-  "malformed ask": "askSteps",
-  "malformed decide": "decision",
-  "malformed loop": "Activer loop",
-  "malformed seen": "seen",
-  "malformed step not an object": "tool",
-  "malformed text call": "tool",
-  "malformed tool": "tool",
-  "malformed transform": "transform",
-  "malformed two loops": "Activer loop",
-  "modification": "Activer",
-  "modification new trigger": "Activer",
-  "rights the definition does not ask": "Activer",
-  "source": "Activer transform seen waits askSteps",
-  "source base unreadable": "Activer transform seen waits askSteps",
-  "source unreadable": "source agent transform seen waits askSteps",
-  "source without program": "source transform seen waits askSteps",
-  "start clock": "Activer",
-  "start clock unreadable": "clock",
-  "start cron": "Activer",
-  "start cron unreadable": "cron",
-  "start note": "Activer",
-  "start owner done": "Activer",
-  "start owner done unreadable": "ownerDone",
-  "step agent": "Activer",
-  "step ask choose": "Activer",
-  "step ask options": "Activer",
-  "step call": "Activer",
-  "step decide": "Activer",
-  "step app": "Activer",
-  "step find tasks": "Activer",
-  "step if": "Activer",
-  "step loop": "Activer",
-  "step mcp text": "Activer",
-  "step native text": "Activer",
-  "step output": "Activer",
-  "step schedule": "Activer",
-  "step seen": "Activer",
-  "step task create": "Activer",
-  "step task find": "Activer",
-  "step tool": "Activer",
-  "step transform": "Activer",
-  "tool in ask answer": "Activer",
-  "tool in ask refused": "Activer",
-  "tool in decide answer": "Activer",
-  "tool in else": "Activer",
-  "tool in find none": "Activer",
-  "tool in find one": "Activer",
-  "tool in find several": "Activer",
-  "tool in loop body": "Activer",
-  "tool in then": "Activer",
-  "tool in then without if": "Activer",
-}
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a change proposal, for every kind of definition", () => {
-  it.each(PROPOSALS)("%s", (name, proposal) => {
+  it.each(PROPOSALS)("%s", (_, proposal) => {
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
-    const activate = screen.queryByRole("button", { name: /^Activer / }) !== null
-    expect([...(activate ? ["Activer"] : []), ...alerts()].join(" ")).toBe(VERDICT[name])
     expect(shown()).toMatchSnapshot()
+  })
+
+  it("quotes in sight what it has no words for, and never claims such a step does nothing", () => {
+    const steps = [
+      { id: "mail", email: { to: "'a@x.test'" } },
+      { ...agent, agent: { ...agent.agent, tools: ["curl"], network: true } },
+      { ...app, tool: { ...app.tool, access: "erase" } },
+    ]
+    render(<ProposedDefinition offered={runQuestionOf(workflow(steps, { notify: "sms" }))} answer={async () => {}} />)
+    const quoted = document.querySelector("[data-undescribed]")!
+    expect(quoted.closest("details")).toBeNull()
+    for (const said of ["mail.email", "a@x.test", "sum.agent.network", "notify", "sms"]) expect(quoted.textContent).toContain(said)
+    const abilities = screen.getByRole("region", { name: "Ce qu’il peut faire" }).textContent!
+    expect(abilities).toContain("curl, il peut agir à l’extérieur")
+    expect(abilities).toContain("Écrit dans l’app watch")
+    cleanup()
+    render(<ProposedDefinition offered={runQuestionOf(workflow([{ id: "mail", email: {} }]))} />)
+    expect(screen.queryByText(/N’appelle aucun outil/)).toBeNull()
   })
 
   it.each(STARTS)("says after approval when %s starts it", async (_, start) => {

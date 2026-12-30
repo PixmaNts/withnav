@@ -3,11 +3,16 @@
 import { X } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { keys as queryKeys } from "../api/keys";
 import { useSessions } from "../api/queries";
+import { CommandPalette } from "../components/CommandPalette";
+import { DeleteSessionDialog, rootSessions, type DeleteSessionRequest } from "../components/SessionActions";
 import { sessionTitle } from "../lib/compose";
+import { useMediaQuery } from "../lib/drawer";
 import { plural } from "../lib/format";
 import { vscode } from "./bridge";
 import { Conversation } from "./Conversation";
+import { Sessions } from "./Sessions";
 import { Dot, type Status } from "./status";
 
 /** One conversation of the strip. A tab started anew is another one: what its predecessor still awaits does not reach it. */
@@ -43,7 +48,8 @@ export function Panel() {
   const make = (id: string | null, agent?: string): Tab => ({ key: ++keys.current, id, agent });
   /** By tab key: what each tab says of its conversation. */
   const [marks, setMarks] = useState<Record<number, Status | null>>({});
-  const rows = useSessions(panel?.workspace ?? null).data ?? [];
+  const sessions = useSessions(panel?.workspace ?? null).data;
+  const rows = sessions ?? [];
   // Once nav is back, what the page asks for is asked again once, whatever the number of tabs.
   const asked = useRef(-1);
   const askAgain = (restart: number) => {
@@ -51,7 +57,28 @@ export function Panel() {
     asked.current = restart;
     void qc.invalidateQueries();
   };
-  const toPrompt = () => setFocus({ selector: ".vsc-tab[data-shown] textarea" });
+  // A wide panel keeps the list beside the conversation unless hidden; a narrow one shows it over it, when asked.
+  const wide = useMediaQuery("(min-width: 900px)");
+  const [column, setColumn] = useState(() => vscode.getState()?.list !== false);
+  const [over, setOver] = useState(false);
+  const listed = wide ? column : over;
+  const toggleList = () => {
+    if (wide) {
+      setColumn(!column);
+      vscode.setState({ list: !column });
+    } else setOver(!over);
+    if (listed) return;
+    void qc.invalidateQueries({ queryKey: queryKeys.sessions(panel?.workspace ?? "") });
+    setFocus({ selector: ".vsc-list input" });
+  };
+  const [picking, setPicking] = useState(false);
+  const [deleting, setDeleting] = useState<DeleteSessionRequest | null>(null);
+  const askToDelete = (id: string, title: string | null) => panel?.workspace && setDeleting({ workspace: panel.workspace, id, title });
+  /** Back to the conversation on screen. */
+  const toPrompt = () => {
+    setOver(false);
+    setFocus({ selector: ".vsc-tab[data-shown] textarea" });
+  };
 
   const activate = (key: number) => {
     setPanel((p) => p && { ...p, active: p.tabs.findIndex((t) => t.key === key) });
@@ -73,6 +100,12 @@ export function Panel() {
     });
   };
 
+  const openSession = (id: string) => {
+    const tab = panel?.tabs.find((t) => t.id === id);
+    if (tab) activate(tab.key);
+    else add(id);
+  };
+
   // The page tells the host it is ready once; what the host then says is handled with the latest state.
   const onHost = useRef<(data: any) => void>(() => {});
   onHost.current = (data) => {
@@ -81,6 +114,8 @@ export function Panel() {
       const tabs = (saved?.sessions?.length ? saved.sessions : [null]).map((id) => make(id));
       setPanel({ workspace: data.workspace, tabs, active: saved && tabs[saved.active] ? saved.active : 0 });
     } else if (data?.type === "newSession") add(null);
+    else if (data?.type === "showSessions") toggleList();
+    else if (data?.type === "deleteConversation") setPicking(true);
     else if (data?.type === "restarted") {
       // A tab with a conversation says when nav answers again; without one, ask at once.
       if (!panel?.tabs.some((t) => t.id)) askAgain(restarts + 1);
@@ -138,6 +173,11 @@ export function Panel() {
         <span className="vsc-aside" ref={setAside} />
       </div>
       <div className="vsc-body">
+        {listed && (
+          <div className="vsc-side" onKeyDown={(e) => e.key === "Escape" && toPrompt()}>
+            <Sessions rows={rows} markOf={(id) => { const tab = panel.tabs.find((t) => t.id === id); return tab && marks[tab.key]; }} current={shown.id} onOpen={openSession} onDelete={(s) => askToDelete(s.id, s.title)} />
+          </div>
+        )}
         <div className="vsc-stack">
           {panel.tabs.map((tab) => (
             // Every tab stays mounted: its draft, images, scroll and stream stay as they are.
@@ -161,6 +201,18 @@ export function Panel() {
           ))}
         </div>
       </div>
+      {picking && sessions && (
+        <CommandPalette
+          onClose={() => setPicking(false)}
+          root={{
+            title: "Delete conversation",
+            placeholder: "Choose the conversation to delete…",
+            empty: "No saved conversation.",
+            items: rootSessions(sessions).map((s) => ({ id: s.id, group: s.agent, label: sessionTitle(s.title), description: plural(s.message_count, "msg"), run: () => askToDelete(s.id, s.title) })),
+          }}
+        />
+      )}
+      {deleting && <DeleteSessionDialog request={deleting} onClose={() => setDeleting(null)} onDeleted={(gone) => close((t) => !!t.id && gone.has(t.id))} />}
     </div>
   );
 }

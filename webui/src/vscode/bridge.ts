@@ -1,7 +1,12 @@
 // The webview's transport: it cannot reach the server itself (another origin, and it must not hold the
 // token), so its `fetch` is carried to the extension host, which adds the token and streams the answer back.
 
-declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
+declare function acquireVsCodeApi(): {
+  postMessage(message: unknown): void;
+  /** What VS Code keeps of the page across reloads. */
+  getState(): { list?: boolean } | undefined;
+  setState(state: { list?: boolean }): void;
+};
 export const vscode = acquireVsCodeApi();
 
 interface Call {

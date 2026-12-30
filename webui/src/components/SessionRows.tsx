@@ -64,7 +64,7 @@ function SessionRow({ s, kids, selected, selectedChild, onOpen, onOpenChild, onD
           {!s.yolo && s.permissions_unavailable && <span className="bypass-badge" title={s.permissions_unavailable}>⚠ Permission rules unavailable</span>}
           {s.bypass && <span className="bypass-badge">⚠ bypass</span>}
           <span className="meta">
-            {[dayLabel(s.updated_at), plural(s.message_count, "msg")].filter(Boolean).join(" · ")}
+            {[dayLabel(s.updated_at), plural(s.message_count, "msg"), s.agent, s.model.split("/").pop()].filter(Boolean).join(" · ")}
           </span>
         </button>
         {remove && (

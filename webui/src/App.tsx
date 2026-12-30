@@ -20,7 +20,7 @@ import { SecretsMenu } from "./components/SecretCard";
 import { CardActionsContext } from "./components/PermissionCard";
 import { WaitingBadge, WaitingContext, useWaitingNotifications } from "./components/WaitingBadge";
 import { sessionTitle } from "./lib/compose";
-import { baseName, modKey, shortPath } from "./lib/format";
+import { baseName, modKey, plural, shortPath } from "./lib/format";
 import { useRoute, type Route } from "./router";
 import { useChat } from "./session/useChat";
 import { useChatScreen } from "./session/useChatScreen";
@@ -356,6 +356,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
         <span className="crumb" title={workspace ?? undefined}>
           {crumbWs} / {crumb}
         </span>
+        {sessionRow && !route.subagent && <span className="muted" style={{ fontSize: 11 }}>{plural(sessionRow.message_count, "msg")}</span>}
         {screen.connection && (
           <span className="conn" role="status">
             <WifiSlash size={13} aria-hidden /> {screen.connection}

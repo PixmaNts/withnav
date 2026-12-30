@@ -124,11 +124,16 @@ let nav: ReturnType<typeof fakeNav>;
 let root: Root | null = null;
 let page: HTMLElement;
 
+const width = (wide: boolean) => vi.stubGlobal("matchMedia", () => ({ matches: wide, addEventListener() {}, removeEventListener() {} }));
+
 beforeEach(() => {
   nav = fakeNav();
   vi.stubGlobal("fetch", nav.fetch);
   host.posted.length = 0;
   host.kept.state = undefined;
+  // The side bar is narrow; jsdom says it is 1024 px wide.
+  width(false);
+  Element.prototype.scrollIntoView = () => {};
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -460,4 +465,129 @@ it("marks a hidden tab waiting on a paused turn", async () => {
   expect(mark("Title B")).toBe("Waiting for you");
   await emit("turn.start", { turn_id: "U", agent: "build" });
   expect(mark("Title B")).toBe("Running");
+});
+
+const list = () => page.querySelector<HTMLElement>(".vsc-list")!;
+const rows = () => [...list().querySelectorAll<HTMLButtonElement>(".sess:not(.child)")];
+const rowTitles = () => rows().map((row) => row.querySelector(".title")!.textContent);
+const search = () => list().querySelector("input")!;
+const key = async (element: Element, name: string) => {
+  await act(async () => void element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: name })));
+  await settle();
+};
+const toggleList = () => fromHost({ type: "showSessions" });
+/** Three conversations: only the first is in a tab; the last one, the newest, has a failed subagent. */
+async function listed() {
+  nav.conversation("A", "words of A");
+  nav.conversation("B", "words of B");
+  nav.conversation("C", "words of C", { row: { title: "Fix the basket" } });
+  nav.conversation("K", undefined, { row: { parent_session_id: "C", child_status: "failed" } });
+  await open({ sessions: ["A"], active: 0 });
+  await toggleList();
+}
+
+it("lists the conversations with their agent and model, and searches them by title or id", async () => {
+  await listed();
+  expect(document.activeElement).toBe(search());
+  expect(rowTitles()).toEqual(["Fix the basket", "Title B", "Title A"]);
+  expect(rows()[1]!.textContent).toContain("2 msgs · build · m-one");
+  type(search(), "basket");
+  expect(rowTitles()).toEqual(["Fix the basket"]);
+  type(search(), "b");
+  expect(rowTitles()).toEqual(["Fix the basket", "Title B"]);
+  type(search(), "title a");
+  expect(rowTitles()).toEqual(["Title A"]);
+});
+
+it("is walked with the arrows and opened with Enter, a conversation already in a tab showing its tab", async () => {
+  await listed();
+  await key(search(), "ArrowDown");
+  expect(document.activeElement).toBe(rows()[0]);
+  await key(rows()[0]!, "ArrowDown");
+  expect(document.activeElement).toBe(rows()[1]);
+  await key(rows()[1]!, "ArrowUp");
+  await key(rows()[0]!, "ArrowUp");
+  expect(document.activeElement).toBe(search());
+  await key(search(), "Enter");
+  expect([list(), titles(), times("words of C")]).toEqual([null, ["Title A", "Fix the basket"], 1]);
+  await toggleList();
+  await click(rows().find((row) => row.textContent!.includes("Title A")));
+  expect(titles()).toEqual(["Title A", "Fix the basket"]);
+  expect(times("words of A")).toBe(1);
+});
+
+it("filters the list and puts the conversations waiting for the Captain first", async () => {
+  await listed();
+  await key(search(), "Enter");
+  await act(async () => nav.emit("C", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } }));
+  await click(tab("Title A"));
+  await toggleList();
+  const filters = () => [...list().querySelectorAll("[aria-pressed]")].map((chip) => chip.textContent);
+  const pick = (label: string) => click([...list().querySelectorAll("[aria-pressed]")].find((chip) => chip.textContent!.startsWith(label)));
+  // A is open and idle, B is not live, C is in a tab and waits.
+  expect(filters()).toEqual(["All 3", "Active 0", "Waiting for you 1", "Errors 1"]);
+  expect(rowTitles()).toEqual(["Fix the basket", "Title B", "Title A"]);
+  nav.sessions.get("B")!.row.live = true;
+  await toggleList();
+  await toggleList();
+  expect(filters()[1]).toBe("Active 1");
+  await pick("Active");
+  expect(rowTitles()).toEqual(["Title B"]);
+  await pick("Waiting");
+  expect(rowTitles()).toEqual(["Fix the basket"]);
+  expect(rows()[0]!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Waiting for you");
+  await pick("Errors");
+  expect(rowTitles()).toEqual(["Fix the basket"]);
+});
+
+it("is a column in a wide panel, hidden and brought back by ☰, and keeps that choice", async () => {
+  width(true);
+  nav.conversation("A", "hi");
+  await open({ sessions: ["A"], active: 0 });
+  expect(rowTitles()).toEqual(["Title A"]);
+  // Shown by a load, it takes no keyboard.
+  expect(document.activeElement).toBe(document.body);
+  await toggleList();
+  expect(list()).toBeNull();
+  act(() => root!.unmount());
+  document.body.innerHTML = "";
+  host.posted.length = 0;
+  await open({ sessions: ["A"], active: 0 });
+  expect(list()).toBeNull();
+  await toggleList();
+  expect(rowTitles()).toEqual(["Title A"]);
+});
+
+it("asks before deleting, says how many subagents go, and closes the conversation's tab once accepted", async () => {
+  await listed();
+  await key(search(), "Enter");
+  await toggleList();
+  const dialog = () => page.querySelector('[role="alertdialog"]')!;
+  const remove = () => click(list().querySelector('[aria-label="Delete session Fix the basket"]'));
+  nav.refusals.remove = "busy";
+  await remove();
+  expect(dialog().textContent).toContain("and its 1 subagent session?");
+  await click(button("Delete session", dialog()));
+  expect(dialog().textContent).toContain("The server refused");
+  expect(titles()).toEqual(["Title A", "Fix the basket"]);
+  await click(button("Cancel", dialog()));
+  expect(nav.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+  nav.refusals.remove = undefined;
+  await remove();
+  await click(button("Delete session", dialog()));
+  expect(dialog()).toBeNull();
+  expect(titles()).toEqual(["Title A"]);
+  expect(rowTitles()).toEqual(["Title B", "Title A"]);
+});
+
+it("deletes from the palette the conversation the Captain picks", async () => {
+  nav.conversation("A", "a");
+  nav.conversation("B", "b");
+  await open({ sessions: ["A"], active: 0 });
+  await fromHost({ type: "deleteConversation" });
+  await click([...page.querySelectorAll('.palette [role="option"]')].find((o) => o.textContent!.includes("Title A")));
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  await click(button("Delete session", page.querySelector('[role="alertdialog"]')!));
+  expect(nav.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/v1/sessions/A"]);
+  expect(titles()).toEqual(["New session"]);
 });

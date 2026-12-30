@@ -37,6 +37,17 @@ html body { padding: 0; font-size: var(--vscode-font-size); }
 .vsc-count { color: var(--mu); font-size: 11px; white-space: nowrap; }
 .vsc-aside { display: flex; align-items: center; gap: 4px; }
 .vsc-body { flex: 1; min-height: 0; display: flex; position: relative; }
+.vsc-side { display: flex; flex: none; width: 280px; border-right: 1px solid var(--bd); }
+@media (max-width: 899px) { .vsc-side { position: absolute; inset: 0; z-index: 5; width: auto; border: 0; background: var(--bg); } }
+.vsc-list { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 6px; }
+.vsc-list input { background: var(--sf); color: var(--tx); border: 1px solid var(--bd); border-radius: 4px; padding: 5px 8px; }
+.vsc-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.vsc-filters button { background: transparent; color: var(--mu); border: 1px solid var(--bd); border-radius: 10px; padding: 1px 8px; font-size: 11px; }
+.vsc-filters button[aria-pressed="true"] { background: var(--ac); border-color: var(--ac); color: var(--acfg); }
+.vsc-list .sess, .vsc-list .sess-item { margin-left: 0; }
+.vsc-list .sess { position: relative; padding-left: 22px; }
+.vsc-list .sess .vsc-dot { position: absolute; left: 7px; top: 11px; }
+.vsc-list .sess.child { margin-left: 14px; }
 .vsc-stack { flex: 1; min-width: 0; position: relative; }
 /* Hidden, not removed: a tab left at the bottom of its transcript goes on following it. */
 .vsc-tab { position: absolute; inset: 0; visibility: hidden; }

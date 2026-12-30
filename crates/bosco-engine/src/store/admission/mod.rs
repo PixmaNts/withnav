@@ -8,12 +8,11 @@ use bosco_core::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex};
 
-/// Verified by the transport; the store must recheck it against current state.
+/// Who raises an event; the store must recheck it against current state.
 pub(crate) struct SourceProof {
     pub(super) source_id: String,
     pub(super) credential_id: String,
     pub(super) credential_version: i64,
-    pub(super) signed_at_seconds: Option<i64>,
 }
 
 impl SourceProof {
@@ -24,18 +23,11 @@ impl SourceProof {
             source_id: source.into(),
             credential_id: source.into(),
             credential_version: 1,
-            signed_at_seconds: None,
         }
     }
 
     pub(crate) fn is_internal(&self, source: &str) -> bool {
         self.source_id == source && self.credential_id == source && self.credential_version == 1
-    }
-
-    fn is_fresh(&self, now_ms: i64) -> bool {
-        self.signed_at_seconds.is_none_or(|seconds| {
-            (i128::from(now_ms) - i128::from(seconds) * 1_000).abs() <= 300_000
-        })
     }
 }
 
@@ -189,7 +181,7 @@ fn resolve_identity(
     now: i64,
     policy: &dyn Policy,
 ) -> rusqlite::Result<Outcome> {
-    if !proof.is_fresh(now) || !policy.recheck(tx, proof, now)? {
+    if !policy.recheck(tx, proof, now)? {
         return Ok(Outcome::Unauthorized);
     }
     let existing: Option<(i64, String)> = tx

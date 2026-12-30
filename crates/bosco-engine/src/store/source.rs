@@ -538,7 +538,6 @@ impl Store {
                 source_id: source_id.clone(),
                 credential_id: source_id.clone(),
                 credential_version: generation,
-                signed_at_seconds: None,
             };
             let policy = SourcePolicy {
                 source_id: source_id.clone(),

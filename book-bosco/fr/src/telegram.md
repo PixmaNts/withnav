@@ -15,7 +15,7 @@ Le coffre des secrets doit exister : [étape 6 de l’installation](install.md#
 
 N’importe qui peut écrire à un bot et se donner n’importe quel nom : fiez-vous au code.
 
-Pour que les messages du bot mènent à la page, donnez son adresse dans « Réglages », « Lien dans Telegram ».
+Pour que les messages du bot mènent à la page, donnez son adresse dans « URL de l’interface web », sur le même formulaire, puis enregistrez Telegram.
 
 ## Ce que vous pouvez faire
 

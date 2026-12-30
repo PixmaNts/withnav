@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Changed
 
+- **nav, VS Code**: a path written in a conversation opens the file at its line. A turn shows how long
+  it took, a `diff` block is coloured, a `mermaid` block is named, and code blocks have « Copy »; nav
+  web has the same three last ones. `withnav.chat.fontSize`, the palette commands on a closed panel,
+  and large images beside the chat work with the new screen.
 - **Bosco**: a scheduled task now uses the `bash` and `fetch` its persona is granted, judged like a
   task of the board. Its title and goal are also what the « Décision » model now reads as your
   request: a send by a tool of an MCP server, which needed a rule such as « Toujours autoriser », can
@@ -65,6 +69,9 @@ requests land in `develop`.
   An app's call that got no answer says so too.
 - nav web and Bosco: the permission card of a `write` or an `edit` shows the whole text to be written
   or replaced instead of cutting it after 40 lines, and says when an edit replaces every occurrence.
+- nav web and VS Code: a send takes out only what it sent, so what you write or attach meanwhile stays.
+  A refused image is named, an empty one is refused before the upload, a file that is not an image says
+  so, and the editor's context appears as a short label instead of its raw block.
 
 ## [0.16.1] - 2026-12-30
 

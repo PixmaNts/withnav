@@ -1,6 +1,6 @@
 # Plan d'essai : le panneau VS Code de WithNav prend l'écran de conversation de nav web
 
-Écrit depuis la spec « le panneau VS Code prend l'écran de nav web », révision 4 du 30/12/2026 (les six
+Écrit depuis la spec « le panneau VS Code prend l'écran de nav web », révision 5 du 31/12/2026 (les six
 questions ont leur réponse).
 
 ## Environnements
@@ -132,6 +132,18 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 - Étapes : activer par chaque façon, annuler puis confirmer ; regarder l'autre onglet ; désactiver ; réactiver dans la même exécution ; relancer en YOLO.
 - Attendu : confirmation à la première activation, pas à la désactivation ; l'autre onglet reste protégé ; l'état se voit sur la bande ; YOLO est signalé.
 
+## onglet-ferme-pendant-le-premier-envoi
+- Critère : « Onglet fermé, ou repris à neuf, pendant que son premier message crée la conversation : le message ne part pas. Passer à un autre onglet n'annule rien. »
+- Environnement : Neuf ; `nav serve` suspendu (`kill -STOP`) pour que la création dure, puis relâché (`kill -CONT`).
+- Étapes : serveur suspendu, envoyer le premier message d'un onglet puis fermer l'onglet, relâcher ; recommencer en reprenant l'onglet à neuf (`/new`, ou le bouton si la saisie est occupée) ; recommencer en passant seulement à un autre onglet.
+- Attendu : dans les deux premiers essais, le modèle factice ne reçoit pas le message et aucune réponse ne tourne ; dans le troisième, le message part et sa réponse arrive dans son onglet.
+
+## envoi-ne-retire-que-ce-qui-est-parti
+- Critère : « Un envoi réussi ne retire que ce qu'il a envoyé : une image ajoutée ou un texte écrit pendant l'envoi reste dans la saisie. Vaut aussi pour le premier message. »
+- Environnement : Neuf ; `nav serve` suspendu pendant l'envoi, puis relâché.
+- Étapes : envoyer un texte avec une image ; pendant l'attente, écrire un autre texte et joindre une seconde image ; relâcher. Faire au premier message puis à un suivant.
+- Attendu : le premier texte et la première image partent ; le texte et l'image ajoutés restent dans la saisie.
+
 ---
 
 # 3. Éditeur, commandes, réglages
@@ -214,6 +226,13 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 - Étapes : envoyer, cliquer dans l'éditeur, taper et presser Entrée pendant que la carte arrive ; recommencer en tapant dans la saisie.
 - Attendu : le texte va dans l'éditeur (ou la saisie) ; rien n'est autorisé.
 
+## autorisation-reglee-ailleurs
+- Critère : « Répondre à une autorisation déjà réglée ailleurs (`permission_stale`) ferme la carte, le dit, et retire « t'attend », même si aucun événement n'arrive. »
+- Environnement : Scénarios (`#autorise`) ; la même conversation ouverte dans VS Code et dans nav web.
+- Étapes : quand la carte est là des deux côtés, répondre dans nav web ; regarder la carte et l'onglet dans VS Code.
+- Attendu : la carte se ferme dans VS Code et l'onglet ne dit plus « t'attend ».
+- Limite : par ce chemin l'événement arrive ; la réponse refusée et son message ne sont pas essayés.
+
 ## envoi-pendant-une-autorisation
 - Critère : « Envoyer pendant une autorisation demande confirmation ; annuler garde le texte. »
 - Environnement : Scénarios, carte en attente.
@@ -262,7 +281,7 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 ## commandes-avant-le-premier-message
 - Critère : « Avant le premier message, `/agent plan`, `/model nom` et `/variant nom` règlent la conversation à venir, `/help` liste les commandes, activer le bypass crée la conversation après confirmation. » « `/agent` et `/variant` sans argument ouvrent un choix. »
 - Environnement : Neuf, onglet vide.
-- Étapes : ces commandes une à une, puis un premier message ; `/agent` seul (menu d'agents) et `/variant` seul (fenêtre des modèles).
+- Étapes : ces commandes une à une, puis un premier message ; `/agent` seul (menu d'agents) et `/variant` seul (palette des variantes).
 - Attendu : le message part avec l'agent, le modèle et la variante choisis.
 
 ## commandes-habituelles
@@ -270,6 +289,18 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 - Environnement : Scénarios avec un skill et une invite MCP.
 - Étapes : ouvrir la palette `/` ; lancer une commande du serveur et l'invite ; envoyer `//texte` ; `/new plan` ; `/skills` ; `/skill` ; `/stop` puis le bouton Stop pendant une réponse.
 - Attendu : chacune agit ; `//texte` part comme un message commençant par `/`.
+
+## palette-complete-sans-lancer
+- Critère : « Dans la palette `/` de VS Code, Tab, Entrée ou un clic complète la commande (`/com` donne `/compact `) sans la lancer ; Entrée la lance ensuite. nav web et Bosco gardent leur comportement. »
+- Environnement : Scénarios, conversation avec un échange ; nav web pour comparer.
+- Étapes : taper `/com`, puis Tab ; recommencer avec Entrée, puis avec un clic ; Entrée une seconde fois ; refaire les trois gestes dans nav web et dans le nav web d'*Ancien*.
+- Attendu : dans VS Code la saisie vaut `/compact ` et rien ne part ; la seconde Entrée lance la compaction ; nav web fait comme avant.
+
+## variantes-proposees-par-variant
+- Critère : « `/variant` seul propose les variantes que le serveur donne pour cette conversation (`offered`), pas celles du catalogue, puis `off` et `inherit`, distincts. Avant le premier message, celles du modèle choisi ; en choisir une ne fige ni modèle ni agent à la création, et `inherit` n'envoie pas de variante. »
+- Environnement : Scénarios ; agent `relecteur` réglé sur un autre modèle avec variantes (`fake/chat-deux`) ; `autre/petit` sans variante.
+- Étapes : onglet vide, `/variant` ; choisir `low`, puis passer à l'agent `relecteur`, envoyer ; dans un autre onglet vide, choisir `inherit` et envoyer ; dans une conversation commencée, `/variant`, choisir `high` puis `off` ; choisir `autre/petit` et refaire `/variant`.
+- Attendu : la liste vaut `low`, `high`, `off`, `inherit` pour un modèle à variantes, sans `low` ni `high` pour `autre/petit` ; le modèle factice reçoit le modèle de `relecteur` avec l'effort `low`, aucun effort après `inherit`, puis `high` et aucun après `off`.
 
 ## commande-refusee-garde-le-texte
 - Critère : « Une commande refusée laisse le texte et affiche la raison. Acceptée, elle vide la saisie. »
@@ -288,6 +319,12 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 - Environnement : Scénarios, après un échange.
 - Étapes : survoler la jauge ; comparer avec Ancien.
 - Attendu : les quatre informations, lisibles dans le panneau.
+
+## jauge-apres-reconnexion
+- Critère : « Chaque reconnexion du flux relit le contexte : la jauge montre le budget courant, même si une valeur était déjà arrivée en direct. »
+- Environnement : Scénarios, une conversation avec un échange (jauge déjà affichée).
+- Étapes : noter le budget ; dans `models.json`, réduire de moitié la fenêtre de `fake/chat` ; relancer `nav serve` ; sans envoyer de message, survoler la jauge ; remettre la valeur.
+- Attendu : après la reprise, la jauge montre le nouveau budget, sans rechargement ni envoi.
 
 ## choix-du-modele
 - Critère : « Choix du modèle : recherche, groupes pliables, variante » ; « Ctrl+Alt+A plie les modèles » ; « « → modèle, en attente de la fin du tour » ».
@@ -349,6 +386,7 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 - le jeton ne parvient jamais à la page ; les adresses et routes hors liste sont refusées sans requête ; les flux passent à l'octet près ; un flux abandonné ferme sa connexion ;
 - la création porte `editor: true` et pas la reprise ; la conversation est déliée sur un onglet vide (seul l'effet, Nav ouvre un fichier, est essayé) ; chaque onglet est repris exactement une fois (seule l'absence de doublon et de perte est essayée) ;
 - la page de réglages fermée annule ses requêtes ;
+- une autorisation réglée ailleurs sans que l'événement arrive : carte fermée et message ; variantes données par le serveur quand elles diffèrent de celles du catalogue ;
 - suppression refusée par le serveur ; commande refusée par une erreur HTTP, une réponse `ok: false` ou un événement après `/skill` ; « règles indisponibles » ;
 - construction depuis un clone neuf, VSIX universel, Windows ; imports et dépendances retirés ; tests de nav web et de Bosco ;
 - documentation à jour et solde des lignes ;

@@ -79,6 +79,8 @@ export function Panel() {
   /** The block that says what the editor shows now, and whether messages take it along. */
   const [editor, setEditor] = useState<string>();
   const [attach, setAttach] = useState(() => vscode.getState()?.attach !== false);
+  /** A bypass toggle asked of a closed panel: its conversation is not taken up yet. */
+  const [bypassAsked, setBypassAsked] = useState(false);
   const [picking, setPicking] = useState(false);
   const [deleting, setDeleting] = useState<DeleteSessionRequest | null>(null);
   const askToDelete = (id: string, title: string | null) => panel?.workspace && setDeleting({ workspace: panel.workspace, id, title });
@@ -122,8 +124,15 @@ export function Panel() {
       const tabs = (saved?.sessions?.length ? saved.sessions : [null]).map((id) => make(id));
       setPanel({ workspace: data.workspace, tabs, active: saved && tabs[saved.active] ? saved.active : 0 });
     } else if (data?.type === "editor") setEditor(data.block);
+    else if (data?.type === "appearance") document.documentElement.style.setProperty("--zoom", String(data.fontSize / 14));
     else if (data?.type === "newSession") add(null);
-    else if (data?.type === "showSessions") toggleList();
+    // `opening`: the command found the panel closed. It then shows the list, and never hides it.
+    else if (data?.type === "showSessions") {
+      if (!data.opening || !listed) toggleList();
+    } else if (data?.type === "toggleBypass") {
+      // A panel on screen: its conversation listens itself.
+      if (data.opening) setBypassAsked(true);
+    }
     else if (data?.type === "deleteConversation") setPicking(true);
     else if (data?.type === "restarted") {
       // A tab with a conversation says when nav answers again; without one, ask at once.
@@ -211,6 +220,8 @@ export function Panel() {
                 confirmed={confirmed}
                 editor={editor}
                 attach={attach}
+                bypassAsked={bypassAsked && tab === shown}
+                onBypassAsked={() => setBypassAsked(false)}
                 onAttach={(value) => {
                   setAttach(value);
                   keep({ attach: value });

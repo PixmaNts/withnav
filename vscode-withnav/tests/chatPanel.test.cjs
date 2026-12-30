@@ -10,13 +10,20 @@ let provider;
 const commands = new Map();
 const panels = [];
 const said = [];
+const ran = [];
+let fontSize;
 const listeners = {};
 const on = (name) => (fn) => ((listeners[name] = fn), noop());
 const vscode = {
   Uri: { joinPath: (base, ...parts) => [base, ...parts].join("/") },
   ViewColumn: { Active: -1, Beside: -2 },
-  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }], asRelativePath: (uri) => uri.path.replace("/work/", ""), getWorkspaceFolder: () => undefined },
-  commands: { registerCommand: (name, run) => (commands.set(name, run), noop()) },
+  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }], asRelativePath: (uri) => uri.path.replace("/work/", ""), getWorkspaceFolder: () => undefined,
+    onDidChangeConfiguration: on("config"),
+    getConfiguration: (section) => {
+      const value = section === "withnav" ? fontSize : undefined;
+      return { inspect: () => ({ globalValue: value }), get: (_key, fallback) => value ?? fallback };
+    } },
+  commands: { registerCommand: (name, run) => (commands.set(name, run), noop()), executeCommand: async (name) => void ran.push(name) },
   window: {
     visibleTextEditors: [],
     showInformationMessage: async (text) => void said.push(text),
@@ -55,7 +62,7 @@ async function nav(t, handle = (_request, response) => response.end("{}")) {
 }
 
 /** The panel as VS Code opens it: `page.send` is a message of the page, `page.got` what the host posted back. */
-function open(server, { tabs } = {}) {
+function open(server, { tabs, asked = [] } = {}) {
   const state = new Map(tabs ? [["withnav.openTabs", tabs]] : []);
   const bindings = [];
   const chat = registerChatPanel(
@@ -76,7 +83,9 @@ function open(server, { tabs } = {}) {
       return true;
     },
   };
-  provider.resolveWebviewView({ webview, onDidDispose: noop });
+  // Asked from the palette before the view exists.
+  const early = asked.map((name) => commands.get(`withnav.${name}`)());
+  provider.resolveWebviewView({ webview, onDidDispose: noop, visible: true });
   const until = (find) => new Promise((resolve) => {
     const check = () => {
       const found = find(got);
@@ -92,7 +101,7 @@ function open(server, { tabs } = {}) {
     return until((all) => all.find((m) => m.id === id && (m.type === "end" || m.type === "fail")));
   };
   const body = (id) => Buffer.concat(got.filter((m) => m.id === id && m.type === "chunk").map((m) => Buffer.from(m.data)));
-  return { chat, webview, state, bindings, got, send: (m) => receive(m), until, call, body };
+  return { early, chat, webview, state, bindings, got, send: (m) => receive(m), until, call, body };
 }
 
 const served = async (t, handle) => {
@@ -250,6 +259,8 @@ test("an MCP App opens for the conversation on screen, whatever session the page
     poll();
   });
   assert.match(panel.webview.html, new RegExp(`src="http://127\\.0\\.0\\.1:${info.port}/mcp-app/x"`));
+  // Another tab on screen does not move the application to its conversation.
+  page.send({ type: "session", id: "OTHER" });
   await panel.receive({ type: "rpc", id: 1, method: "tools/call", params: { name: "save", arguments: {} } });
   assert.equal(JSON.parse(info.seen.at(-1).body).session_id, "SHOWN");
 });
@@ -257,12 +268,53 @@ test("an MCP App opens for the conversation on screen, whatever session the page
 test("the title bar's and the palette's commands reach the page, and package.json declares no other of the panel", async (t) => {
   const { server } = await served(t);
   const page = open(server);
+  page.send({ type: "ready" });
   const sent = { newConversation: "newSession", showSessions: "showSessions", deleteConversation: "deleteConversation", toggleBypassPermissions: "toggleBypass" };
-  for (const name of Object.keys(sent)) commands.get(`withnav.${name}`)();
-  assert.deepEqual(page.got, Object.values(sent).map((type) => ({ type })));
+  for (const name of Object.keys(sent)) await commands.get(`withnav.${name}`)();
+  assert.deepEqual(page.got.slice(-4), Object.values(sent).map((type) => ({ type })));
   // A right click deletes nothing: the list has its bin and its Delete key.
   const { contributes } = require("../package.json");
   assert.equal(JSON.stringify(contributes).includes("deleteSession"), false);
+});
+
+test("a command given while the panel is closed opens it, then reaches the page once it is there", async (t) => {
+  const { server } = await served(t);
+  ran.length = 0;
+  const page = open(server, { asked: ["toggleBypassPermissions"] });
+  await Promise.all(page.early);
+  assert.deepEqual(ran, ["withnav.chat.focus"]);
+  assert.deepEqual(page.got, [], "the page is not there yet");
+  page.send({ type: "ready" });
+  assert.equal(page.got[0].type, "init");
+  assert.deepEqual(page.got.at(-1), { type: "toggleBypass", opening: true });
+});
+
+test("the text size follows withnav.chat.fontSize, within its bounds", async (t) => {
+  const { server } = await served(t);
+  t.after(() => (fontSize = undefined));
+  const page = open(server);
+  page.send({ type: "ready" });
+  const sizes = () => page.got.filter((m) => m.type === "appearance").map((m) => m.fontSize);
+  assert.deepEqual(sizes(), [14]);
+  for (const value of [18, 40]) {
+    fontSize = value;
+    listeners.config({ affectsConfiguration: (section) => "withnav.chat.fontSize".startsWith(section) });
+  }
+  assert.deepEqual(sizes(), [14, 18, 22]);
+});
+
+test("an image of the conversation on screen opens large beside it", async (t) => {
+  const { server } = await served(t, (_request, response) => response.writeHead(200, { "content-type": "image/png" }).end("png"));
+  const page = open(server);
+  page.send({ type: "session", id: "A" });
+  panels.length = 0;
+  page.send({ type: "openImage", attachmentId: "att", name: "shot.png" });
+  const panel = await new Promise((resolve) => {
+    const poll = () => (panels[0]?.webview.html ? resolve(panels[0]) : setImmediate(poll));
+    poll();
+  });
+  assert.equal(panel.title, "shot.png");
+  assert.match(panel.webview.html, /src="data:image\/png;base64,cG5n"/);
 });
 
 test("the page is told what the editor shows, when it is ready and when that changes", async (t) => {

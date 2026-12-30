@@ -11,7 +11,7 @@ import { nextBackoff } from "../api/sse";
 import { CommandPalette, type PalettePage } from "../components/CommandPalette";
 import { Composer, type ComposerHandle } from "../components/Composer";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { ImageProvider } from "../components/ImageScope";
+import { ImageProvider, type ShownImage } from "../components/ImageScope";
 import { OpenFileContext } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
 import { PermissionBadges } from "../components/PermissionBadges";
@@ -26,6 +26,8 @@ import { vscode } from "./bridge";
 import { statusOf, type Status } from "./status";
 
 const openFile = (path: string, line?: number) => vscode.postMessage({ type: "openFile", path, ...(line ? { line } : {}) });
+
+const openImage = ({ image }: ShownImage) => vscode.postMessage({ type: "openImage", attachmentId: image.attachment_id, name: image.name });
 
 interface Props {
   workspace: string | null;
@@ -44,6 +46,9 @@ interface Props {
   editor?: string;
   attach: boolean;
   onAttach: (attach: boolean) => void;
+  /** To do once this conversation can be asked: a bypass toggle given to the closed panel. */
+  bypassAsked: boolean;
+  onBypassAsked: () => void;
   onSession: (id: string) => void;
   onNew: (agent?: string) => void;
   /** Nothing to mark on a tab whose conversation does not exist yet. */
@@ -52,7 +57,7 @@ interface Props {
   onAnswered: (restarts: number) => void;
 }
 
-export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, editor, attach, onAttach, onSession, onNew, onStatus, onAnswered }: Props) {
+export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, editor, attach, onAttach, bypassAsked, onBypassAsked, onSession, onNew, onStatus, onAnswered }: Props) {
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
   const created = useCallback((id: string) => {
@@ -140,10 +145,17 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
   };
   useEffect(() => {
     if (!shown) return;
-    const onMessage = ({ data }: MessageEvent) => data?.type === "toggleBypass" && setBypass(!chat.bypass);
+    const onMessage = ({ data }: MessageEvent) => data?.type === "toggleBypass" && !data.opening && setBypass(!chat.bypass);
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   });
+  // Read-only or refused: the reason is said; otherwise wait until nav has the conversation again.
+  const taking = !!session && !chat.error && !chat.readOnly && (!chat.summary || chat.stopped);
+  useEffect(() => {
+    if (!bypassAsked || taking) return;
+    onBypassAsked();
+    setBypass(!chat.bypass);
+  }, [bypassAsked, taking]);
   const connection = screen.connection ?? commands.error?.message;
 
   return (
@@ -151,7 +163,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
       {/* A card that takes the keyboard would let an Enter typed in the editor allow a call. */}
       <PermissionFocusContext.Provider value={false}>
         <OpenFileContext.Provider value={openFile}>
-        <ImageProvider sessionId={session}>
+        <ImageProvider sessionId={session} open={openImage}>
           <div className="vsc-chat">
             {shown && aside && createPortal(
               <>

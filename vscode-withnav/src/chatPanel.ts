@@ -5,9 +5,11 @@
 import * as vscode from "vscode";
 import { buildEditorContext } from "./editorContext";
 import { openMcpAppPanel, serverMcpBackend } from "./mcpAppPanel";
+import { showImage } from "./imagePanel";
 import { openFile } from "./reveal";
 import type { ConversationBindingParams } from "./protocol";
 import type { Server } from "./server";
+import { affectsSettings, readSetting } from "./settings";
 
 export const CHAT_VIEW_ID = "withnav.chat";
 /** What the title bar and the palette ask of the page, by command. */
@@ -24,6 +26,8 @@ const TABS_KEY = "withnav.openTabs";
 const ROUTES = /^\/v1\/(sessions|models|agents|commands|waiting)(\/|$)/;
 /** Stands for "the server the page thinks it talks to": an address of anything else is refused. */
 const PAGE_ORIGIN = "http://nav.invalid";
+/** The chat's text size in pixels; 14 is the page as it is drawn. */
+const fontSize = () => Math.min(22, Math.max(11, Number(readSetting<number>("chat.fontSize", 14, false)) || 14));
 /** A selection being dragged changes many times a second. */
 const EDITOR_DEBOUNCE_MS = 200;
 
@@ -45,6 +49,26 @@ export function registerChatPanel(
     clearTimeout(editorTimer);
     editorTimer = setTimeout(tellEditor, EDITOR_DEBOUNCE_MS);
   };
+
+  const tellAppearance = () => post({ type: "appearance", fontSize: fontSize() });
+
+  /** The page has said it is there; until then what it is asked to do waits. */
+  let listening = false;
+  const waiting: object[] = [];
+  const ask = async (type: string) => {
+    const opening = !view?.visible;
+    await vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`);
+    const message = { type, ...(opening ? { opening } : {}) };
+    if (listening) post(message);
+    else waiting.push(message);
+  };
+
+  async function openImage(sessionId: string, attachmentId: string, name: string): Promise<void> {
+    const response = await server.request(`/v1/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`);
+    if (!response.ok) return void vscode.window.showWarningMessage("WithNav: this image is no longer available.");
+    const bytes = Buffer.from(await response.arrayBuffer()).toString("base64");
+    showImage(name, `data:${response.headers.get("content-type")};base64,${bytes}`);
+  }
 
   const show = (id: string | undefined, incarnation?: string) => {
     if (shown && shown !== id) bind({ sessionId: shown, focus: false });
@@ -86,6 +110,9 @@ export function registerChatPanel(
             abortAll();
             post({ type: "init", workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null, tabs: context.workspaceState.get(TABS_KEY) });
             tellEditor();
+            tellAppearance();
+            listening = true;
+            waiting.splice(0).forEach(post);
             break;
           case "fetch": {
             const controller = new AbortController();
@@ -107,6 +134,9 @@ export function registerChatPanel(
           case "openFile":
             if (typeof message.path === "string") void openFile(message.path, typeof message.line === "number" ? message.line : undefined).catch(report);
             break;
+          case "openImage":
+            if (shown && typeof message.attachmentId === "string") void openImage(shown, message.attachmentId, String(message.name || "image")).catch(report);
+            break;
           case "openApp":
             // The session is the one on screen: the page does not get to name another.
             if (shown && typeof message.app?.server === "string") {
@@ -117,6 +147,7 @@ export function registerChatPanel(
       });
       resolved.onDidDispose(() => {
         view = undefined;
+        listening = false;
         abortAll();
         show(undefined);
       });
@@ -129,7 +160,10 @@ export function registerChatPanel(
     vscode.window.onDidChangeTextEditorSelection(editorChanged),
     vscode.window.onDidChangeVisibleTextEditors(editorChanged),
     vscode.window.tabGroups.onDidChangeTabs(editorChanged),
-    ...Object.entries(PAGE_COMMANDS).map(([command, type]) => vscode.commands.registerCommand(command, () => post({ type }))),
+    ...Object.entries(PAGE_COMMANDS).map(([command, type]) => vscode.commands.registerCommand(command, () => ask(type))),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (affectsSettings(event)) tellAppearance();
+    }),
   );
   return { restarted: () => post({ type: "restarted" }) };
 }

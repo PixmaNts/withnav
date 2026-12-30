@@ -163,13 +163,17 @@ const fromHost = async (data: unknown) => {
   act(() => void window.dispatchEvent(new MessageEvent("message", { data })));
   await settle();
 };
-async function open(tabs?: unknown, workspace: string | null = "/work") {
+/** `asked`: what the palette asked of the panel before it was there, sent right behind `init`. */
+async function open(tabs?: unknown, workspace: string | null = "/work", asked: unknown[] = []) {
   page = document.body.appendChild(document.createElement("div"));
   root = createRoot(page);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() => root!.render(<QueryClientProvider client={client}><Panel /></QueryClientProvider>));
   expect(host.posted).toEqual([{ type: "ready" }]);
-  await fromHost({ type: "init", workspace, tabs });
+  act(() => {
+    for (const data of [{ type: "init", workspace, tabs }, ...asked]) window.dispatchEvent(new MessageEvent("message", { data }));
+  });
+  await settle();
 }
 /** The conversation on screen, among those kept mounted. */
 const shown = () => page.querySelector<HTMLElement>(".vsc-tab[data-shown]")!;
@@ -823,4 +827,27 @@ it("opens a file from the text, code, a link, a tool line and a wake", async () 
     { type: "openFile", path: "src/w.py", line: 4 },
   ]);
   expect(shown().querySelector("pre button")).toBeNull();
+});
+
+it("toggles the bypass asked of a closed panel once its conversation is taken up again", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 }, "/work", [{ type: "toggleBypass", opening: true }]);
+  expect(shown().textContent).toContain("Enable bypass");
+  expect(shown().querySelector(".composer-error")?.textContent ?? "").toBe("");
+});
+
+it("keeps the list shown when a closed wide panel is asked to show it", async () => {
+  width(true);
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 }, "/work", [{ type: "showSessions", opening: true }]);
+  expect(page.querySelector(".vsc-list")).not.toBeNull();
+});
+
+it("sets the text size the setting asks for, and asks the host to open a picture beside", async () => {
+  nav.conversation("A", "", { events: [{ seq: 1, kind: "message.received", payload: { source: "user:http", content: "look", images: [{ attachment_id: "att", name: "shot.png" }] } }] });
+  await open({ sessions: ["A"], active: 0 });
+  await fromHost({ type: "appearance", fontSize: 21 });
+  expect(document.documentElement.style.getPropertyValue("--zoom")).toBe("1.5");
+  await click(shown().querySelector(".thumb"));
+  expect(posts("openImage")).toEqual([{ type: "openImage", attachmentId: "att", name: "shot.png" }]);
 });

@@ -3,28 +3,21 @@
 
 use std::path::PathBuf;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
-use axum::response::Response;
-use bosco::pairing::{CODE_TTL, PairingStore};
-use bosco::web::{HostConfig, HostState, router};
-use bosco_engine::Engine;
-use http_body_util::BodyExt;
+use axum::http::{StatusCode, header};
+use bosco::BoscoDirs;
+use bosco::pairing::CODE_TTL;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tower::ServiceExt;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-const ORIGIN: &str = "http://127.0.0.1:8711";
-const DEVICES: &str = "/api/v1/admin/devices";
+#[path = "support/host.rs"]
+mod host;
+
+use host::{DEVICES, HERE, Home, ORIGIN, TOKEN, assert_code, json_of, loopback, now_ms};
+
 const LINKS: &str = "/api/v1/admin/devices/links";
 const OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
 const ANDROID: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
-
-fn now_ms() -> i64 {
-    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
-}
 
 fn sha(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))
@@ -34,124 +27,36 @@ fn secret_of(cookie: &str) -> &str {
     cookie.split_once('=').unwrap().1
 }
 
-struct Home {
-    dir: tempfile::TempDir,
-    app: axum::Router,
-}
-
 impl Home {
     fn new() -> Self {
-        Self::over(tempfile::tempdir().unwrap())
-    }
-
-    fn over(dir: tempfile::TempDir) -> Self {
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        let config = HostConfig {
-            listen: "127.0.0.1:8711".parse().unwrap(),
-            public_origin: None,
-        };
-        let state =
-            HostState::new(engine, dir.path().join("browser.db"), TOKEN.into(), &config).unwrap();
-        Self {
-            app: router(state),
-            dir,
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut dirs = BoscoDirs::under(dir.path()).unwrap();
+        dirs.data_dir = dir.path().to_path_buf();
+        Self::serve(dir, dirs, &loopback(), |state| state)
     }
 
     fn db(&self) -> PathBuf {
-        self.dir.path().join("browser.db")
-    }
-
-    async fn send(
-        &self,
-        method: &str,
-        path: &str,
-        body: &str,
-        headers: &[(&str, &str)],
-    ) -> Response {
-        let mut request = Request::builder().method(method).uri(path);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        self.app
-            .clone()
-            .oneshot(request.body(Body::from(body.to_owned())).unwrap())
-            .await
-            .unwrap()
-    }
-
-    async fn owner(&self, cookie: &str, method: &str, path: &str) -> Response {
-        self.send(
-            method,
-            path,
-            "",
-            &[
-                ("cookie", cookie),
-                ("origin", ORIGIN),
-                ("x-bosco-request", "1"),
-            ],
-        )
-        .await
-    }
-
-    async fn exchange(&self, code: &str, agent: Option<&str>) -> Response {
-        let mut headers = vec![("origin", ORIGIN)];
-        headers.extend(agent.map(|agent| ("user-agent", agent)));
-        let body = json!({ "code": code }).to_string();
-        self.send("POST", "/api/v1/pair/exchange", &body, &headers)
-            .await
+        self.dirs.browser_db()
     }
 
     /// Pairs a browser from the command line's code and returns its `Cookie` header.
     async fn pair(&self, agent: Option<&str>) -> String {
-        let code = PairingStore::open(&self.db())
-            .unwrap()
-            .mint_code(now_ms())
-            .unwrap();
-        self.pair_with(&code, agent).await
-    }
-
-    async fn pair_with(&self, code: &str, agent: Option<&str>) -> String {
-        let response = self.exchange(code, agent).await;
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
-        cookie.split_once("; ").unwrap().0.to_owned()
+        self.pair_with(&self.code(), agent).await
     }
 
     async fn link(&self, cookie: &str) -> Value {
-        let response = self.owner(cookie, "POST", LINKS).await;
+        let response = self.owner(cookie, "POST", LINKS, "").await;
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        body(response).await
+        json_of(response).await
     }
 
     async fn list(&self, cookie: &str) -> Value {
-        let response = self.owner(cookie, "GET", DEVICES).await;
+        let response = self.owner(cookie, "GET", DEVICES, "").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        body(response).await
+        json_of(response).await
     }
-
-    async fn signed_in(&self, cookie: &str) -> bool {
-        match self
-            .send("GET", "/api/v1/session", "", &[("cookie", cookie)])
-            .await
-            .status()
-        {
-            StatusCode::OK => true,
-            StatusCode::UNAUTHORIZED => false,
-            other => panic!("unexpected status {other}"),
-        }
-    }
-}
-
-async fn body(response: Response) -> Value {
-    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
-}
-
-async fn assert_code(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.status(), status);
-    assert_eq!(body(response).await["code"], code);
 }
 
 fn text(value: &Value) -> &str {
@@ -187,7 +92,7 @@ async fn a_link_minted_from_the_page_pairs_one_browser_once() {
     assert!(home.signed_in(&phone).await);
     let replay = home.exchange(text(&link["code"]), Some(ANDROID)).await;
     assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
-    let refused = body(replay).await.to_string();
+    let refused = json_of(replay).await.to_string();
     assert!(!refused.contains(text(&link["code"])));
     assert_eq!(home.list(&owner).await["pending_links"], json!([]));
 }
@@ -220,10 +125,10 @@ async fn a_pending_link_can_be_cancelled() {
     let kept = home.link(&owner).await;
     let dropped = home.link(&owner).await;
     let path = format!("{LINKS}/{}", text(&dropped["id"]));
-    let done = home.owner(&owner, "DELETE", &path).await;
+    let done = home.owner(&owner, "DELETE", &path, "").await;
     assert_eq!(done.status(), StatusCode::NO_CONTENT);
     assert_code(
-        home.owner(&owner, "DELETE", &path).await,
+        home.owner(&owner, "DELETE", &path, "").await,
         StatusCode::NOT_FOUND,
         "not_found",
     )
@@ -306,7 +211,7 @@ async fn a_hostile_description_never_reaches_the_name() {
         let listed = home.list(&owner).await;
         assert_eq!(other(&listed)["name"], name, "{agent:.40}");
         let gone = format!("{DEVICES}/{}", text(&other(&listed)["id"]));
-        home.owner(&owner, "DELETE", &gone).await;
+        home.owner(&owner, "DELETE", &gone, "").await;
         assert!(!home.signed_in(&paired).await);
     }
     // A header may not carry these at all; the ones it can are checked above.
@@ -369,7 +274,7 @@ async fn disconnecting_a_device_refuses_its_next_request() {
     let link = home.link(&phone).await;
     let id = text(&other(&home.list(&owner).await)["id"]).to_owned();
     let path = format!("{DEVICES}/{id}");
-    let done = home.owner(&owner, "DELETE", &path).await;
+    let done = home.owner(&owner, "DELETE", &path, "").await;
     assert_eq!(done.status(), StatusCode::NO_CONTENT);
     assert!(!home.signed_in(&phone).await);
     assert!(home.signed_in(&owner).await);
@@ -377,10 +282,10 @@ async fn disconnecting_a_device_refuses_its_next_request() {
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     // Revoked, it can do nothing more here, minting included.
     for (method, path) in [("POST", LINKS), ("POST", OTHERS), ("GET", DEVICES)] {
-        let response = home.owner(&phone, method, path).await;
+        let response = home.owner(&phone, method, path, "").await;
         assert_code(response, StatusCode::UNAUTHORIZED, "unauthenticated").await;
     }
-    let again = home.owner(&owner, "DELETE", &path).await;
+    let again = home.owner(&owner, "DELETE", &path, "").await;
     assert_code(again, StatusCode::NOT_FOUND, "not_found").await;
 }
 
@@ -394,18 +299,18 @@ async fn the_current_device_is_signed_out_by_logout_only() {
     let owner = home.pair(None).await;
     let id = text(&home.list(&owner).await["devices"][0]["id"]).to_owned();
     let own = home
-        .owner(&owner, "DELETE", &format!("{DEVICES}/{id}"))
+        .owner(&owner, "DELETE", &format!("{DEVICES}/{id}"), "")
         .await;
     assert_code(own, StatusCode::CONFLICT, "current_device").await;
     let secret = secret_of(&owner);
     for id in [secret.to_owned(), sha(secret), "%FF".into(), "x".into()] {
         let response = home
-            .owner(&owner, "DELETE", &format!("{DEVICES}/{id}"))
+            .owner(&owner, "DELETE", &format!("{DEVICES}/{id}"), "")
             .await;
         assert_code(response, StatusCode::NOT_FOUND, "not_found").await;
     }
     assert!(home.signed_in(&owner).await);
-    let out = home.owner(&owner, "POST", "/api/v1/logout").await;
+    let out = home.owner(&owner, "POST", "/api/v1/logout", "").await;
     assert_eq!(out.status(), StatusCode::NO_CONTENT);
     assert!(!home.signed_in(&owner).await);
 }
@@ -419,14 +324,11 @@ async fn disconnecting_the_others_cancels_every_pending_link() {
     let owner = home.pair(None).await;
     let others = [home.pair(None).await, home.pair(None).await];
     let minted = home.link(&owner).await;
-    let printed = PairingStore::open(&home.db())
-        .unwrap()
-        .mint_code(now_ms())
-        .unwrap();
-    let response = home.owner(&owner, "POST", OTHERS).await;
+    let printed = home.code();
+    let response = home.owner(&owner, "POST", OTHERS, "").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        body(response).await,
+        json_of(response).await,
         json!({"disconnected": 2, "links_cancelled": 2})
     );
     for cookie in &others {
@@ -464,6 +366,7 @@ async fn only_the_owners_page_reaches_the_devices() {
     ] {
         let as_bearer = home
             .send(
+                HERE,
                 method,
                 path,
                 "",
@@ -475,7 +378,7 @@ async fn only_the_owners_page_reaches_the_devices() {
             )
             .await;
         assert_code(as_bearer, StatusCode::FORBIDDEN, "owner_only").await;
-        let nobody = home.send(method, path, "", &[]).await;
+        let nobody = home.send(HERE, method, path, "", &[]).await;
         assert_code(nobody, StatusCode::UNAUTHORIZED, "unauthenticated").await;
         if method == "GET" {
             continue;
@@ -495,7 +398,7 @@ async fn only_the_owners_page_reaches_the_devices() {
                 "origin",
             ),
         ] {
-            let response = home.send(method, path, "", &headers).await;
+            let response = home.send(HERE, method, path, "", &headers).await;
             assert_code(response, StatusCode::FORBIDDEN, code).await;
         }
     }
@@ -522,11 +425,11 @@ async fn a_link_ends_with_the_browser_that_made_it() {
         let owner = home.pair(None).await;
         let doomed = home.link(&maker).await;
         let kept = home.link(&owner).await;
-        let mut store = PairingStore::open(&home.db()).unwrap();
+        let mut store = home.store();
         let printed = store.mint_code(now_ms()).unwrap();
         match end {
             "signed out" => {
-                let out = home.owner(&maker, "POST", "/api/v1/logout").await;
+                let out = home.owner(&maker, "POST", "/api/v1/logout", "").await;
                 assert_eq!(out.status(), StatusCode::NO_CONTENT);
                 // In the same transaction: nothing else has run since.
                 let left: i64 = Connection::open(home.db())
@@ -571,7 +474,7 @@ async fn a_link_ends_with_the_browser_that_made_it() {
 async fn a_browsers_links_never_evict_a_terminals_code() {
     let home = Home::new();
     let owner = home.pair(None).await;
-    let mut store = PairingStore::open(&home.db()).unwrap();
+    let mut store = home.store();
     let printed = store.mint_code(now_ms()).unwrap();
     let mut links = Vec::new();
     for _ in 0..16 {
@@ -597,11 +500,11 @@ async fn a_browsers_links_never_evict_a_terminals_code() {
 async fn a_link_is_refused_when_the_terminal_holds_every_place() {
     let home = Home::new();
     let owner = home.pair(None).await;
-    let mut store = PairingStore::open(&home.db()).unwrap();
+    let mut store = home.store();
     let codes: Vec<String> = (0..16)
         .map(|_| store.mint_code(now_ms()).unwrap())
         .collect();
-    let refused = home.owner(&owner, "POST", LINKS).await;
+    let refused = home.owner(&owner, "POST", LINKS, "").await;
     assert_code(refused, StatusCode::CONFLICT, "too_many_links").await;
     for code in &codes {
         home.pair_with(code, None).await;

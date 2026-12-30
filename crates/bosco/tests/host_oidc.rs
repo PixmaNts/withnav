@@ -3,26 +3,21 @@
 //! reaches it, with a small provider on loopback that signs its tokens.
 
 use std::ffi::OsStr;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
-use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
-use bosco::pairing::PairingStore;
 use bosco::public_access::PublicAccess;
-use bosco::web::{HostConfig, HostState, router};
+use bosco::web::{HostConfig, HostState};
 use bosco::{BoscoDirs, secrets, vault};
-use bosco_engine::Engine;
-use http_body_util::BodyExt;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
+#[path = "support/host.rs"]
+mod host;
 #[path = "support/logs.rs"]
 mod logs;
 #[path = "support/provider.rs"]
@@ -30,9 +25,9 @@ mod provider;
 #[path = "support/vault.rs"]
 mod vault_support;
 
+use host::{DEVICES, HERE, Home, TOKEN, assert_code, config, json_of, loopback, now_ms, text};
 use provider::{CLIENT, Discovery, Provider, SECRET, Token, query};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const WAYS: &str = "/api/v1/sign-in";
 const START: &str = "/api/v1/sign-in/oidc";
 const CALLBACK: &str = "/api/v1/sign-in/oidc/callback";
@@ -42,30 +37,13 @@ const CHECK: &str = "/api/v1/admin/sign-in/oidc/check";
 const LINK: &str = "/api/v1/admin/sign-in/oidc/link";
 const OFF: &str = "/api/v1/admin/sign-in/oidc/off";
 const PASSWORD_OFF: &str = "/api/v1/admin/sign-in/password/off";
-const DEVICES: &str = "/api/v1/admin/devices";
 const VAULT_NAME: &str = "oidc_client_secret";
 const EMAIL: &str = "owner@example.org";
 const PASSWORD: &str = "four marker words here";
 const OWNER: &str = "subject-of-the-owner";
 const STRANGER: &str = "subject-of-someone-else";
-const HERE: [u8; 4] = [127, 0, 0, 1];
 const PROXY: [u8; 4] = [10, 9, 0, 4];
 const SECRETS: &str = "/api/v1/admin/secrets";
-
-fn now_ms() -> i64 {
-    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
-}
-
-fn config(listen: &str, public_origin: Option<&str>) -> HostConfig {
-    HostConfig {
-        listen: listen.parse().unwrap(),
-        public_origin: public_origin.map(str::to_owned),
-    }
-}
-
-fn loopback() -> HostConfig {
-    config("127.0.0.1:8711", None)
-}
 
 /// A browser: the cookies it holds.
 #[derive(Clone, Default)]
@@ -74,22 +52,18 @@ struct Browser {
     request: Option<String>,
 }
 
-struct Home {
-    dir: tempfile::TempDir,
-    app: axum::Router,
-    engine: Engine,
-    origin: String,
+/// The `Cookie` value its page sends; empty without a session.
+impl AsRef<str> for Browser {
+    fn as_ref(&self) -> &str {
+        self.session.as_deref().unwrap_or_default()
+    }
 }
 
 impl Home {
     fn new() -> Self {
         let home = Self::over(tempfile::tempdir().unwrap(), &loopback());
-        vault_support::install_key(&home.dirs().config_dir, &home.key(), 7);
+        vault_support::install_key(&home.dirs.config_dir, &home.key(), 7);
         home
-    }
-
-    fn dirs(&self) -> BoscoDirs {
-        BoscoDirs::under(&self.dir.path().join("home")).unwrap()
     }
 
     fn key(&self) -> std::path::PathBuf {
@@ -106,7 +80,7 @@ impl Home {
 
     /// The same home served again behind the proxy at `PROXY`.
     fn behind_the_proxy(self, config: &HostConfig) -> Self {
-        Self::hosted(self.closed(), config, 1000, |state| {
+        Self::hosted(self.close(), config, 1000, |state| {
             let trusted = vec!["10.9.0.4".parse().unwrap()];
             state.with_trusted_proxies(trusted, PublicAccess::default())
         })
@@ -120,31 +94,14 @@ impl Home {
     ) -> Self {
         let dirs = BoscoDirs::under(&dir.path().join("home")).unwrap();
         dirs.create().unwrap();
-        let engine = Engine::open(dirs.engine_db()).unwrap();
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), config)
-            .unwrap()
-            .with_public_budget(budget, Duration::from_secs(60))
-            .with_bosco_dirs(&dirs);
-        Self {
-            app: router(change(state)),
-            engine,
-            origin: config.allowed_origins()[0].clone(),
-            dir,
-        }
-    }
-
-    fn closed(self) -> tempfile::TempDir {
-        let Self {
-            dir, app, engine, ..
-        } = self;
-        drop(app);
-        engine.close();
-        dir
+        Self::serve(dir, dirs, config, |state| {
+            change(state.with_public_budget(budget, Duration::from_secs(60)))
+        })
     }
 
     /// The same home served again, at `config`.
     fn restarted(self, config: &HostConfig) -> Self {
-        Self::over(self.closed(), config)
+        Self::over(self.close(), config)
     }
 
     /// A home whose owner linked `OWNER` at `provider`, and the browser that did it.
@@ -156,57 +113,18 @@ impl Home {
         (home, owner)
     }
 
-    fn store(&self) -> PairingStore {
-        PairingStore::open(&self.dirs().browser_db()).unwrap()
-    }
-
-    async fn send(
-        &self,
-        from: [u8; 4],
-        method: &str,
-        path: &str,
-        body: &str,
-        headers: &[(&str, &str)],
-    ) -> Response {
-        let mut request = Request::builder().method(method).uri(path);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        if !headers.iter().any(|(name, _)| *name == "host") {
-            request = request.header("host", self.origin.split_once("://").unwrap().1);
-        }
-        let mut request = request.body(Body::from(body.to_owned())).unwrap();
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from((from, 40_000))));
-        self.app.clone().oneshot(request).await.unwrap()
-    }
-
-    /// As the page of `browser` asks: from the same site, so it sends its session.
     async fn page(&self, browser: &Browser, method: &str, path: &str, body: Value) -> Response {
-        let cookie = browser.session.clone().unwrap_or_default();
-        let headers = [
-            ("cookie", cookie.as_str()),
-            ("origin", self.origin.as_str()),
-            ("x-bosco-request", "1"),
-        ];
         let body = if body.is_null() {
             String::new()
         } else {
             body.to_string()
         };
-        self.send(HERE, method, path, &body, &headers).await
+        self.owner(browser, method, path, &body).await
     }
 
     async fn pair(&self) -> Browser {
-        let code = json!({"code": self.store().mint_code(now_ms()).unwrap()});
-        let nobody = Browser::default();
-        let paired = self
-            .page(&nobody, "POST", "/api/v1/pair/exchange", code)
-            .await;
-        assert_eq!(paired.status(), StatusCode::NO_CONTENT);
         Browser {
-            session: set_cookie(&paired, "bosco_session"),
+            session: Some(self.pair_with(&self.code(), None).await),
             request: None,
         }
     }
@@ -259,18 +177,6 @@ impl Home {
     async fn sign_in(&self, browser: &mut Browser, provider: &Provider, subject: &str) -> String {
         let location = self.depart(browser, START, Value::Null).await;
         self.finish(browser, provider, &location, subject).await
-    }
-
-    async fn signed_in(&self, browser: &Browser) -> bool {
-        let session = self
-            .page(browser, "GET", "/api/v1/session", Value::Null)
-            .await;
-        session.status() == StatusCode::OK
-    }
-
-    async fn devices(&self, browser: &Browser) -> Vec<Value> {
-        let listed = self.page(browser, "GET", DEVICES, Value::Null).await;
-        json_of(listed).await["devices"].as_array().unwrap().clone()
     }
 
     async fn ways(&self) -> Value {
@@ -356,21 +262,6 @@ fn outcome(response: &Response) -> String {
         .to_owned()
 }
 
-async fn text(response: Response) -> String {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-async fn json_of(response: Response) -> Value {
-    serde_json::from_str(&text(response).await).unwrap()
-}
-
-async fn assert_code(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.status(), status, "{code}");
-    assert!(response.headers().get(header::SET_COOKIE).is_none());
-    assert_eq!(json_of(response).await["code"], code);
-}
-
 /// The answer names the current password as what is missing.
 async fn assert_current_missing(response: Response) {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -441,7 +332,7 @@ async fn the_settings_open_nothing_and_the_secret_goes_to_the_vault() {
     let nobody = Browser::default();
     let start = home.page(&nobody, "POST", START, Value::Null).await;
     assert_code(start, StatusCode::NOT_FOUND, "not_found").await;
-    let dirs = home.dirs();
+    let dirs = &home.dirs;
     let kept = secrets::get(&dirs.config_dir, VAULT_NAME).unwrap();
     assert!(kept.unwrap().contains(SECRET));
     for folder in [&dirs.data_dir, &dirs.config_dir] {
@@ -964,7 +855,7 @@ async fn turning_it_off_closes_that_way_only() {
     assert_eq!(json_of(off).await, json!({"secret_left": false}));
     let ways = json!([{"kind": "link"}, {"kind": "password"}]);
     assert_eq!(home.ways().await, ways);
-    let kept = secrets::get(&home.dirs().config_dir, VAULT_NAME).unwrap();
+    let kept = secrets::get(&home.dirs.config_dir, VAULT_NAME).unwrap();
     assert_eq!(kept, None);
     assert!(home.signed_in(&phone).await && home.signed_in(&owner).await);
     let start = home.page(&phone, "POST", START, Value::Null).await;
@@ -1143,7 +1034,7 @@ async fn tries_at_the_provider_have_a_budget_of_their_own() {
     let provider = Provider::start().await;
     let (home, owner) = Home::linked(&provider).await;
     home.password_on(&owner).await;
-    let home = Home::with_budget(home.closed(), &loopback(), 5);
+    let home = Home::with_budget(home.close(), &loopback(), 5);
     let before = provider.requests().len();
     let nobody = Browser::default();
     for _ in 0..5 {
@@ -1167,7 +1058,7 @@ async fn without_its_secret_this_way_is_off_with_a_reason() {
     let health = home.health().await;
     assert_eq!(health["oidc_sign_in"], true);
     assert_eq!(health["oidc_problem"], Value::Null);
-    let config_dir = home.dirs().config_dir;
+    let config_dir = home.dirs.config_dir.clone();
     let nowhere = home.dir.path().join("nowhere");
     let closed = async |problem: &str| {
         assert_eq!(home.ways().await, link_only());
@@ -1248,7 +1139,7 @@ async fn a_restored_home_keeps_the_linked_identity() {
         assert!(!holds(&std::fs::read(backup.join(file)).unwrap(), SECRET));
     }
     let restored = Home::over(target, &loopback());
-    vault::set_key_file_for(&restored.dirs().config_dir, Some(&key));
+    vault::set_key_file_for(&restored.dirs.config_dir, Some(&key));
     assert_eq!(restored.health().await["oidc_sign_in"], true);
     assert!(!restored.signed_in(&owner).await);
     assert_eq!(restored.ways().await, link_and_oidc());
@@ -1299,7 +1190,7 @@ async fn nothing_private_is_answered_or_logged() {
 
 /// Changes the stored settings alone, as when the vault and the database come from two moments.
 fn stored_client(home: &Home, client_id: &str) {
-    let changed = Connection::open(home.dirs().browser_db())
+    let changed = Connection::open(home.dirs.browser_db())
         .unwrap()
         .execute("UPDATE oidc_provider SET client_id = ?1", [client_id])
         .unwrap();
@@ -1330,11 +1221,11 @@ async fn a_secret_serves_only_the_client_it_was_given_for() {
     let other = Home::new();
     let owner = other.pair().await;
     other.save(&owner, settings(&elsewhere)).await;
-    let own = secrets::get(&home.dirs().config_dir, VAULT_NAME).unwrap();
-    let foreign = secrets::get(&other.dirs().config_dir, VAULT_NAME).unwrap();
-    secrets::set(&home.dirs().config_dir, VAULT_NAME, &foreign.unwrap()).unwrap();
+    let own = secrets::get(&home.dirs.config_dir, VAULT_NAME).unwrap();
+    let foreign = secrets::get(&other.dirs.config_dir, VAULT_NAME).unwrap();
+    secrets::set(&home.dirs.config_dir, VAULT_NAME, &foreign.unwrap()).unwrap();
     assert_eq!(home.ways().await, link_only());
-    secrets::set(&home.dirs().config_dir, VAULT_NAME, &own.unwrap()).unwrap();
+    secrets::set(&home.dirs.config_dir, VAULT_NAME, &own.unwrap()).unwrap();
     assert_eq!(home.ways().await, link_and_oidc());
 
     // The secret of another client, stored while a sign-in is under way.
@@ -1343,10 +1234,10 @@ async fn a_secret_serves_only_the_client_it_was_given_for() {
     let mut settings = settings(&provider);
     settings["client_id"] = json!("another");
     other.save(&elsewhere, settings).await;
-    let foreign = secrets::get(&other.dirs().config_dir, VAULT_NAME).unwrap();
+    let foreign = secrets::get(&other.dirs.config_dir, VAULT_NAME).unwrap();
     let mut phone = Browser::default();
     let location = home.depart(&mut phone, START, Value::Null).await;
-    secrets::set(&home.dirs().config_dir, VAULT_NAME, &foreign.unwrap()).unwrap();
+    secrets::set(&home.dirs.config_dir, VAULT_NAME, &foreign.unwrap()).unwrap();
     let asked = provider.requests().len();
     let said = home.finish(&mut phone, &provider, &location, OWNER).await;
     assert_eq!(said, "closed");
@@ -1557,7 +1448,7 @@ async fn with_authentication_off_this_way_is_frozen() {
     let asked = provider.requests().len();
     let mut home = home;
     for config in [loopback(), config("203.0.113.5:8711", None)] {
-        home = Home::hosted(home.closed(), &config, 1000, |state| {
+        home = Home::hosted(home.close(), &config, 1000, |state| {
             state.without_authentication(&config).unwrap()
         });
         assert_eq!(home.ways().await, json!([]));

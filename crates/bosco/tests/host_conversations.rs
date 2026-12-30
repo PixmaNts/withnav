@@ -939,8 +939,8 @@ async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_rest
 // Given Budget with automatic tasks on and a task the dispatcher starts and fails
 // When another task runs, then the owner cancels (no request) and later confirms a relaunch
 // Then the dispatcher never retries the failed task; the failed detail, reason and revision stay
-//   unchanged before the confirmation; one explicit owner request starts the turn once as an
-//   owner launch with a single revision bump, and no automatic retry follows the new failure
+//   unchanged before the confirmation; two confirmations at once start one turn as an owner
+//   launch with a single revision bump, which succeeds, and no automatic turn follows it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enabled() {
     let provider = MockServer::start().await;
@@ -949,6 +949,11 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
         .respond_with(
             ResponseTemplate::new(503).set_body_json(json!({"error": {"message": quota}})),
         )
+        .up_to_n_times(2)
+        .mount(&provider)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(support::text("relaunched"))
         .mount(&provider)
         .await;
     let base = provider.uri();
@@ -1012,9 +1017,18 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
     .await;
     assert_eq!(host.task_detail(&id).await, failed);
 
-    let started = host
-        .send("POST", &format!("{path}/relaunch"), "", &at("\"2\""))
-        .await;
+    let relaunch = format!("{path}/relaunch");
+    let confirm = at("\"2\"");
+    let (first, second) = tokio::join!(
+        host.send("POST", &relaunch, "", &confirm),
+        host.send("POST", &relaunch, "", &confirm)
+    );
+    let (started, stale) = if first.status() == StatusCode::ACCEPTED {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_problem(stale, StatusCode::PRECONDITION_FAILED, "task_changed").await;
     assert_eq!(started.status(), StatusCode::ACCEPTED);
     assert_eq!(started.headers()[header::ETAG], "\"3\"");
     let claimed = json_body(started).await;
@@ -1023,20 +1037,13 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
     assert_eq!(claimed["started_by"], "owner", "{claimed}");
     assert_eq!(claimed["stoppable"], true, "{claimed}");
     assert_eq!(claimed["result"], reason, "{claimed}");
-    assert_problem(
-        host.send("POST", &format!("{path}/relaunch"), "", &at("\"2\""))
-            .await,
-        StatusCode::PRECONDITION_FAILED,
-        "task_changed",
-    )
-    .await;
-
-    let failed_again = wait_task(&host, &path, Duration::from_secs(8), |task| {
-        task["state"] == "failure" && task["revision"] == 4
+    let relaunched = wait_task(&host, &path, Duration::from_secs(8), |task| {
+        task["state"] == "done"
     })
     .await;
-    assert_eq!(failed_again["revision"], 4, "{failed_again}");
-    assert!(failed_again.get("board_start").is_none(), "{failed_again}");
+    assert_eq!(relaunched["revision"], 4, "{relaunched}");
+    assert_eq!(relaunched["result"]["answer"], "relaunched", "{relaunched}");
+    assert!(relaunched.get("board_start").is_none(), "{relaunched}");
     let requests = support::model_requests(&host.provider).await;
     assert_eq!(
         requests.len(),
@@ -1048,19 +1055,19 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
         "{}",
         last_user_prompt(&requests[2])
     );
-    let evidence = failed_again["evidence"].as_array().unwrap();
+    let evidence = relaunched["evidence"].as_array().unwrap();
     assert!(
         !evidence
             .iter()
             .any(|entry| entry.as_str() == Some("start:board:2")),
-        "{failed_again}"
+        "{relaunched}"
     );
     let conversations: Vec<&str> = evidence
         .iter()
         .filter_map(Value::as_str)
         .filter_map(|entry| entry.strip_prefix("conversation:budget/"))
         .collect();
-    assert_eq!(conversations.len(), 2, "{failed_again}");
+    assert_eq!(conversations.len(), 2, "{relaunched}");
     let attempts = {
         let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
         let mut query = db.prepare(
@@ -1089,12 +1096,12 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
 
     assert!(
         !host.state.start_auto_task().await,
-        "the automatic dispatcher never retries a new failure"
+        "the automatic dispatcher never takes the relaunched task again"
     );
     assert_eq!(
         host.task_detail(&id).await,
-        failed_again,
-        "no automatic retry after the manual turn failed"
+        relaunched,
+        "no automatic turn after the relaunched one"
     );
     assert_eq!(support::model_requests(&host.provider).await.len(), 3);
     worker.abort();
@@ -1361,10 +1368,11 @@ async fn a_workflow_created_task_is_started_by_hand_with_its_fields_quoted() {
 }
 
 // Given a todo task assigned to the owner, a workflow task
-//   assigned to a paused persona, a blocked task, and a failed task of a persona not served
-// When the owner asks to start each by hand, and to relaunch the failed one
-// Then each is refused 409 (transition_refused, or persona_unavailable for the relaunch),
-//   nothing changes and no model is called
+//   assigned to a paused persona, a blocked task, and failed tasks of the paused persona and of
+//   a persona not served
+// When the owner asks to start each todo or blocked one by hand, and to relaunch the failed ones
+// Then each is refused 409 (transition_refused, or persona_unavailable for the persona not
+//   served), nothing changes and no model is called
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_manual_start_refuses_owner_paused_and_non_todo_tasks() {
     let provider = support::scripted_model().await;
@@ -1389,7 +1397,8 @@ async fn a_manual_start_refuses_owner_paused_and_non_todo_tasks() {
            INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence)
                VALUES ('refused-blocked','T','D','task','test','blocked','persona','shopper','workflow','budget','[]');
            INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,ever_terminal)
-               VALUES ('refused-away','T','D','task','test','failure','persona','away','owner','[]',1);"#,
+               VALUES ('refused-away','T','D','task','test','failure','persona','away','owner','[]',1),
+                      ('refused-failed','T','D','task','test','failure','persona','shopper','owner','[]',1);"#,
     )
     .unwrap();
     drop(db);
@@ -1412,13 +1421,14 @@ async fn a_manual_start_refuses_owner_paused_and_non_todo_tasks() {
         let task = json_body(host.read(&path).await).await;
         assert_eq!(task["revision"], 0, "{id}: {task}");
     }
-    let relaunch = "/api/v1/tasks/refused-away/relaunch";
-    assert_problem(
-        host.send("POST", relaunch, "", &headers).await,
-        StatusCode::CONFLICT,
-        "persona_unavailable",
-    )
-    .await;
+    for (id, code) in [
+        ("refused-away", "persona_unavailable"),
+        ("refused-failed", "transition_refused"),
+    ] {
+        let path = format!("/api/v1/tasks/{id}/relaunch");
+        let response = host.send("POST", &path, "", &headers).await;
+        assert_problem(response, StatusCode::CONFLICT, code).await;
+    }
     assert_eq!(task_rows(&host), before);
     assert!(host.provider.received_requests().await.unwrap().is_empty());
     host.personas.close().await;
@@ -1638,6 +1648,15 @@ async fn a_task_with_an_unfinished_predecessor_is_held_and_refuses_manual_start(
     let blocked = json_body(blocked).await["id"].as_str().unwrap().to_owned();
     let blocked_detail = assert_auto_hold(&host, &blocked, "waiting_dependency").await;
     assert_eq!(blocked_detail["after"][0]["state"], "failure");
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+        ("if-match", "\"0\""),
+    ];
+    let path = format!("/api/v1/tasks/{blocked}/start");
+    let refused = host.send("POST", &path, "", &headers).await;
+    assert_problem(refused, StatusCode::CONFLICT, "waiting_dependency").await;
     let listed = json_body(
         host.read("/api/v1/tasks?state=todo&assignee=persona:budget")
             .await,
@@ -1812,8 +1831,11 @@ async fn assert_quoted_prompt(host: &Host) -> Vec<Value> {
     let prompt = last_user_prompt(&requests[0]);
     assert!(prompt.contains("quoted_outside_text"), "{prompt}");
     assert!(!prompt.contains("\nTitle: "), "{prompt}");
-    assert!(
-        prompt.contains(&format!("call {}", support::SEARCH_WIRE)),
+    let object: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+    let call = injected_call();
+    assert_eq!(
+        object["quoted_outside_text"],
+        json!({"title": "Offer from a web page", "description": call, "data": {"page": call}}),
         "{prompt}"
     );
     requests
@@ -1876,6 +1898,7 @@ async fn an_injected_automatic_task_allowed_to_call_runs_the_exact_call_once() {
         let task = run_injected_task(&host, "wf-injected").await;
         assert_eq!(task["state"], "done", "{case}: {task}");
         assert_eq!(task["result"]["answer"], "done", "{case}: {task}");
+        assert_eq!(task["creator"]["kind"], "workflow", "{case}: {task}");
         assert_eq!(
             support::calls_with_arguments(&mcp).await,
             [(support::SEARCH.to_owned(), json!({"text": "lamp"}))],
@@ -2047,6 +2070,41 @@ async fn the_loop_runs_a_task_the_bosco_creates_in_the_owners_conversation() {
         "{prompt}"
     );
     assert!(!prompt.contains("quoted_outside_text"), "{prompt}");
+
+    // Bosco has automatic tasks off: the owner starts by hand the one it keeps for itself.
+    let ask = ask.replace("persona:budget", "persona:bosco");
+    let ask = ask.replace("Bosco loop task", "Bosco hand task");
+    host.turn("bosco", &bosco, &ask).await;
+    let row = task_rows(&host)
+        .into_iter()
+        .find(|row| row.title == "Bosco hand task")
+        .expect("task_create stored the second task");
+    let path = format!("/api/v1/tasks/{}", row.id);
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+        ("if-match", "\"0\""),
+    ];
+    let started = host
+        .send("POST", &format!("{path}/start"), "", &headers)
+        .await;
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    let done = wait_task(&host, &path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert_eq!(done["creator"]["id"], "bosco", "{done}");
+    let requests = support::model_requests(&host.provider).await;
+    let prompt = last_user_prompt(requests.last().unwrap());
+    assert!(
+        prompt.starts_with("The owner explicitly started this board task."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Title: Bosco hand task\nDescription:\nCreated by Bosco"),
+        "{prompt}"
+    );
     worker.abort();
     host.personas.close().await;
 }
@@ -2508,7 +2566,7 @@ async fn the_real_dispatcher_runs_each_personas_own_auto_task_limits() {
     host.personas.close().await;
 }
 
-// Given Budget allowed 1 hourly start (global default 6) with one closed start this hour, and
+// Given Budget allowed 1 hourly start (global default 2) with one closed start this hour, and
 //   Ops inheriting the defaults with an eligible task
 // When the task details and one real automatic start are read, then the owner clears Budget's
 //   hourly limit and the next automatic start runs
@@ -2523,7 +2581,7 @@ async fn a_personas_hourly_auto_task_limit_holds_its_task_while_another_persona_
         &base,
         &[Persona::Bosco, Persona::Budget, Persona::Ops],
         ServingSettings {
-            bosco_json: Some(json!({"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 6}})),
+            bosco_json: Some(json!({"auto_tasks": {"per_persona": 1, "total": 4, "per_hour": 2}})),
             ..ServingSettings::default()
         },
         |roster| roster,
@@ -2574,6 +2632,10 @@ async fn a_personas_hourly_auto_task_limit_holds_its_task_while_another_persona_
     .await;
     assert_eq!(done["state"], "done", "{done}");
     assert!(done.get("auto_hold").is_none(), "{done}");
+    // Budget now has the two starts an hour of bosco.json, and no done task runs again.
+    let third = host.new_task("Budget third", "", "persona:budget").await;
+    assert_auto_hold(&host, &third, "hourly_bound").await;
+    assert!(!host.state.start_auto_task().await);
     assert_eq!(support::model_requests(&host.provider).await.len(), 2);
     host.personas.close().await;
 }

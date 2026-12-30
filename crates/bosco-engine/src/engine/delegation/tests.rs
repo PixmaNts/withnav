@@ -1011,7 +1011,7 @@ async fn every_end_of_an_automatic_task_keeps_its_board_start_mark() {
             "cancelled" => {
                 let cancelled = DelegationEnd::Cancelled {
                     reason: "stopped".into(),
-                    evidence: vec![],
+                    evidence: vec!["conversation:shopper/one".into()],
                 };
                 engine
                     .close_delegated_task(&id, &lock, started.generation, cancelled)
@@ -1034,7 +1034,12 @@ async fn every_end_of_an_automatic_task_keeps_its_board_start_mark() {
         };
         assert_eq!(ended.item.state, state, "{end}");
         assert_eq!(ended.item.revision, started.task.item.revision + 1, "{end}");
-        assert_eq!(ended.evidence, ["start:board:1"], "{end}");
+        let traces: &[&str] = if end == "cancelled" {
+            &["start:board:1", "conversation:shopper/one"]
+        } else {
+            &["start:board:1"]
+        };
+        assert_eq!(ended.evidence, traces, "{end}");
         let ended = serde_json::to_value(&ended).unwrap();
         assert_eq!(ended["board_start"], json!(1), "{end}: {ended}");
     }
@@ -1315,13 +1320,14 @@ async fn the_per_hour_bound_holds_until_the_clock_passes_the_hour() {
     );
 }
 
-// Given an older todo task for Budget and a newer one for Shopper
+// Given an older marked workflow task for Budget and a newer owner task for Shopper
 // When one automatic claim is made listing Shopper before Budget
 // Then the older Budget task starts and only Budget has usage this hour
 #[tokio::test]
 async fn the_oldest_task_across_personas_starts_first() {
     let (_dir, _clock, engine) = auto_engine();
-    let older = owner_todo(&engine, "budget", "Older").await;
+    workflow_task(&engine, "older", "budget", "todo", true).await;
+    let older = "older".to_owned();
     let newer = owner_todo(&engine, "shopper", "Newer").await;
     let (_, started) = auto_claim(&engine, &["shopper", "budget"], 1, 4, 6, "one")
         .await

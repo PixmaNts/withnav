@@ -582,18 +582,19 @@ pub(super) async fn authorize_bound(
             Verdict::Run { .. } => {}
         }
     }
-    // A call that may already have been made is held as a loop is: asked once, never under a
-    // saved rule nor by a review.
-    if !matches!(decision.verdict, Verdict::Deny { .. })
-        && let Some(reason) = actor
+    // A call that may already have been made is the Captain's to allow, whatever allows it: no
+    // saved rule nor review answers for him.
+    let doubt = match decision.verdict {
+        Verdict::Deny { .. } => None,
+        _ => actor
             .host
             .gate
             .as_ref()
-            .and_then(|gate| gate.doubt(&actor.permission_session, &call.name, &call.args))
-    {
-        decision.trace.doom_loop = true;
+            .and_then(|gate| gate.doubt(&actor.permission_session, &call.name, &call.args)),
+    };
+    if let Some(reason) = &doubt {
         decision.verdict = Verdict::AskCaptain {
-            reason,
+            reason: reason.clone(),
             always: Vec::new(),
         };
     }
@@ -676,12 +677,16 @@ pub(super) async fn authorize_bound(
             // The scores behind the question, so that the card explains itself.
             request.reason = match flow_trace(&decision)
                 .map(|trace| decisions::trace_summary(&trace))
-                .filter(|scores| !scores.is_empty() && !decision.trace.doom_loop)
+                .filter(|scores| !scores.is_empty())
             {
                 Some(scores) => format!("{reason} (scores: {scores})"),
                 None => reason,
             };
             request.requires_captain = actor.permission_store.is_none() || !bypassable(&decision);
+            if let Some(doubt) = doubt {
+                request.reason = doubt;
+                request.requires_captain = true;
+            }
             // A host whose gate would refuse to save this call's rules offers no "Always": the
             // card allows the one call.
             let always = if !always.is_empty()

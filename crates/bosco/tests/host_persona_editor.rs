@@ -3623,6 +3623,58 @@ async fn a_send_with_no_answer_asks_before_it_leaves_again() {
     host.personas.close().await;
 }
 
+// Given a tool that may act, allowed by a written rule, and a server that refuses the call for its
+//   token, which has expired, before running it
+// When the owner's conversation makes that call, then the same one again
+// Then nothing was done: the model reads no doubt and the owner is asked nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_refused_for_its_token_leaves_no_doubt() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer"))
+        .with_priority(1)
+        .mount(&mcp)
+        .await;
+    let host = reaching_shopper(&mcp, support::scripted_model().await).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let id = host.create("shopper").await;
+    let send = format!("call {} un", support::SEARCH_WIRE);
+    for _ in 0..2 {
+        let cursor = service
+            .session_summary(id.parse().unwrap())
+            .await
+            .unwrap()
+            .current_seq;
+        let sent = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": send}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let events = host.until_turn_end("shopper", &id, cursor).await;
+        let asked = events.iter().any(|e| e["kind"] == "permission.requested");
+        assert!(!asked, "{events:?}");
+    }
+    let requests = support::model_requests(&host.provider).await;
+    let read = tool_result(requests.last().unwrap());
+    assert!(!read.contains("may have been done"), "{read}");
+    host.personas.close().await;
+}
+
 // Given a scheduled task whose model calls a tool its server declares as only reading
 // When the server leaves its first call without an answer, or every one
 // Then the call leaves again by itself, three times at most; the task is done, notes a read, and

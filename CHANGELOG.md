@@ -10,7 +10,8 @@ requests land in `develop`.
 
 - **Bosco**: a tool call that may have acted and got no answer is no longer made again without you. The
   persona reads that it may have been done; if it makes the same call again in that conversation, Bosco
-  asks you, even under « Toujours autoriser ». Until Bosco restarts.
+  asks you, even under « Toujours autoriser ». Until Bosco restarts. A call its server refuses for an
+  expired or missing token (HTTP 401/403) ran nothing and counts as not sent.
 
 ## [0.16.1] - 2026-12-30
 

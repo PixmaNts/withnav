@@ -979,7 +979,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Runs are
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
   the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
-  tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
+  tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (in `local.rs` when it
   stays in the home), its static checks in `bosco-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
   A run cut short is read in this order: `store/claim/` (a run is taken under a lease, and

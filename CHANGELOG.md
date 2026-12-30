@@ -63,6 +63,8 @@ requests land in `develop`.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
   An app's call that got no answer says so too.
+- nav web and Bosco: the permission card of a `write` or an `edit` shows the whole text to be written
+  or replaced instead of cutting it after 40 lines, and says when an edit replaces every occurrence.
 
 ## [0.16.1] - 2026-12-30
 

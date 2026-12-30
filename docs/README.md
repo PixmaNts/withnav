@@ -51,6 +51,7 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 | [`architecture/v1/`](architecture/v1/README.md) | Which modular workspace could the code become? | maintainer | target design of November 2026, future not decided |
 | [`design/`](design/) | What is the brand: names of the crew, colours, logos? Open `WithNav Brand.dc.html` through a local web server. | contributor, maintainer | current |
 | [`agents/`](agents/) | How do AI agents use the issue tracker, the labels and the vocabulary? | contributor (AI agents), maintainer | current |
+| [`essais/plan.md`](essais/plan.md) | How is the VS Code side panel with nav web's screen tried out, case by case? (In French.) | contributor | specification |
 
 ## Decisions
 

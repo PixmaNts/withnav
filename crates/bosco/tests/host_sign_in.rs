@@ -2,29 +2,27 @@
 //! turning it off, and what a home that never turned it on answers. Through the router, as a
 //! browser or a script reaches it. Clocks are paused, so that waits are measured and not slept.
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
 use bosco::BoscoDirs;
-use bosco::pairing::{PairingStore, SESSION_TTL};
-use bosco::web::{HostConfig, HostState, router};
-use bosco_engine::Engine;
-use http_body_util::BodyExt;
+use bosco::pairing::SESSION_TTL;
+use bosco::web::{HostConfig, HostState};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
-use tower::ServiceExt;
 
+#[path = "support/host.rs"]
+mod host;
 #[path = "support/logs.rs"]
 mod logs;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-const ORIGIN: &str = "http://127.0.0.1:8711";
+use host::{
+    HERE, Home, ORIGIN, TOKEN, assert_code, config, cookie_of, json_of, loopback, now_ms, text,
+};
+
 const WAYS: &str = "/api/v1/sign-in";
 const SIGN_IN: &str = "/api/v1/sign-in/password";
 const ADMIN: &str = "/api/v1/admin/sign-in";
@@ -36,66 +34,29 @@ const OTHER: &str = "another marker phrase";
 /// The longest a try may be held back.
 const CAP: Duration = Duration::from_secs(4);
 
-/// The directories of a test home whose database and settings sit at `root`.
-fn host_dirs(root: &std::path::Path) -> BoscoDirs {
-    let mut dirs = BoscoDirs::under(root).unwrap();
-    dirs.data_dir = root.to_path_buf();
-    dirs.config_dir = root.join("config");
-    dirs
-}
-
-fn now_ms() -> i64 {
-    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
-}
-
-fn config(listen: &str, public_origin: Option<&str>) -> HostConfig {
-    HostConfig {
-        listen: listen.parse().unwrap(),
-        public_origin: public_origin.map(str::to_owned),
-    }
-}
-
-struct Home {
-    dir: tempfile::TempDir,
-    app: axum::Router,
-    engine: Engine,
-    origin: String,
-}
-
 impl Home {
     fn new() -> Self {
-        Self::over(
-            tempfile::tempdir().unwrap(),
-            &config("127.0.0.1:8711", None),
-        )
+        Self::over(tempfile::tempdir().unwrap(), &loopback())
     }
 
     fn over(dir: tempfile::TempDir, config: &HostConfig) -> Self {
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        let state = HostState::new(
-            engine.clone(),
-            dir.path().join("browser.db"),
-            TOKEN.into(),
-            config,
-        )
-        .unwrap()
-        .with_bosco_dirs(&host_dirs(dir.path()));
-        Self {
-            app: router(state),
-            engine,
-            origin: config.allowed_origins()[0].clone(),
-            dir,
-        }
+        Self::hosted(dir, config, |state| state)
+    }
+
+    /// Its database and settings sit at the root of `dir`.
+    fn hosted(
+        dir: tempfile::TempDir,
+        config: &HostConfig,
+        change: impl FnOnce(HostState) -> HostState,
+    ) -> Self {
+        let mut dirs = BoscoDirs::under(dir.path()).unwrap();
+        dirs.data_dir = dir.path().to_path_buf();
+        Self::serve(dir, dirs, config, change)
     }
 
     /// The same home served again, at `config`.
     fn restarted(self, config: &HostConfig) -> Self {
-        let Self {
-            dir, app, engine, ..
-        } = self;
-        drop(app);
-        engine.close();
-        Self::over(dir, config)
+        Self::over(self.close(), config)
     }
 
     /// A home with the password on, set up from a browser paired by the terminal's link.
@@ -107,43 +68,6 @@ impl Home {
             .await;
         assert_eq!(on.status(), StatusCode::OK);
         (home, owner)
-    }
-
-    fn store(&self) -> PairingStore {
-        PairingStore::open(&self.dir.path().join("browser.db")).unwrap()
-    }
-
-    async fn send(
-        &self,
-        from: [u8; 4],
-        method: &str,
-        path: &str,
-        body: &str,
-        headers: &[(&str, &str)],
-    ) -> Response {
-        let mut request = Request::builder().method(method).uri(path);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        // As a browser at the home's own address, unless the test names another one.
-        if !headers.iter().any(|(name, _)| *name == "host") {
-            request = request.header("host", self.origin.split_once("://").unwrap().1);
-        }
-        let mut request = request.body(Body::from(body.to_owned())).unwrap();
-        request
-            .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from((from, 40_000))));
-        self.app.clone().oneshot(request).await.unwrap()
-    }
-
-    async fn owner(&self, cookie: &str, method: &str, path: &str, body: &str) -> Response {
-        let headers = [
-            ("cookie", cookie),
-            ("origin", self.origin.as_str()),
-            ("x-bosco-request", "1"),
-        ];
-        self.send([127, 0, 0, 1], method, path, body, &headers)
-            .await
     }
 
     async fn set(&self, cookie: &str, account: Value) -> Response {
@@ -162,26 +86,12 @@ impl Home {
     }
 
     async fn sign_in(&self, email: &str, password: &str) -> Response {
-        self.sign_in_from([127, 0, 0, 1], email, password).await
-    }
-
-    async fn exchange(&self, code: &str) -> Response {
-        let body = json!({ "code": code }).to_string();
-        let origin = [("origin", self.origin.as_str())];
-        self.send(
-            [127, 0, 0, 1],
-            "POST",
-            "/api/v1/pair/exchange",
-            &body,
-            &origin,
-        )
-        .await
+        self.sign_in_from(HERE, email, password).await
     }
 
     /// Pairs a browser with the terminal's link.
     async fn pair(&self) -> String {
-        let code = self.store().mint_code(now_ms()).unwrap();
-        cookie_of(&self.exchange(&code).await)
+        self.pair_with(&self.code(), None).await
     }
 
     /// Pairs a browser with a link made by the browser holding `cookie`.
@@ -190,63 +100,22 @@ impl Home {
             .owner(cookie, "POST", "/api/v1/admin/devices/links", "")
             .await;
         assert_eq!(link.status(), StatusCode::CREATED);
-        let code = body(link).await["code"].as_str().unwrap().to_owned();
-        cookie_of(&self.exchange(&code).await)
-    }
-
-    async fn signed_in(&self, cookie: &str) -> bool {
-        let headers = [("cookie", cookie)];
-        match self
-            .send([127, 0, 0, 1], "GET", "/api/v1/session", "", &headers)
-            .await
-            .status()
-        {
-            StatusCode::OK => true,
-            StatusCode::UNAUTHORIZED => false,
-            other => panic!("unexpected status {other}"),
-        }
-    }
-
-    async fn devices(&self, cookie: &str) -> Vec<Value> {
-        let listed = self.owner(cookie, "GET", "/api/v1/admin/devices", "").await;
-        assert_eq!(listed.status(), StatusCode::OK);
-        body(listed).await["devices"].as_array().unwrap().clone()
+        let code = json_of(link).await["code"].as_str().unwrap().to_owned();
+        self.pair_with(&code, None).await
     }
 
     async fn ways(&self) -> Value {
-        let ways = self.send([127, 0, 0, 1], "GET", WAYS, "", &[]).await;
+        let ways = self.send(HERE, "GET", WAYS, "", &[]).await;
         assert_eq!(ways.status(), StatusCode::OK);
         assert_eq!(ways.headers()[header::CACHE_CONTROL], "no-store");
-        body(ways).await
+        json_of(ways).await
     }
 
     async fn admin(&self, cookie: &str) -> Value {
         let state = self.owner(cookie, "GET", ADMIN, "").await;
         assert_eq!(state.status(), StatusCode::OK);
-        body(state).await
+        json_of(state).await
     }
-}
-
-/// The `Cookie` header of a browser just signed in.
-fn cookie_of(response: &Response) -> String {
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
-    cookie.split_once("; ").unwrap().0.to_owned()
-}
-
-async fn text(response: Response) -> String {
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-async fn body(response: Response) -> Value {
-    serde_json::from_str(&text(response).await).unwrap()
-}
-
-async fn assert_code(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.status(), status, "{code}");
-    assert!(response.headers().get(header::SET_COOKIE).is_none());
-    assert_eq!(body(response).await["code"], code);
 }
 
 fn only_link() -> Value {
@@ -268,7 +137,7 @@ async fn off_by_default_nobody_signs_in_with_a_password() {
     assert_eq!(home.admin(&owner).await["password"]["on"], false);
     let refused = home.sign_in(EMAIL, PASSWORD).await;
     assert_code(refused, StatusCode::NOT_FOUND, "not_found").await;
-    let empty = home.send([127, 0, 0, 1], "POST", SIGN_IN, "", &[]).await;
+    let empty = home.send(HERE, "POST", SIGN_IN, "", &[]).await;
     assert_code(empty, StatusCode::NOT_FOUND, "not_found").await;
     assert_eq!(home.devices(&owner).await.len(), 1);
 }
@@ -500,13 +369,13 @@ async fn an_account_outside_the_limits_is_refused() {
             .set(&owner, json!({"email": email, "password": password}))
             .await;
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let problem = body(refused).await;
+        let problem = json_of(refused).await;
         assert_eq!(problem["code"], "invalid");
         assert_eq!(problem["errors"][0]["path"], path, "{email} {password:.20}");
         assert_eq!(problem["errors"][0]["code"], code, "{email} {password:.20}");
     }
     let no_email = home.set(&owner, json!({"password": PASSWORD})).await;
-    assert_eq!(body(no_email).await["errors"][0]["path"], "/email");
+    assert_eq!(json_of(no_email).await["errors"][0]["path"], "/email");
     for malformed in ["", "[]", r#"{"email":"a@b","password":"x","more":1}"#] {
         let refused = home.owner(&owner, "PUT", ACCOUNT, malformed).await;
         assert_code(refused, StatusCode::BAD_REQUEST, "malformed").await;
@@ -552,7 +421,7 @@ async fn changing_the_password_asks_for_the_current_one() {
         );
         let missing = home.set(browser, json!({"password": OTHER})).await;
         assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let problem = body(missing).await;
+        let problem = json_of(missing).await;
         assert_eq!(problem["errors"][0]["path"], "/current_password");
         let wrong = home
             .set(
@@ -627,7 +496,7 @@ async fn the_terminals_right_serves_once_and_ends_after_ten_minutes() {
         ] {
             assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(
-                body(refused).await["errors"][0]["path"],
+                json_of(refused).await["errors"][0]["path"],
                 "/current_password"
             );
         }
@@ -692,14 +561,14 @@ async fn a_direct_visit_gets_the_link_only() {
     ];
     for host in direct {
         let headers = [&as_owner[..], &[("host", host)]].concat();
-        let state = body(home.send(from, "GET", ADMIN, "", &headers).await).await;
+        let state = json_of(home.send(from, "GET", ADMIN, "", &headers).await).await;
         assert_eq!(state["password"]["allowed_here"], false, "{host}");
         let refused = home.send(from, "PUT", ACCOUNT, &account, &headers).await;
         assert_code(refused, StatusCode::CONFLICT, "plain_http").await;
     }
     for host in ["bosco.example", "Bosco.Example:443"] {
         let headers = [&as_owner[..], &[("host", host)]].concat();
-        let state = body(home.send(from, "GET", ADMIN, "", &headers).await).await;
+        let state = json_of(home.send(from, "GET", ADMIN, "", &headers).await).await;
         assert_eq!(state["password"]["allowed_here"], true, "{host}");
     }
     let on = home.send(from, "PUT", ACCOUNT, &account, &as_owner).await;
@@ -708,7 +577,7 @@ async fn a_direct_visit_gets_the_link_only() {
     for host in direct {
         let host = ("host", host);
         let ways = home.send(from, "GET", WAYS, "", &[host]).await;
-        assert_eq!(body(ways).await, only_link(), "{host:?}");
+        assert_eq!(json_of(ways).await, only_link(), "{host:?}");
         for origin in ["http://192.168.1.5:8711", "https://bosco.example"] {
             let headers = [host, ("origin", origin)];
             let refused = home.send(from, "POST", SIGN_IN, &account, &headers).await;
@@ -721,7 +590,7 @@ async fn a_direct_visit_gets_the_link_only() {
     }
     let two = [("host", "bosco.example"), ("host", "192.168.1.5:8711")];
     let ways = home.send(from, "GET", WAYS, "", &two).await;
-    assert_eq!(body(ways).await, only_link());
+    assert_eq!(json_of(ways).await, only_link());
     assert_eq!(home.ways().await, link_and_password());
 }
 
@@ -731,38 +600,24 @@ async fn a_direct_visit_gets_the_link_only() {
 #[tokio::test(start_paused = true)]
 async fn password_tries_never_use_up_the_links_budget() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-    let config = config("127.0.0.1:8711", None);
-    let state = HostState::new(
-        engine.clone(),
-        dir.path().join("browser.db"),
-        TOKEN.into(),
-        &config,
-    )
-    .unwrap()
-    .with_bosco_dirs(&host_dirs(dir.path()))
-    .with_public_budget(3, Duration::from_secs(60));
-    let home = Home {
-        app: router(state),
-        engine,
-        origin: ORIGIN.into(),
-        dir,
-    };
+    let home = Home::hosted(dir, &loopback(), |state| {
+        state.with_public_budget(3, Duration::from_secs(60))
+    });
     for _ in 0..3 {
         let off = home.sign_in(EMAIL, OTHER).await;
         assert_eq!(off.status(), StatusCode::NOT_FOUND);
     }
     let over = home.sign_in(EMAIL, OTHER).await;
     assert_code(over, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
-    let page = home.send([127, 0, 0, 1], "GET", "/", "", &[]).await;
+    let page = home.send(HERE, "GET", "/", "", &[]).await;
     assert_eq!(page.status(), StatusCode::OK);
     assert_eq!(home.ways().await, only_link());
     home.pair().await;
     for _ in 0..2 {
-        let wrong = home.exchange("wrong").await;
+        let wrong = home.exchange("wrong", None).await;
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
     }
-    let over = home.exchange("wrong").await;
+    let over = home.exchange("wrong", None).await;
     assert_code(over, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
     assert_eq!(home.ways().await, only_link());
 }
@@ -779,7 +634,7 @@ async fn changing_the_password_disconnects_the_other_browsers() {
         .set(&owner, json!({"email": EMAIL, "password": PASSWORD}))
         .await;
     assert_eq!(
-        body(on).await,
+        json_of(on).await,
         json!({"disconnected": 0, "links_cancelled": 0})
     );
     assert!(home.signed_in(&phone).await);
@@ -787,7 +642,7 @@ async fn changing_the_password_disconnects_the_other_browsers() {
     let pending = home.store().mint_code(now_ms()).unwrap();
     let changed = home.set(&owner, json!({"password": OTHER})).await;
     assert_eq!(
-        body(changed).await,
+        json_of(changed).await,
         json!({"disconnected": 2, "links_cancelled": 1})
     );
     assert!(home.signed_in(&owner).await);
@@ -795,7 +650,7 @@ async fn changing_the_password_disconnects_the_other_browsers() {
         assert!(!home.signed_in(gone).await);
     }
     assert_eq!(
-        home.exchange(&pending).await.status(),
+        home.exchange(&pending, None).await.status(),
         StatusCode::UNAUTHORIZED
     );
 }
@@ -916,7 +771,7 @@ async fn only_a_connected_browser_manages_the_password() {
     let (home, owner) = Home::with_password().await;
     let bearer = format!("Bearer {TOKEN}");
     let account = json!({"password": OTHER}).to_string();
-    let from = [127, 0, 0, 1];
+    let from = HERE;
     for (method, path) in [("GET", ADMIN), ("PUT", ACCOUNT), ("POST", OFF)] {
         let as_bearer = home
             .send(
@@ -973,9 +828,9 @@ async fn health_says_only_whether_the_password_is_on() {
     let detail = async || {
         let headers = [("authorization", bearer.as_str())];
         let read = home
-            .send([127, 0, 0, 1], "GET", "/api/v1/health/detail", "", &headers)
+            .send(HERE, "GET", "/api/v1/health/detail", "", &headers)
             .await;
-        body(read).await
+        json_of(read).await
     };
     assert_eq!(detail().await["password_sign_in"], false);
     let owner = home.pair().await;
@@ -1020,7 +875,7 @@ async fn the_account_is_never_answered_or_logged() {
         home.set(&owner, json!({"password": OTHER})).await,
         home.owner(&owner, "GET", ADMIN, "").await,
         home.owner(&owner, "GET", "/api/v1/admin/devices", "").await,
-        home.send([127, 0, 0, 1], "GET", WAYS, "", &[]).await,
+        home.send(HERE, "GET", WAYS, "", &[]).await,
         home.off(&owner, json!({"current_password": OTHER})).await,
     ] {
         answered.push_str(&format!("{:?}", answer.headers()));

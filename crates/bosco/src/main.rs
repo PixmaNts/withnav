@@ -1,5 +1,6 @@
 use bosco_core::time::instant;
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -181,234 +182,258 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             RESTART.store(restart, Ordering::Release);
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Pair { url, revoke_all } => {
-            let dirs = dirs(cli.home)?;
-            anyhow::ensure!(
-                dirs.engine_db().is_file(),
-                "run serve first: nothing was ever started in {}; if Bosco has another home, name \
-                 it with --home",
-                dirs.data_dir.display()
-            );
-            let mut store = bosco::pairing::PairingStore::open(&dirs.browser_db())?;
-            if revoke_all {
-                let (sessions, _) = store.clear()?;
-                println!("revoked {sessions} browser sessions");
-            } else {
-                // That start cancels every pending link.
-                anyhow::ensure!(
-                    !bosco::restored::unsettled(&dirs),
-                    "this restored home has not finished its first start: start it, wait a few \
-                     seconds and ask for the link again"
-                );
-                let Some(now) = instant::to_ms(OffsetDateTime::now_utc()) else {
-                    anyhow::bail!("the clock is out of range");
-                };
-                let code = store.mint_code(now)?;
-                println!("open {}/#pair={code}", url.trim_end_matches('/'));
-                println!("code {code} (single use, expires in 5 minutes)");
-                if bosco::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {
-                    eprintln!("authentication is off: this link is of no use until it is back on");
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Health => {
-            let dirs = dirs(cli.home)?;
-            let detail = bosco::health::detail(
-                &dirs.engine_db(),
-                &dirs.config_dir,
-                &dirs.data_dir,
-                bosco::health::now_ms(),
-            );
-            let report = bosco::health::report(&dirs, &detail);
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            if detail.authentication == "off" {
-                eprintln!("{}", no_authentication::warning(None, &dirs.config_dir));
-            }
-            Ok(if bosco::health::healthy(&detail) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            })
-        }
-        Commands::Backup { dir } => {
-            let dirs = dirs(cli.home)?;
-            print_not_included(&bosco::backup::not_included(&dirs));
-            let report = bosco::backup::backup(dirs, &dir)?;
-            println!("backup: {}", report.directory.display());
-            println!("databases: {}", report.databases);
-            println!("files: {}", report.files);
-            print_not_included(&report.not_included);
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::Restore { dir } => {
-            let home = cli
-                .home
-                .ok_or_else(|| anyhow::anyhow!("restore requires an explicit --home"))?;
-            let home = std::path::absolute(home)?;
-            let report = bosco::restore::restore(&dir, &home)?;
-            println!(
-                "restored {} files into {}",
-                report.files,
-                report.home.display()
-            );
-            println!(
-                "rewrote {} project permission rule(s) for the new home",
-                report.rewritten_rules
-            );
-            println!(
-                "left {} project permission rule(s) outside the old home unchanged",
-                report.unchanged_project_rules
-            );
-            println!(
-                "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
-            );
-            print_not_included(&bosco::backup::recorded_not_included(&dir));
-            // An invalid file is refused, and explained, by the first start.
-            if let Ok(restored) = BoscoDirs::under(&report.home).and_then(|dirs| dirs.configured())
-                && restored.authentication_off
-            {
-                eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
-            }
-            println!("next:");
-            println!(
-                "  set the provider API key or keep config/auth.json restored from the backup"
-            );
-            println!(
-                "  provide the secrets vault key (the same key file or systemd credential); a \
-                 backup never carries it"
-            );
-            println!(
-                "  export BOSCO_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
-                 store the telegram_bot_token secret"
-            );
-            println!(
-                "  this home holds {} unfinished workflow run(s): the first start stops them and \
-                 sends nothing again, skips the schedules and scheduled tasks that came due since the \
-                 backup, blocks the tasks a persona would start by itself, and lists all of it in \
-                 one incident",
-                report.unfinished_runs
-            );
-            println!("  bosco --home {} serve", report.home.display());
-            println!(
-                "  every browser is signed out and every pending link is cancelled: bosco \
-                 --home {} pair",
-                report.home.display()
-            );
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::Pair { url, revoke_all } => pair(cli.home, &url, revoke_all),
+        Commands::Health => health(cli.home),
+        Commands::Backup { dir } => backup(cli.home, &dir),
+        Commands::Restore { dir } => restore(cli.home, &dir),
         Commands::InstallService {
             listen,
             access,
             from_settings,
             force,
         } => {
-            let home = home_of(cli.home)?.ok_or_else(|| {
-                anyhow::anyhow!("install-service requires an explicit --home or BOSCO_HOME")
-            })?;
-            let dirs = BoscoDirs::under(&home)?.configured()?;
-            let report = bosco::service::install(
-                &home,
-                &dirs,
-                listen,
-                (!from_settings).then(|| access.into()),
-                force,
-            )?;
-            println!("unit: {}", report.unit.display());
-            println!(
-                "env: {} ({})",
-                report.env.display(),
-                if report.env_created {
-                    "created"
-                } else {
-                    "existing, untouched"
-                }
-            );
-            println!("credentials: {}", report.credentials_dir.display());
-            if let Some(origin) = &report.access.public_origin {
-                println!("public address: {origin}");
-            }
-            if !report.access.trusted_proxies.is_empty() {
-                println!(
-                    "trusted proxies: {}",
-                    bosco::public_access::listed(&report.access.trusted_proxies)
-                );
-            }
-            for name in &report.uncommented_env_names {
-                eprintln!(
-                    "warning: {} holds an uncommented {name}= line; seal the value as a systemd \
-                     credential and remove the line (its value is never printed)",
-                    report.env.display()
-                );
-            }
-            println!("next steps:");
-            println!("  edit {}", report.env.display());
-            if !report.seal_commands.is_empty() {
-                println!("  seal the missing credentials (one systemd encrypted credential each):");
-                for command in &report.seal_commands {
-                    println!("  {command}");
-                }
-            }
-            println!("  systemctl --user daemon-reload");
-            println!("  systemctl --user enable --now bosco");
-            println!("  loginctl enable-linger $USER  # keep the service after logout");
-            println!("  journalctl --user -u bosco");
-            Ok(ExitCode::SUCCESS)
+            let access = (!from_settings).then(|| access.into());
+            install_service(cli.home, listen, access, force)
         }
-        Commands::Vault { command } => {
-            let dirs = dirs(cli.home)?;
-            match command {
-                VaultCommand::Init => {
-                    let report = bosco::vault::init(&dirs.config_dir)?;
-                    println!("vault: {}", bosco::vault::path(&dirs.config_dir).display());
-                    println!(
-                        "key: {} ({})",
-                        report.key_path.display(),
-                        report.key_source.as_str()
-                    );
-                    println!("state: {}", report.status.state.as_str());
-                }
-                VaultCommand::Status => {
-                    let status = bosco::vault::status(&dirs.config_dir)?;
-                    println!("state: {}", status.state.as_str());
-                    match (status.key_path, status.key_source) {
-                        (Some(path), Some(source)) => {
-                            println!("key: {} ({})", path.display(), source.as_str());
-                        }
-                        _ => println!("key: missing"),
-                    }
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::Vault { command } => vault(cli.home, command),
         Commands::Ask {
             prompt,
             model,
             timeout_secs,
         } => {
-            let bosco = Bosco::start(dirs(cli.home)?)?;
-            let code = match bosco
-                .ask(&prompt, model.as_deref(), Duration::from_secs(timeout_secs))
-                .await
-            {
-                Ok(reply) => {
-                    println!("{}", reply.text);
-                    if reply.outcome == "done" {
-                        ExitCode::SUCCESS
-                    } else {
-                        eprintln!("error: the turn ended with '{}'", reply.outcome);
-                        ExitCode::FAILURE
-                    }
-                }
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    ExitCode::FAILURE
-                }
-            };
-            bosco.close().await;
-            Ok(code)
+            let timeout = Duration::from_secs(timeout_secs);
+            ask(cli.home, &prompt, model.as_deref(), timeout).await
         }
     }
+}
+
+/// Prints a pairing link, or signs every browser out.
+fn pair(home: Option<PathBuf>, url: &str, revoke_all: bool) -> anyhow::Result<ExitCode> {
+    let dirs = dirs(home)?;
+    anyhow::ensure!(
+        dirs.engine_db().is_file(),
+        "run serve first: nothing was ever started in {}; if Bosco has another home, name \
+         it with --home",
+        dirs.data_dir.display()
+    );
+    let mut store = bosco::pairing::PairingStore::open(&dirs.browser_db())?;
+    if revoke_all {
+        let (sessions, _) = store.clear()?;
+        println!("revoked {sessions} browser sessions");
+    } else {
+        // That start cancels every pending link.
+        anyhow::ensure!(
+            !bosco::restored::unsettled(&dirs),
+            "this restored home has not finished its first start: start it, wait a few \
+             seconds and ask for the link again"
+        );
+        let Some(now) = instant::to_ms(OffsetDateTime::now_utc()) else {
+            anyhow::bail!("the clock is out of range");
+        };
+        let code = store.mint_code(now)?;
+        println!("open {}/#pair={code}", url.trim_end_matches('/'));
+        println!("code {code} (single use, expires in 5 minutes)");
+        if bosco::health::authentication_off(&dirs.config_dir, &dirs.data_dir) {
+            eprintln!("authentication is off: this link is of no use until it is back on");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Prints the health report; fails when Bosco is not healthy.
+fn health(home: Option<PathBuf>) -> anyhow::Result<ExitCode> {
+    let dirs = dirs(home)?;
+    let detail = bosco::health::detail(
+        &dirs.engine_db(),
+        &dirs.config_dir,
+        &dirs.data_dir,
+        bosco::health::now_ms(),
+    );
+    let report = bosco::health::report(&dirs, &detail);
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if detail.authentication == "off" {
+        eprintln!("{}", no_authentication::warning(None, &dirs.config_dir));
+    }
+    Ok(if bosco::health::healthy(&detail) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// Writes a backup into `dir` and says what it does not hold.
+fn backup(home: Option<PathBuf>, dir: &Path) -> anyhow::Result<ExitCode> {
+    let dirs = dirs(home)?;
+    print_not_included(&bosco::backup::not_included(&dirs));
+    let report = bosco::backup::backup(dirs, dir)?;
+    println!("backup: {}", report.directory.display());
+    println!("databases: {}", report.databases);
+    println!("files: {}", report.files);
+    print_not_included(&report.not_included);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Restores the backup at `dir` into a new home and says what to do next.
+fn restore(home: Option<PathBuf>, dir: &Path) -> anyhow::Result<ExitCode> {
+    let home = home.ok_or_else(|| anyhow::anyhow!("restore requires an explicit --home"))?;
+    let home = std::path::absolute(home)?;
+    let report = bosco::restore::restore(dir, &home)?;
+    println!(
+        "restored {} files into {}",
+        report.files,
+        report.home.display()
+    );
+    println!(
+        "rewrote {} project permission rule(s) for the new home",
+        report.rewritten_rules
+    );
+    println!(
+        "left {} project permission rule(s) outside the old home unchanged",
+        report.unchanged_project_rules
+    );
+    println!(
+        "permission rules and workflow rights withdrawn since this backup are back: check Administration > Droits"
+    );
+    print_not_included(&bosco::backup::recorded_not_included(dir));
+    // An invalid file is refused, and explained, by the first start.
+    if let Ok(restored) = BoscoDirs::under(&report.home).and_then(|dirs| dirs.configured())
+        && restored.authentication_off
+    {
+        eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
+    }
+    println!("next:");
+    println!("  set the provider API key or keep config/auth.json restored from the backup");
+    println!(
+        "  provide the secrets vault key (the same key file or systemd credential); a \
+         backup never carries it"
+    );
+    println!(
+        "  export BOSCO_TELEGRAM_BOT_TOKEN=<bot token> if Telegram is configured, or \
+         store the telegram_bot_token secret"
+    );
+    println!(
+        "  this home holds {} unfinished workflow run(s): the first start stops them and \
+         sends nothing again, skips the schedules and scheduled tasks that came due since the \
+         backup, blocks the tasks a persona would start by itself, and lists all of it in \
+         one incident",
+        report.unfinished_runs
+    );
+    println!("  bosco --home {} serve", report.home.display());
+    println!(
+        "  every browser is signed out and every pending link is cancelled: bosco \
+         --home {} pair",
+        report.home.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the user unit of `home` and says what is left to do.
+fn install_service(
+    home: Option<PathBuf>,
+    listen: Option<SocketAddr>,
+    access: Option<PublicAccess>,
+    force: bool,
+) -> anyhow::Result<ExitCode> {
+    let home = home_of(home)?.ok_or_else(|| {
+        anyhow::anyhow!("install-service requires an explicit --home or BOSCO_HOME")
+    })?;
+    let dirs = BoscoDirs::under(&home)?.configured()?;
+    let report = bosco::service::install(&home, &dirs, listen, access, force)?;
+    println!("unit: {}", report.unit.display());
+    println!(
+        "env: {} ({})",
+        report.env.display(),
+        if report.env_created {
+            "created"
+        } else {
+            "existing, untouched"
+        }
+    );
+    println!("credentials: {}", report.credentials_dir.display());
+    if let Some(origin) = &report.access.public_origin {
+        println!("public address: {origin}");
+    }
+    if !report.access.trusted_proxies.is_empty() {
+        println!(
+            "trusted proxies: {}",
+            bosco::public_access::listed(&report.access.trusted_proxies)
+        );
+    }
+    for name in &report.uncommented_env_names {
+        eprintln!(
+            "warning: {} holds an uncommented {name}= line; seal the value as a systemd \
+             credential and remove the line (its value is never printed)",
+            report.env.display()
+        );
+    }
+    println!("next steps:");
+    println!("  edit {}", report.env.display());
+    if !report.seal_commands.is_empty() {
+        println!("  seal the missing credentials (one systemd encrypted credential each):");
+        for command in &report.seal_commands {
+            println!("  {command}");
+        }
+    }
+    println!("  systemctl --user daemon-reload");
+    println!("  systemctl --user enable --now bosco");
+    println!("  loginctl enable-linger $USER  # keep the service after logout");
+    println!("  journalctl --user -u bosco");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Creates the secrets vault, or says its state.
+fn vault(home: Option<PathBuf>, command: VaultCommand) -> anyhow::Result<ExitCode> {
+    let dirs = dirs(home)?;
+    match command {
+        VaultCommand::Init => {
+            let report = bosco::vault::init(&dirs.config_dir)?;
+            println!("vault: {}", bosco::vault::path(&dirs.config_dir).display());
+            println!(
+                "key: {} ({})",
+                report.key_path.display(),
+                report.key_source.as_str()
+            );
+            println!("state: {}", report.status.state.as_str());
+        }
+        VaultCommand::Status => {
+            let status = bosco::vault::status(&dirs.config_dir)?;
+            println!("state: {}", status.state.as_str());
+            match (status.key_path, status.key_source) {
+                (Some(path), Some(source)) => {
+                    println!("key: {} ({})", path.display(), source.as_str());
+                }
+                _ => println!("key: missing"),
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One turn of Bosco from the terminal, its answer printed.
+async fn ask(
+    home: Option<PathBuf>,
+    prompt: &str,
+    model: Option<&str>,
+    timeout: Duration,
+) -> anyhow::Result<ExitCode> {
+    let bosco = Bosco::start(dirs(home)?)?;
+    let code = match bosco.ask(prompt, model, timeout).await {
+        Ok(reply) => {
+            println!("{}", reply.text);
+            if reply.outcome == "done" {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("error: the turn ended with '{}'", reply.outcome);
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    };
+    bosco.close().await;
+    Ok(code)
 }
 
 /// Puts each provider key delivered by a systemd credential into the process environment the

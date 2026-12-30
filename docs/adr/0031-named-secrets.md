@@ -24,7 +24,9 @@ redact it.
   `persona-mcp.json`; the Telegram token falls back to the secret `telegram_bot_token`. A missing
   secret refuses what names it, with the name only. Environment variables keep working.
 - **The chat is not a secret channel.** The Coordinator's contract tells it never to ask for a
-  secret in the conversation and to point to the screen.
+  secret in the conversation and to point to the screen. Since 2026-12-27 a persona can ask for one with
+  `request_secret`: the owner types it in a field of the page, it goes to the vault, and the model
+  learns only its name.
 - **A file, not a vault.** The home is the owner's, on his machine, and its backup must carry
   everything needed to restart; an encrypted vault needs a key kept somewhere else, which is a
   later decision. A backup therefore holds the secrets file as it is (0600 in a 0700 folder).
@@ -36,6 +38,6 @@ redact it.
 - The plaintext store was later replaced by the encrypted vault of
   [ADR 0033](0033-encrypted-secrets-vault.md): named secrets now live in
   `config/secrets.vault` under a key delivered outside the home, and `secrets.json` is
-  migrated and deleted. The rest of this decision (a named store, never returned, referenced
+  no longer read. The rest of this decision (a named store, never returned, referenced
   by name, not a chat channel) still holds; the "file, not a vault" trade-off was revisited
   there.

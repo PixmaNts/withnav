@@ -55,7 +55,6 @@ Send a photo, with or without a caption. The caption is your message.
 ## What may surprise you
 
 - **« Pas reçu : … »** (not received): your message was not handled; what follows says why.
-- A finished task with no answer to show is announced in English: `budget finished: … (…)`.
 - If Bosco restarts while it receives an image, send it again.
 
 Next: [personas, rights and secrets](personas.md).

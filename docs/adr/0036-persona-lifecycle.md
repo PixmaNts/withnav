@@ -24,9 +24,9 @@ explicit confirmation, and that nothing he changes waits for a restart (2026-12-
   or on it (a bind mount of the same disk is not seen). A link in it is removed, never followed.
 - **The id is an identity.** It names the folder, the database, tasks, rights, workflows and
   Telegram topics. Renaming changes a displayed name only. The persona's model assignment goes with
-  it, through the administration's audited write, so an id used again inherits nothing.
+  it, through the administration's own write, so an id used again inherits nothing.
 - **A pause uses the engine's existing persona state.** Work waits rather than being lost: events
-  are held and released, one-shot missions are put off, recurring ones skip what they missed. A
+  are held and released, one-shot scheduled tasks are put off, recurring ones skip what they missed. A
   queued run is not claimed, and a claimed one goes back to the queue between two steps, at its
   position. A step being executed finishes. An agent turn the pause refused a call is asked again
   only when none of its calls may have acted; otherwise the run ends rather than act twice.

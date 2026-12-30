@@ -167,7 +167,7 @@
               {
                   "user": "bosco",
                   "home": HOME,
-                  "root": f"{HOME}/personas/coordinator",
+                  "root": f"{HOME}/personas/bosco",
                   "own_file": "yes",
                   "shared_folder": "yes",
                   "rest_of_home": "no",
@@ -215,7 +215,7 @@
           listening()
           t.assertEqual(len(call("GET", "admin/backups")["backups"]), 1)
 
-      with subtest("an older version refuses the database of a newer one and leaves it alone"):
+      with subtest("the database of another version is refused and left alone"):
           engine = f"runuser -u bosco -- sqlite3 {HOME}/data/engine.db"
           machine.succeed("systemctl stop bosco")
           version = machine.succeed(f"{engine} 'PRAGMA user_version'").strip()
@@ -224,7 +224,7 @@
           kept = machine.succeed(f"{engine} .dump | sha256sum")
           machine.execute("systemctl start bosco")
           machine.wait_until_succeeds(
-              "journalctl -u bosco | grep 'database version 9999 is newer than supported'", timeout=30
+              "journalctl -u bosco | grep 'comes from another version of Bosco (schema 9999'", timeout=30
           )
           machine.fail(f"curl -sf {URL}/api/v1/health")
           machine.succeed("systemctl stop bosco")

@@ -60,3 +60,6 @@ personas, event kinds, other workflows) has moved since.
 
 2026-12-22. The owner can withdraw a right in Administration › Droits. A return to a version that needs a
 withdrawn right names it on the card, and only that approval gives it back.
+
+2026-12-30. The card is now a proposal ([0024](0024-workflow-modification.md)): the rollback route answers with
+its id, the history reads its state from `proposal`, and proposals are read on Owner routes only.

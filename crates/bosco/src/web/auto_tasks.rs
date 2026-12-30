@@ -57,7 +57,7 @@ pub(super) async fn status(
 impl HostState {
     /// Runs the automatic-task loop for as long as the host serves: fail task locks that expired
     /// past their margin, start every eligible automatic task the bounds allow, then wait for a
-    /// board change or 30 seconds.
+    /// board change or a minute.
     pub async fn run_auto_tasks(self) {
         loop {
             // An agent's run alive here keeps its task, whatever its lock says after a sleep.

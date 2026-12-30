@@ -374,6 +374,6 @@ Cela n’arrête que les sites web. Un programme, sur votre machine ou sur votre
 1. Retirez la ligne `authentication` du fichier. Ne passez plus `--dangerously-disable-authentication`.
 2. Redémarrez Bosco, comme ci-dessus.
 
-Les appareils connectés, l’e-mail, le mot de passe et le fournisseur d’identité n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all`. Retirez aussi cette ligne avant de revenir à une version plus ancienne, qui refuserait le fichier.
+Les appareils connectés, l’e-mail, le mot de passe et le fournisseur d’identité n’ont pas changé : ils servent de nouveau. Pour déconnecter tous les appareils avant cela, lancez `~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all`.
 
 Suite : [sauvegarder, restaurer, mettre à jour](backup-update.md).

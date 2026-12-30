@@ -67,10 +67,10 @@ without a fallback that would run arbitrary workflow text in-process.
   capability policy is a bug in the confinement; this is stated in the worker's README and remains
   true where the step is wired.
 - The program is not parsed at validation, so a syntax error is a run failure (`transform_error`),
-  never a proposal diagnostic. The program's full text is on the card and in the inspector.
+  never a proposal diagnostic. The program's full text is in the proposal and in the inspector.
 - The worker binary must be shipped next to the `bosco` executable; `HostTransform::next_to_exe`
-  resolves it there, and a missing binary makes every `transform` proposal fail before any card,
-  never partially.
+  resolves it there, and a missing binary makes every `transform` proposal fail before anything is
+  stored, never partially.
 - The bench's exactness claims are inherited: boundary precision, the usable heap under a 64 MiB
   `RLIMIT_AS`, and float formatting stability across Monty versions are the worker's open limits.
 - `bosco-n1-worker` remains the worker and supervisor; it is no longer "a bench": the host

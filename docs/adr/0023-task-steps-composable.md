@@ -39,9 +39,7 @@ too broadly.
   read); `create` returns `task_id` and `revision` 0. Both are typed for later expressions by
   `blocks::result_type`. `update` requires `revision` in the definition schema, so a new workflow
   quotes the revision it read (typically `found.revision` or `created.revision`); a task that
-  moved since is refused as `task_revision_changed` without writing anything. The runtime keeps
-  tolerating an absent revision so already-active stored versions keep running unchanged; only
-  newly proposed versions must carry it.
+  moved since is refused as `task_revision_changed` without writing anything.
 - **Controlled literal assignment.** `task.create.assignee` is a literal, not an N0 expression:
   `owner`, or `persona:<id>` where `<id>` is a persona the host serves. The engine checks it at
   proposal and again at approval (`unknown_assignee` otherwise). The task stays in `todo`, the

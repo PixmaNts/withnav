@@ -24,7 +24,7 @@ tools answer with plain text, which failed the step after the call had been made
   is checked in the transaction that records the call. The persona's definition, grants, gate and
   permission rules are read at each call, and the folder limit is the one of unattended turns. A
   question to the owner is a refusal. A read inside the folder needs no written rule, as in a
-  conversation; `fetch` does.
+  conversation; `fetch` does, save for what the approval showed (next point).
 - **A fetch nobody attends goes only where a rule was written for it** (owner, 2026-12-22). In a
   conversation the owner sees each address; a workflow may take it from a mail or a page, and one
   broad rule would then open his home server. So each request, redirects included, is checked with
@@ -33,6 +33,10 @@ tools answer with plain text, which failed the step after the call had been made
   the answer that changes between the check and the call. No proxy is used, as it would resolve the
   name itself. This holds for the `fetch` of an `agent` step too, which until then ran on the
   approved list of tools alone.
+  *(Amended: since 2026-12-24 an approved `agent` step that lists `fetch` reads any public address, and
+  since 2026-12-27 a `tool` step reads the public sites its `url` writes in plain, shown among the
+  rights of the proposal. Any other address of a `tool` step, and any that is not public, still needs a
+  written rule. A written `ask` or `deny` rule refuses in both.)*
 - **Outside text stays marked.** What a tool, a called workflow or an agent step holding tools hands
   over, and whatever a step computes from it, marks a task's title and data as outside text, as the
   event's does. It is read from the definition, so it is the same for every run; in doubt it is
@@ -41,7 +45,7 @@ tools answer with plain text, which failed the step after the call had been made
   missing answer is a failure without an incident. MCP calls keep their rule: never sent twice.
 - **One public name per right.** `native:<name>` beside `<server>/<tool>`: a server id holds no
   `:`. The rights screen lists, withdraws and names both the same way, and a withdrawn native right
-  comes back only by a card that named it.
+  comes back only by a proposal that named it.
 
 ## Consequences
 
@@ -56,6 +60,5 @@ harness's converter command: the assistant's program answers it before anything 
 cannot convert within its limits arrives as flattened text after the harness's own note. A page
 whose decoded text is larger than what is converted says it was cut, and `too_long` applies.
 
-An approved `agent` step holding `fetch` now needs written rules as well: without one its call is
-refused and the model reads which rule is missing. A machine that reaches the web only through a
+A machine that reaches the web only through a
 proxy cannot fetch from a workflow.

@@ -374,6 +374,6 @@ This stops websites only. A program, on your machine or on your network, chooses
 1. Remove the `authentication` line from the file. Do not pass `--dangerously-disable-authentication` any more.
 2. Restart Bosco, as above.
 
-Connected devices, the e-mail, the password and the identity provider have not changed: they work again. To sign every device out before that, run `~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all`. Also remove this line before going back to an older version, which would refuse the file.
+Connected devices, the e-mail, the password and the identity provider have not changed: they work again. To sign every device out before that, run `~/bosco-home/bin/current/bosco --home ~/bosco-home pair --revoke-all`.
 
 Next: [back up, restore, update](backup-update.md).

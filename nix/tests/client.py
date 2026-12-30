@@ -84,17 +84,17 @@ class Browser(Bosco):
         self.jar.save(ignore_discard=True)
 
     def shell(self, command):
-        """The result of `command` in the Coordinator's shell, allowed once."""
-        groups = self.get("personas/coordinator/definition")["tools"]
+        """The result of `command` in Bosco's shell, allowed once."""
+        groups = self.get("personas/bosco/definition")["tools"]
         shell = next(group for group in groups if group["id"] == "shell")
         if not any(tool["granted"] for tool in shell["tools"]):
-            self.grant("coordinator", tool_group=("shell", "bash"))
-        asked, results = self.say("coordinator", SHELL + json.dumps(command))
+            self.grant("bosco", tool_group=("shell", "bash"))
+        asked, results = self.say("bosco", SHELL + json.dumps(command))
         return {"asked": asked, "result": results.get("bash")}
 
     def count(self):
         """When each piece of a slow answer arrived, in seconds after the first."""
-        route = "personas/coordinator/conversations"
+        route = "personas/bosco/conversations"
         route += "/" + self.request("POST", route, {})["session_id"]
         body = {"content": [{"type": "text", "text": COUNT}]}
         arrived = []

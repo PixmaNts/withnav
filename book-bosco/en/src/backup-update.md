@@ -2,7 +2,7 @@
 
 Copies every night, a way back, updates you start yourself.
 
-**Before version 1.0.0, the data of one format does not go to another.** A backup is restored only with a version of the same format.
+**Before version 1.0.0, the data of one format does not go to another.** A backup is restored only with a version of the same format. **0.16.1 reads neither the data nor the backups of 0.16.0**: see [From 0.16.0 to 0.16.1](#from-0160-to-0161).
 
 ## Back up
 
@@ -91,7 +91,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
    ```sh
    mkdir ~/bosco-restore
-   tar -xzf ~/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
+   tar -xzf ~/bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
    ~/bosco-restore/bosco restore BACKUP_PATH --home ~/bosco-home
    ```
 
@@ -140,6 +140,33 @@ If the new version does not start, put the old one back. `ls ~/bosco-home/bin` l
 ln -sfn OLD_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
 
-**If the new version keeps its data another way**, it refuses to start, without touching the database, and the journal says so (`comes from another version of Bosco`). It needs a new installation: follow [Install Bosco](install.md) with another name than `~/bosco-home`, and keep the old folder. Nothing is converted there nor erased.
+**If the new version keeps its data another way**, it refuses to start, without touching the database, and the journal says so (`comes from another version of Bosco`). Nothing is converted nor erased. Put the old version back, or start from an empty folder, as below.
+
+### From 0.16.0 to 0.16.1
+
+**0.16.1 refuses the data and the backups of 0.16.0, and leaves them as they are.** It needs a new data folder and a new configuration folder: conversations, tasks, workflows, personas, models, keys and secrets have to be set up again. The « Mises à jour » (updates) page of 0.16.0 cannot do it: 0.16.1 does not start, and 0.16.0 comes back.
+
+After step 3 above, do this in the same terminal instead of step 4:
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.0
+mkdir -m 700 ~/bosco-home
+mkdir -p ~/bosco-home/bin/$VERSION
+tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+ln -s $VERSION ~/bosco-home/bin/current
+systemctl --user start bosco
+```
+
+The service, its token and the vault key are outside this folder: they stay. Then [open the page and connect a model](first-start.md).
+
+Keep `~/bosco-0.16.0`: only 0.16.0 reads it, and its backups. To go back to it:
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.1
+mv -T ~/bosco-0.16.0 ~/bosco-home
+systemctl --user start bosco
+```
 
 Next: [troubleshooting and limits](troubleshooting.md).

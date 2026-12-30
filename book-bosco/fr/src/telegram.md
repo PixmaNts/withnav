@@ -55,7 +55,6 @@ Envoyez une photo, avec ou sans légende. La légende est votre message.
 ## Ce qui peut surprendre
 
 - « Pas reçu : … » : votre message n’a pas été traité ; la suite dit pourquoi.
-- Une tâche finie sans réponse à montrer s’annonce en anglais : `budget finished: … (…)`.
 - Si Bosco redémarre pendant qu’il reçoit une image, renvoyez-la.
 
 Suite : [personas, droits et secrets](personas.md).

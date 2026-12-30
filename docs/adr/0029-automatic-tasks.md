@@ -23,12 +23,12 @@ delegation created its task in one write and started it in a second one.
 - **Built on the manual start.** An automatic start is a manual start the board makes: the same
   claim shape (`start_locked` inside one store write), the same turn runner, the same stop
   registry, the same close, the same restart recovery. The unused dispatcher module and its types
-  are deleted. Its tables stay (a registered migration is never edited): `dispatcher_usage` counts
-  automatic starts per persona and UTC hour; `dispatcher_reservation` stays empty.
+  are deleted. Of its tables, `dispatcher_usage` stays: it counts automatic starts per persona and
+  UTC hour.
 - **The owner switches it on per persona.** A persona's definition gains `auto_tasks: true`; off
   when absent. It applies at once, without a restart. Each automatic task runs one unattended model
   turn, which may incur charges.
-- **Which task.** An ordinary `todo` task, unlocked, without required rights, assigned to a served
+- **Which task.** An ordinary `todo` task, unlocked, assigned to a served
   persona that is not paused and has the switch on, created by the owner or by a persona (the
   Coordinator's `task_create`). Across personas, the oldest first.
 - **A workflow's task is started by hand.** A workflow may create a `todo` task only to track its
@@ -50,7 +50,7 @@ delegation created its task in one write and started it in a second one.
   it does not start (nine reasons, computed from the same conditions as the claim).
 - **A host loop.** Started by `serve` after the restart recovery: it fails tasks whose lock expired
   more than a minute ago, starts eligible tasks until none is left, then waits for a board change
-  (a task created, edited, moved or closed, a switch changed) or 30 seconds. No model decides.
+  (a task created, edited, moved or closed, a switch changed) or a minute. No model decides.
 - **Nothing stays stuck, nothing is retried.** A task left `running` when the host stopped is
   failed at the next start; a running task whose lock expired past the margin has lost its worker
   and is failed by the loop. Every turn's lock lasts its opening deadline plus its turn timeout and
@@ -71,17 +71,16 @@ delegation created its task in one write and started it in a second one.
   under the ordinary permission flow.
 - A producer can create tasks faster than the bounds start them (a cron workflow every five minutes
   creates twelve an hour against six starts): the backlog grows, the spend does not.
-- Not built: the spec's `finish` tool, cost ceilings, reassignment of a task with required rights to
+- Not built: the spec's `finish` tool, cost ceilings, reassignment of a task to
   the Coordinator, retries after an interruption, incident tasks for it, an owner control to pause
-  a persona, dependencies between tasks. (The Telegram notice when an automatic task ends came
-  with the amendment below.)
+  a persona, dependencies between tasks.
 
 ## Amendment (2026-12-19): a workflow may ask for an automatic start
 
 The owner decided that a workflow's `task.create` may carry the literal `"start": "auto"` (only
 with a persona assignee). It is explicit so that the owner sees it on the approval card (« Démarrage
 automatique demandé : … ») before anything runs, and it is a literal so that no event can compute
-it. The request is stored with the task (`task_auto_start`, migration 20); the board then treats
+it. The request is stored with the task (`task_auto_start`); the board then treats
 the task like any other automatic task, so the persona's switch, its bounds and the unattended
 session's limits still decide, and its fields still reach the persona as quoted outside text.
 Injected text in those fields cannot make the persona act beyond the owner's standing rules and
@@ -89,8 +88,7 @@ the permission flow's judgement: the turn's source is not the owner's, so the fl
 call as requested, and a call it does not judge read-only, recoverable or inert asks the owner,
 which blocks the task; host tests pin it. A call the flow judges read-only still runs without a
 rule, and its arguments leave the machine (a search query can carry text from the task): the
-flow's judgement, not a deterministic check, is the limit there, as everywhere since ADR 0015. With Telegram's `notify` on, the owner is told when such a task (or any task the
-board started) ends; the line carries its title and state, never its result.
+flow's judgement, not a deterministic check, is the limit there, as everywhere since ADR 0015.
 
 ## Amendment (2026-12-19): the owner may receive results on Telegram
 
@@ -107,13 +105,15 @@ that ended while results were off and was not yet announced is sent once they ar
 ## Amendment (2026-12-20): results are requested per task
 
 The owner chose (2026-12-19) to receive a result only for a task where he asked for it, rather
-than for every automatic task. The global `notify.results` switch is removed (a file that still
-holds it is refused, naming it). A task carries a result request, stored with it
-(`task_result_request`, migration 23), set either by the Coordinator's `task_create` with
+than for every automatic task. `notify` is removed from `config/telegram.json` (a file that still
+holds it is refused), and with it the one-line notice that a task ended. A task carries
+a result request, stored with it
+(`task_result_request`), set either by the Coordinator's `task_create` with
 `send_result: true`, which its instructions allow only on the owner's own words in that
 conversation (and which unattended turns cannot call), or by a workflow's `task.create` with the
 literal `"send_result": "telegram"`, shown on the approval card. Such a task ending `done` with a
-text answer sends its result whoever started it; every other answer stays in the web app.
+text answer sends its result whoever started it, and one that ended
+otherwise its state; every other answer stays in the web app.
 
 ## Amendment (2026-12-25): the shell and fetch a persona holds work with nobody there
 
@@ -124,7 +124,8 @@ can try another way.
 
 - **Where.** A delegated turn and a task started by the board or by the owner's button. The grant is
   what he ticked; read-only access still removes `bash`. Engine writes, questions to him and further
-  delegation stay as they were. A scheduled mission is unchanged, and so is a workflow's agent step.
+  delegation stay as they were. A scheduled mission still holds neither, but a refusal no longer ends its turn
+  (2026-12-27). A workflow's agent step is unchanged.
 - **Who decides.** The decision order of ADR 0015, unchanged.
 - **What counts as his request.** A goal the Coordinator wrote is not his word. A delegation made
   in a turn he started gives the flow his own messages of that turn as the request, with the goal

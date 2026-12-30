@@ -8,7 +8,7 @@ Open « Personas », choose a persona, change, then click **« Enregistrer »** 
 
 - **« Rôle »** (role) tells the persona who it is and what it does. Write it in the second person: **« Vous tenez le budget de la maison »** (you keep the household budget).
 - **« Modèle de ce persona »** (this persona’s model) replaces the default model.
-- **« N’utiliser que ce modèle »** (use only this model): everything that reads its conversations goes through its model, or is not done. No other one replaces it, even when it fails. The detail is under **« Qui lit ce que lit ce persona »** (who reads what this persona reads).
+- **« N’utiliser que ce modèle »** (use only this model): everything that reads its conversations goes through its model, or is not done. No other one replaces it, even when it fails. The detail is under **« Qui lit ce que lit … »** (who reads what … reads), with the persona’s name.
 
 ## Give a right
 

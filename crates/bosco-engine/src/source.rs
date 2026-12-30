@@ -16,7 +16,7 @@ use crate::store::definitions::StoredDefinition;
 
 /// The kind of a source definition document, as `bosco-core` validates it.
 pub(crate) const KIND: &str = "source";
-/// The `definition_version` and `definition_change` target kind a source is stored under.
+/// The `definition_version` target kind a source is stored under.
 pub(crate) const TARGET_KIND: &str = "source";
 /// The `source.kind` of an installed HTTP input.
 pub(crate) const SOURCE_KIND: &str = "http_input";

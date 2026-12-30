@@ -144,13 +144,13 @@
           </li>
           <li class="step">
             <h3>It writes</h3>
-            <p>The Coordinator, your main contact in Bosco, turns your request into precise steps.</p>
+            <p>Bosco turns your request into precise steps.</p>
             <div class="step__shot step__shot--code"><span>"event": "clock.cron@1"</span><span>"expression": "0 8 * * *"</span><span>"timezone": "Europe/Paris"</span></div>
           </li>
           <li class="step">
             <h3>You approve</h3>
-            <p>A card shows what will start, when, and with which permissions. The workflow is not active until you click.</p>
-            <div class="step__shot"><div class="approval__keys" lang="fr"><span class="key key--go">Activer</span><span class="key">Refuser</span></div></div>
+            <p>A proposal shows what will start, when, and with which permissions. The workflow is not active until you click.</p>
+            <div class="step__shot"><div class="approval__keys" lang="fr"><span class="key key--go">Activer</span><span class="key">Écarter</span></div></div>
           </li>
           <li class="step">
             <h3>It runs</h3>
@@ -160,8 +160,8 @@
         </ol>
         <div class="split">
           <div class="stack">
-            <p class="lead">The first line of the card says it in a sentence. The rest is there for you to check: the exact definition, the permissions, the start.</p>
-            <p class="muted">To change it, ask again. A new card shows the difference line by line, and the old version stays active until you accept the new one.</p>
+            <p class="lead">The first line of the proposal says it in a sentence. The rest is there for you to check: the exact definition, the permissions, the start.</p>
+            <p class="muted">To change it, ask again. A new proposal shows the difference line by line, and the old version stays active until you accept the new one.</p>
           </div>
           <figure class="shot shot--card">
             <picture class="on-light">
@@ -190,16 +190,15 @@
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-date"/></svg>A precise date</dt><dd><b>On January 12 at 9:00</b>, a task: call the insurance company.</dd></div>
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-check"/></svg>A finished task</dt><dd><b>When you finish “Pay the plumber’s invoice”</b>, a new task: file the receipt.</dd></div>
           <div><dt><svg class="icon" aria-hidden="true"><use href="#b-feed"/></svg>A public feed</dt><dd><b>When a service you host publishes a new version</b>, a task with its number. The feed must be public, in JSON and over HTTPS.</dd></div>
-          <div><dt><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>A note from you</dt><dd><b>When you ask the Coordinator to pass it “plumber’s invoice, to pay by Friday”</b>, a task with that text. You first tick the permission to pass notes, then approve each call.</dd></div>
-          <div><dt><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>A program on the same machine</dt><dd><b>When your copy script has finished</b>, a task: check the copy.</dd></div>
+          <div><dt><svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>A note from you</dt><dd><b>When you ask Bosco to pass it “plumber’s invoice, to pay by Friday”</b>, a task with that text. You first tick the permission to pass notes, then approve each call.</dd></div>
       </dl>
       <div class="intro">
         <h3 class="subhead">Personas do the work that needs a model.</h3>
-        <p class="lead">A persona has its own role, model, permissions and folder. You can give it a task, a mission at a set time, or a step of a workflow. Four come with Bosco, and you can create others.</p>
+        <p class="lead">A persona has its own role, model, permissions and folder. You can give it a task, a scheduled task, or a step of a workflow. Four come with Bosco, and you can create others.</p>
       </div>
       <ul class="grid-cards" style="list-style:none;margin:0;padding:0">
           <li class="crew-card">
-            <div class="crew-card__name"><span class="persona">Coordinator</span><span class="crew-card__role">Your main contact</span></div>
+            <div class="crew-card__name"><span class="persona">Bosco</span><span class="crew-card__role">Your main contact</span></div>
             <p>Creates tasks, proposes workflows and reads the state of the work.</p>
             <div class="crew-card__rights"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Proposes, never activates</div>
           </li>
@@ -244,12 +243,12 @@
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#b-check"/></svg>
           <h3>Only the button counts</h3>
-          <p>Saying yes in a conversation activates nothing. A card left without an answer expires after an hour and counts as a refusal. At night, the hour starts when your quiet hours end, unless the question is urgent.</p>
+          <p>Saying yes in a conversation activates nothing. A proposal does not expire: it waits for you.</p>
         </article>
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
           <h3>Permissions for each workflow</h3>
-          <p>The card lists the tools the workflow asks for. You can take one back later: the workflow then needs a new card that names it.</p>
+          <p>The proposal lists the tools the workflow asks for. You can take one back later: the workflow then needs a new proposal that names it.</p>
         </article>
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>
@@ -269,7 +268,7 @@
         <article class="point">
           <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
           <h3>Updates when you say so</h3>
-          <p>When Bosco runs as a service, the page tells you about a new version. You click, it checks the signature. If the new version does not answer, the old one comes back.</p>
+          <p>Bosco never replaces itself. You download the new version, check its signature and put it in place. The old one stays beside it, to go back to.</p>
         </article>
         </div>
         <p class="notice"><svg class="icon" aria-hidden="true"><use href="#i-wrench"/></svg><span>A persona that you allow to use <code>bash</code> runs commands with your user account, and its folder does not confine it. Give that tool with care.</span></p>
@@ -301,7 +300,7 @@
           <p>It receives what it needs to answer: your messages, the details of a task, the data of a workflow step. It may bill you.</p>
         </li>
       </ul>
-      <p class="muted">With a Telegram bot of your own, you can also talk to the Coordinator from your phone, and be told when a workflow fails. What you write there goes through Telegram, and each MCP server receives what its tools are asked.</p>
+      <p class="muted">With a Telegram bot of your own, you can also talk to Bosco from your phone, and receive the result of a task when you asked for it. What you write there goes through Telegram, and each MCP server receives what its tools are asked.</p>
     </section>
 
     <!-- What it is not yet -->

@@ -8,7 +8,7 @@ Ouvrez « Personas », choisissez un persona, changez, puis cliquez sur « En
 
 - « Rôle » dit au persona qui il est et ce qu’il fait. Écrivez à la deuxième personne : « Vous tenez le budget de la maison ».
 - « Modèle de ce persona » remplace le modèle par défaut.
-- « N’utiliser que ce modèle » : tout ce qui lit ses conversations passe par son modèle, ou n’est pas fait. Aucun autre ne le remplace, même en panne. Le détail est sous « Qui lit ce que lit ce persona ».
+- « N’utiliser que ce modèle » : tout ce qui lit ses conversations passe par son modèle, ou n’est pas fait. Aucun autre ne le remplace, même en panne. Le détail est sous « Qui lit ce que lit … », avec le nom du persona.
 
 ## Donner un droit
 

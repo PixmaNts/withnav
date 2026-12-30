@@ -128,8 +128,6 @@ In the description, say what changed for the user and how you verified it.
   `bosco-n1-worker` binary, which `cargo test -p bosco` does not build. Run
   `cargo build -p bosco-n1-worker` first; without it they stop with "the built bosco-n1-worker
   was not found".
-- **Use umask 022.** A test of Bosco's update expects an installed binary with mode 0755. A
-  stricter umask, such as 077, removes those bits and the test fails.
 - **Test from a clean clone or worktree.** Some Navigator tests run without a workspace root, so they
   read the `.withnav/` folder of the checkout itself. That folder is ignored by git: what you keep
   there, such as your own intent record, can change the result on your machine only.

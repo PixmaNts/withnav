@@ -26,7 +26,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`bosco`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
-| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (Bosco's five; `python` and `remote-machine` with `bash`), rewritten at each start. |
+| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (Bosco's nine; `python` and `remote-machine` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.bosco/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
 | `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with Bosco, forum topics with their personas; see Telegram). |
 | `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and what it sent; never the bot token. |
@@ -39,11 +39,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | `data/bosco.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
 
-Bosco refuses to start when one of its directories equals, contains or is inside one of
-WithNav's, compared both as written and after resolving symlinks in the existing part of the
-path. A path containing `..`, or whose existing part cannot be resolved, is refused as
-ambiguous. New directories are created `0700`. This keeps the two products' files apart; it is
-not a sandbox (a bind mount, a hard link or a symlink created after the check is not detected).
+New directories are created `0700`.
 
 ## Commands
 
@@ -224,8 +220,6 @@ Traefik in [the guide](../../book-bosco/en/src/sign-in.md)):
 - `serve` prints both at start with where they come from, and warns about a public address without a
   trusted proxy.
 - No header signs anyone in: a proxy that authenticates comes in addition to pairing.
-- An older release refuses both the `public_access` key and `--trusted-proxy`: empty the settings and
-  run `install-service --force --from-settings` before going back to one.
 
 ### Turn authentication off (dangerous)
 
@@ -253,8 +247,7 @@ every browser out as usual. `serve` refuses to start when it cannot make `data/a
 by which `health` and `pair` know of a run opened with the flag.
 
 The page can neither use nor change sessions, links and the password meanwhile. To undo it, remove the
-key, drop the flag and restart. Remove the key before going back to a release without this option, which refuses the file.
-See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
+key, drop the flag and restart. See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 
 ## Persona tools
 
@@ -397,8 +390,8 @@ and opens an incident rather than sending the call again. See the
 
 A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the
 workflow's persona: it must hold the tool, files stay inside its working folder, and whatever would
-ask the owner is refused, so `fetch` needs a written allow rule for every address it asks for,
-redirects included. A server of your network or of this machine is reached only by a rule naming
+ask the owner is refused. `fetch` reads the public sites its `url` writes in plain, which the
+proposal shows, and needs a written allow rule for any other address, redirects included. A server of your network or of this machine is reached only by a rule naming
 that exact host (`http://192.168.1.10:8123/*`): a broad rule never opens it, since the address may
 come from outside data. The run page gives the rule a refused address needs. The same holds for the `fetch`
 of an `agent` step. The proposal lists the exact tool
@@ -429,7 +422,8 @@ An `agent` step gives the workflow's own persona one bounded job: a fixed goal, 
 step's argument expressions, and limits of turns (1 to 20), output tokens and time. It uses that
 persona's role and model, but no remembered facts, skills or existing conversation, and no new chat
 appears in the persona's history. It has no tool unless the step lists them, 16 at most: `read`, `grep`,
-`glob`, `fetch`, `write`, `edit`, `bash`, or `workflow:<id>` for a workflow its persona may call. **The
+`glob`, `fetch`, `write`, `edit`, `bash`, `mcp:<server>/<tool>` for a tool its persona holds, or
+`workflow:<id>` for a workflow its persona may call. **The
 approved version is the permission**: the proposal names each tool and says which can act outside, and nobody
 is asked during the run. Each call still goes through the permission decision: a written `ask` or `deny`
 rule and the fixed floor (a command that names a credential, for one) refuse it, and the model reads why.
@@ -451,7 +445,7 @@ and the fields saved in its file that wait for a restart; this conversation's mo
 Bosco's default, each persona's default and the catalogue's models; each MCP server
 declared or granted, whether it is reachable, the exact tools it offers, which persona may call
 which, and whether that persona's service is connected to it (`ready`, `failed`,
-`not_connected_until_restart`, `not_declared`). It never returns a role, path, URL or another
+`not_connected`, `not_declared`). It never returns a role, path, URL or another
 conversation, and it lists MCP tools without calling one.
 
 The `delegation` group holds `persona_delegate {persona, goal, title?}`, granted to the
@@ -562,7 +556,7 @@ one model turn the owner does not watch, which may incur charges.
 
 The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
 from an empty template or a copy of another one (never a right only Bosco may hold) and
-is served from the next start. The displayed name (`name:` in the definition) can change; the id
+is served at once. The displayed name (`name:` in the definition) can change; the id
 never does, since conversations, tasks, rights, workflows and Telegram topics name the persona by
 it. A paused persona starts nothing new and refuses the owner's messages, on the web and on
 Telegram; a running turn or workflow step ends normally. A workflow run already queued, or between
@@ -655,14 +649,13 @@ one reference (optionally after `Bearer`, `Basic` or `Token`) is not shown, and 
 one is typed; only a reference can be typed. The page asks for a confirmation before a program is
 added, changed (arguments or variables) or enabled, before stored headers go to another address, and
 before a server used by a persona or a workflow is disabled or removed. A server whose secret is
-missing is marked, and can be disabled or removed; the personas start only once every reference
-resolves. A file the loader refuses, or one that is a symbolic link, is left untouched.
+missing is marked, and stays out of service until its reference resolves. A file the loader refuses, or one that is a symbolic link, is left untouched.
 
 A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the
 editor is first read, and no model is given its connection); a granted server the file does not
-declare is granted but unavailable. The file is read at startup; remove the entry or set
-`enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
+declare is granted but unavailable. A change made on the page applies at each
+conversation's next message; one made by hand, at the next start. `config.json`'s `mcp` map is never started.
 
 **What is asked.** Reading what Bosco holds (tasks, workflows, runs, questions, reminders, scheduled
 tasks, settings, personas, models, servers, apps), drawing, proposing, asking a question or a
@@ -768,7 +761,7 @@ Aujourd'hui and buttons, with a SQLite file of its own. Bosco writes it from the
 request (the `apps` tools and the `app-authoring` skill).
 
 - **The folder**: `app.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
-  `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
+  `[tools.<name>]`, `[triggers.<name>]`), `main.py`, `schema.sql` in numbered steps, `page.html`, `tests/*.json`; 256 KiB at most. The
   author's guide is `assets/skills/app-authoring/SKILL.md`; its example runs in Bosco's tests.
 - **Approval**: one version, one hash, one proposal, accepted on the web page only; Telegram
   announces it with a link. The proposal is bound to the
@@ -777,7 +770,7 @@ request (the `apps` tools and the `app-authoring` skill).
   data before.
 - **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
   socket. Where the kernel offers them, Landlock and seccomp hold it to that; otherwise the log says
-  that the interpreter alone does. It asks Bosco for `sql`, `fetch`, `tool` and `now`; Bosco refuses
+  that the interpreter alone does. It asks Bosco for `sql`, `fetch`, `tool`, `send` and `now`; Bosco refuses
   what the approved `[reach]` does not name, follows no redirect out of it and adds the secrets, which
   no program sees. SQL has neither date functions nor chance. A whole call lasts 3 minutes at most, its
   queries and its waits included, and 6 run at once.
@@ -815,8 +808,8 @@ request (the `apps` tools and the `app-authoring` skill).
 - **Faults**: at the start, and with the tests after an update of Bosco, each app is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
-Not yet: sources it would watch and their events (`poll`), another persona that uses an app, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
-`page.html`. The manifest refuses them in plain words.
+Not yet: sources it would watch and their events (`poll`), another persona that uses an app, reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`) and
+`persona.md`. The manifest refuses them in plain words.
 
 ## Sources: a public feed read on a schedule
 
@@ -885,7 +878,7 @@ Help compare shopping choices using available information; ...
 The body is the persona's contract, its sessions' first system message. `description`, `model`,
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
 tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `displays`, `tasks`, `reminders`, and
-for Bosco alone `workflows` and `introspection`), including tools a later version adds to it, while the
+for Bosco alone `workflows`, `introspection`, `settings`, `connections` and `apps`), including tools a later version adds to it, while the
 `tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `system`, and
 Bosco's `delegation`, `scheduled_tasks` and `workflow_notes` are never granted whole, only by name;
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
@@ -937,12 +930,9 @@ unchanged. A saved file is written whole through a private sibling renamed over 
 `access: full`, the default, is not rewritten, and a selection stays a list of names unless the
 owner grants the group whole.
 
-The description, role, model, access and native tools apply to the persona's new conversations
-without a restart; a stopped conversation resumed later is rebuilt with the new role and tools but
-keeps its own saved model; a conversation already running keeps everything it started with, and
-its history. A revoked grant reaches every conversation's next action. The MCP
-grants and the root apply at the next start: the answer's `applied`
-lists the saved fields under `new_conversations` or `restart`.
+A save applies without a restart: to new conversations, and to the open ones from their next
+message. A turn under way ends with what it had, but a revoked grant is refused at its next action.
+The answer's `applied` lists the saved fields under `now` or `next_message`.
 
 The view's `auto_tasks` and a `PUT`'s optional `auto_tasks` (absent keeps it) are the persona's
 automatic-task switch, written `auto_tasks: true` in its file and off when absent; it applies at
@@ -958,13 +948,12 @@ if the list names every tool offered today: a tool the server adds later is not 
 (`mcp_servers: [<id>]`) grants every tool the server offers, later ones included. A server the
 definition did not grant before must be declared in `persona-mcp.json`, and a newly named tool
 must be one the server offers; a name already granted is kept even while the server is offline.
-A grant's change applies at the next start; a removed tool is refused to the next conversation
-at once.
+A removed tool is refused at once.
 
 `bash` (the `shell` group) and `fetch` (the `web` group) are granted by name, to no persona by
 default. `bash` is a general shell: it starts in the persona's folder but is neither confined to
 it nor a sandbox, and Python runs through it (`python3`). `fetch` reads one http(s) address,
-local networks included. A persona calls both only in the owner's own conversations, through nav's permission
+local networks included. In the owner's own conversations, both go through nav's permission
 flow unchanged (rules, the Instinct layer's judgement, the owner's question when it asks); a question
 for them is answered Allow once or Reject (Always is refused from the web app); read-only access
 removes `bash`. An `agent` step of an approved workflow may list them too, without a question at run time
@@ -975,9 +964,9 @@ token, its provider keys); a command of a workflow's `agent` step gets the same.
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`bosco` records the validation in
 `data/withnav.db`; revoking it keeps it revoked): Bosco's `app-authoring`,
-`app-triggers`, `display-authoring`, `workflow-authoring`,
+`app-triggers`, `app-pages`, `display-authoring`, `workflow-authoring`,
 `workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
-for every persona granted `bash` (written or removed when the
+and `remote-machine` for every persona granted `bash` (written or removed when the
 owner saves its definition). Granting `bash` does not grant `skill`: the persona lists and loads
 `python` only when its definition also grants `skill` (Agentic).
 Each persona's skill discovery reads only `config/personas/<persona>/` and its root: the start is
@@ -997,15 +986,15 @@ owner's conversation a file call outside the root goes to the usual decision (ru
 flow, the owner's question); a session the owner takes no part in stays in its root. The persona's
 sessions have no scratch or temporary folder where a write would skip the decision.
 
-Every engine tool call passes the permission flow: a read it does not find read-only, or a write
-(task creation, workflow proposal) it does not find requested, waits on the owner's permission
-question in the conversation. That question allows a write once only (so does a file write's question,
+The engine tools that read or propose ask nothing unless a written rule asks or denies. One that
+acts (task creation, a reminder, starting a workflow) passes the permission flow: when that does not
+find it requested, it waits on the owner's permission question in the conversation. That question allows a write once only (so does a file write's question,
 unless the file is in the persona's root: then Always stores one rule for that exact write of
 that file, for that persona in that root only, and nothing wider): it offers no Always, and the
 server refuses Always (which would store a rule) as well as the folder and session-configuration
 answers (one approval in the harness, but named for a wider scope), so every later write the
 flow does not allow asks again.
-Allowing a workflow proposal never activates it: only the owner's Activer on its proposal in
+A workflow proposal activates nothing: only the owner's Activer on its proposal in
 Aujourd'hui does (`POST /api/v1/proposals/{id}/answer`). From then on its triggers start it.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
@@ -1053,7 +1042,7 @@ Bosco does not replace itself. The owner unpacks a release into `<home>/bin/<ver
 Administration › Réglages also holds:
 
 - **Conversations**: `permissions.review`, `compaction.writer` and `compaction.chunk_tokens` of
-  `config/config.json`, read by each conversation when it is opened or resumed. Turning the review
+  `config/config.json`, read by new conversations, and by the open ones at their next message. Turning the review
   on or off asks for a confirmation. The `scratch_dirs` permission key and `goal_watch.notes` have no
   effect here: a persona writes in its own folder only, and no screen sets a conversation goal.
 - **Sauvegardes automatiques** ([ADR 0040](../../docs/adr/0040-automatic-backups.md)): on by
@@ -1075,9 +1064,7 @@ Administration › Réglages also holds:
   - **They are on the same disk as the home and do not survive it**: copy the folder elsewhere by
     your own means, and the vault key apart from it.
   - `bosco.json` holds a `backups` key (`{"enabled", "at", "keep"}`) only while a value differs
-    from its default. A release older than this one refuses to start on that key: before going back
-    to it, put back 03:00, 7 and on in the page, or remove the key by hand. It lists the automatic
-    backups among the others and deletes none on its own.
+    from its default.
 - **Sauvegarde**: writes a backup like `bosco backup`, one at a time, into `<home>/backups`
   (or `<data directory>-backups` beside the per-user data), lists and deletes them and gives the
   restore command. A persona folder outside `persona_roots` and symbolic links are not copied:
@@ -1139,7 +1126,7 @@ Administration › Réglages also holds:
   that key (never overwriting) and an empty vault.
   `bosco vault status` prints the state and key path. While the vault is locked the host
   still starts, reads and writes of values refuse, names and set times stay listed, the screen
-  shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
+  shows « Coffre déverrouillé », « Coffre verrouillé : clé absente » or « clé incorrecte » and
   disables edits, and storing or deleting a secret answers `409 vault_locked`. A configuration
   names a secret instead of holding it: `{secret:NAME}` wherever `persona-mcp.json` accepts
   `{env:NAME}`, and the Telegram bot token is read from the credential `telegram-bot-token`,
@@ -1206,10 +1193,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
 }
 ```
 
-- `enabled`: `false` keeps the file and stops the channel; absent means `true`. **Before rolling
-  back to an older release**, turn the channel on again (or remove `"enabled"` from the file): a
-  release without this field refuses the file, and `serve` does not start at all, not only the
-  channel.
+- `enabled`: `false` keeps the file and stops the channel; absent means `true`.
 - `owner_user_id`: the owner's numeric Telegram user id, positive.
 - `chat_id`: the private chat with the bot, which is Bosco's. It equals `owner_user_id`
   (a private chat's id is the user's id). The first version's file, these two fields alone, still
@@ -1288,7 +1272,7 @@ and the result of a task whose creation asked for it (Bosco's `task_create` with
 `"send_result": "telegram"`, shown on the proposal). A result is `<persona> — <title>`, the
 answer (control characters removed except line breaks, clipped to 1 500 characters, then « …
 (suite dans l'interface web) »), and the task's link or « voir la tâche dans l'interface web (<task
-id>) »; a task that ends without an answer sends `<persona> finished: <title> (<state>)` with the
+id>) »; a task that ends without an answer sends `<persona> — tâche terminée : <title>` (or `bloquée`, `échouée`) with the
 same link. Failures, outages and backups that fail are read on the page. Delivery is best effort
 and at most once: each is marked sent just before it leaves, and unmarked only when nothing left
 (no connection, or a 429); a refusal or a lost reply is not tried again. What had ended before the channel first looked is not sent. These

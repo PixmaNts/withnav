@@ -39,8 +39,8 @@ because a browser never sends it under another name.
   The terminal is the owner's own: `bosco pair` still makes a link and says that it is of no use
   meanwhile, and `pair --revoke-all` signs every browser out for good.
 - **A `GET` that acts asks for the request header too**, with authentication on or off: any website can
-  make the browser send a plain `GET`. Three do more than read: the models of a provider, the release
-  offered, and a persona's definition, which starts the declared MCP servers to list their tools.
+  make the browser send a plain `GET`. Two do more than read: the models of a provider, and a persona's
+  definition, which starts the declared MCP servers to list their tools.
 - **A host that cannot tell the other commands that it is open does not start.** `health` would
   otherwise call it closed.
 
@@ -63,6 +63,6 @@ A proxy must pass the public name on as `Host`, or the address it connects to.
 Any program and any person on the machine or the network can use the assistant: the `Host` check stops
 websites, not them.
 
-A script that reads one of the three routes above must now send the request header.
+A script that reads one of the two routes above must now send the request header.
 
 A release without this option refuses to start on a file that holds the key. Remove it before going back.

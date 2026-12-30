@@ -114,19 +114,22 @@ that shaped it:
 
 ## What changed since
 
-Note of 2026-12-22. The decision above is kept as it was written.
+Note of 2026-12-22, brought up to date on 2026-12-30. The decision above is kept as it was written.
 
 | Point | Now |
 | --- | --- |
 | 1, injection filter on mail | removed on 2026-12-22 with the built-in mail reader: mail is an ordinary use of workflows and MCP servers |
+| 1, trust and evidence of an event | not kept: Bosco raises its events itself |
 | 2, fixed-prompt LLM call | not built; an `agent` step without tools covers it |
 | 4, N2 | postponed by the owner on 2026-12-21; nothing is built |
-| 5, starting personas | Budget, Ops and Shopper ship beside the Coordinator |
+| 5, starting personas | Budget, Ops and Shopper ship beside the Coordinator; a new home starts with the Coordinator alone, and the page adds each of them |
+| 5, private memory of a persona | removed on 2026-12-27 |
 | 5, key-value store of a persona | not built |
 | 5, daily budget | postponed by the owner on 2026-12-21; the model gateway handles it |
 | 5 and 6, incidents that wake the Coordinator, with tools to act | planned; incidents are recorded and told to the owner |
 | 6, a repeatedly failing workflow becomes invalid | in service, after three failures in a row |
-| 7, approval of a change on Telegram | planned; only the questions of `ask` steps are answered there |
-| 7, a card for a persona, a right or a secret | the owner changes these himself, on the page |
+| 7, approval of a change on Telegram | not built: a change is a proposal, accepted on the page. Questions and permission requests are answered on Telegram |
+| 2 and 7, deadline of one hour, extended by quiet hours | a question of a workflow waits one day; a proposal does not expire; there are no quiet hours |
+| 7, a card for a persona, a right or a secret | a persona is a proposal, and a persona can ask for a secret, typed on the page; the owner can also change all three himself there |
 | 9, one-time link for secrets | not built; the owner types them in Administration ([0031](0031-named-secrets.md), [0033](0033-encrypted-secrets-vault.md)) |
 | 10, waiting for the runs to end | replaced by versions ([0024](0024-workflow-modification.md)) |

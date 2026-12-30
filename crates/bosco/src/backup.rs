@@ -136,6 +136,10 @@ pub enum PageBackupError {
 /// The version that wrote a whole manifest, whatever else this one reads in it.
 pub(crate) fn written_by(manifest: &[u8]) -> Option<String> {
     let manifest: serde_json::Value = serde_json::from_slice(manifest).ok()?;
+    // Up to 0.16.0 the field had another name, and always said 0.1.0.
+    if manifest["assistant_version"].is_string() {
+        return Some("0.16.0 or earlier".to_owned());
+    }
     manifest["bosco_version"].as_str().map(str::to_owned)
 }
 

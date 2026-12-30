@@ -86,3 +86,13 @@ Out of scope when written: Telegram step-card buttons, and `ask` inside a loop b
 
 2026-12-22. Both limits are gone. Telegram sends the buttons, as « Telegram phase 2 » above says, and a loop body
 admits `ask`, with one card per iteration.
+
+2026-12-30. The code now calls this card a question (table `run_question`, `run_questions/mod.rs`). What
+changed with it:
+
+- It waits one day. There are no quiet hours, and `urgent` is gone.
+- « Ignorer » is a third answer on the page: neither a yes nor a no, it takes `on_refused` as an expiry does.
+- `choose` can stand in place of `options`: the owner picks one item of a list of at most 20.
+- It goes to Telegram only when the workflow has `ask_on_telegram`, and shows its context as text, not JSON.
+  `telegram-state.json` keeps the questions sent under `asked`.
+- Telegram answers permission requests too.

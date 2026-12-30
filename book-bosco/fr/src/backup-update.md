@@ -2,7 +2,7 @@
 
 Des copies chaque nuit, un retour en arrière possible, des mises à jour que vous déclenchez.
 
-**Avant la version 1.0.0, les données d’un format ne passent pas à un autre.** Une sauvegarde ne se restaure qu’avec une version du même format.
+**Avant la version 1.0.0, les données d’un format ne passent pas à un autre.** Une sauvegarde ne se restaure qu’avec une version du même format. **La 0.16.1 ne lit ni les données ni les sauvegardes de la 0.16.0** : voir [De 0.16.0 à 0.16.1](#de-0160-à-0161).
 
 ## Sauvegarder
 
@@ -91,7 +91,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
    ```sh
    mkdir ~/bosco-restore
-   tar -xzf ~/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
+   tar -xzf ~/bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
    ~/bosco-restore/bosco restore CHEMIN --home ~/bosco-home
    ```
 
@@ -140,6 +140,33 @@ Si la nouvelle version ne démarre pas, remettez l’ancienne. `ls ~/bosco-home/
 ln -sfn ANCIENNE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
 
-**Si la nouvelle version garde ses données autrement**, elle refuse de démarrer, sans toucher à la base, et le journal le dit, en anglais (`comes from another version of Bosco`). Elle demande une installation neuve : suivez [Installer Bosco](install.md) avec un autre nom que `~/bosco-home`, et gardez l’ancien dossier. Rien n’y est converti ni effacé.
+**Si la nouvelle version garde ses données autrement**, elle refuse de démarrer, sans toucher à la base, et le journal le dit, en anglais (`comes from another version of Bosco`). Rien n’est converti ni effacé. Remettez l’ancienne version, ou partez d’un dossier vide, comme ci-dessous.
+
+### De 0.16.0 à 0.16.1
+
+**La 0.16.1 refuse les données et les sauvegardes de la 0.16.0, et les laisse telles quelles.** Il lui faut un nouveau dossier de données et un nouveau dossier de configuration : conversations, tâches, workflows, personas, modèles, clés et secrets sont à refaire. La page « Mises à jour » de la 0.16.0 ne peut pas s’en charger : la 0.16.1 ne démarre pas, et la 0.16.0 revient.
+
+Après l’étape 3 ci-dessus, faites ceci dans le même terminal, à la place de l’étape 4 :
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.0
+mkdir -m 700 ~/bosco-home
+mkdir -p ~/bosco-home/bin/$VERSION
+tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+ln -s $VERSION ~/bosco-home/bin/current
+systemctl --user start bosco
+```
+
+Le service, son jeton et la clé du coffre sont hors de ce dossier : ils restent. Ensuite, [ouvrez la page et connectez un modèle](first-start.md).
+
+Gardez `~/bosco-0.16.0` : seule la 0.16.0 le lit, et ses sauvegardes aussi. Pour y revenir :
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.1
+mv -T ~/bosco-0.16.0 ~/bosco-home
+systemctl --user start bosco
+```
 
 Suite : [dépannage et limites](troubleshooting.md).

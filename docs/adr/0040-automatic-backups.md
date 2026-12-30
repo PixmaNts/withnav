@@ -6,7 +6,7 @@ the backup and restore sentences of [0018](0018-assistant-sqlite-storage.md).
 ## Context
 
 [0018](0018-assistant-sqlite-storage.md) promised a nightly copy of `engine.db`. Until now a backup
-existed only when the owner clicked or typed a command. Conversations, memory and configuration live
+existed only when the owner clicked or typed a command. Conversations and configuration live
 outside `engine.db`, so a copy of that file alone does not bring an assistant back.
 
 ## Decision
@@ -39,7 +39,7 @@ and sent its external call a second time (2026-12-22).
   date, before any other file. The first `serve` settles the home before it starts anything and only
   then removes it. Backups leave it out.
 - **One transaction** (`store/restored.rs`) stops every unfinished run through the code that ends a
-  cancelled one, skips the schedules, HTTP sources and missions due since, blocks the tasks an
+  cancelled one, skips the schedules, HTTP sources and scheduled tasks due since, blocks the tasks an
   automatic persona would take, and writes the summary incident. The incident's id is the
   restore's: a start cut off between the commit and the removal finds it and changes nothing.
 - **Schedules** are skipped with the cursors a workflow brought back from retirement already uses,

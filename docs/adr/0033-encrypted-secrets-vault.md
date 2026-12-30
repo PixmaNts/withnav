@@ -71,7 +71,7 @@ outside the backed-up home as the fallback), never stored beside the vault.
   names it, naming the secret and the locked vault; a declaration with no secret reference is
   unaffected, so the host still starts and serves the screen.
 - **Commands.** `bosco vault init` creates the key (never overwriting; parent directory
-  0700, file 0600) and an empty or migrated vault, and refuses to create a new key for an
+  0700, file 0600) and an empty vault, and refuses to create a new key for an
   existing vault. `bosco vault status` prints the state and where the key is looked for.
 - **Backups and restore.** A backup copies the vault ciphertext with the configuration and
   never the key file (the key file is skipped even if misplaced in the home). Restore restores
@@ -101,8 +101,9 @@ outside the backed-up home as the fallback), never stored beside the vault.
 - The host remains diagnosable while locked: it starts, health reports the state, and the
   screen disables edits; the owner can run `bosco vault init` on an uninitialised home,
   supply the right key, or read why from the error naming the key path.
-- Named secrets move out of `secrets.json`; until the provider keys and launcher files follow,
-  `auth.json` remains plain-text 0600 and its compromise is still a full provider-key compromise.
+- Named secrets are out of `secrets.json`, which is no longer read; until the provider keys and
+  launcher files follow, `auth.json` remains plain-text 0600 and its compromise is still a
+  full provider-key compromise.
 - The Telegram bot token stays outside the vault so a locked vault does not silence Telegram;
   sealing it, the host token and the provider keys as systemd encrypted credentials means the
   home and its backups hold no copy of them, while an unsealed env file or vault key file still

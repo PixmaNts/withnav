@@ -16,7 +16,7 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 ## Decision
 
 - **SQLite in WAL mode**, one file `engine.db` for all engine state: events, runs, node results,
-  effects, outputs, kanban, cards, definitions, rights, encrypted secrets, key-value spaces,
+  effects, outputs, kanban, questions, proposals, definitions, rights, encrypted secrets, key-value spaces,
   schedules and settings. Persona conversation history stays in the shared harness's store;
   browser pairing stays in `browser.db`.
 - **Key-value data lives in key-value tables of the same file**, not in a separate engine.
@@ -29,7 +29,6 @@ small: thousands of events and runs per month. The owner asked whether loosely s
   alongside the vault key. After a restore, no unfinished run resumes on its own.
   *(Amended by [0040](0040-automatic-backups.md): the nightly backup is of the whole home, beside it.
   Its first start after a restore stops the unfinished runs and tells the owner once.)*
-- A free-space floor stops admission and dispatch before the disk fills.
 - Every transaction is instrumented.
 
 ## Consequences
@@ -60,6 +59,6 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 - secrets are in a vault file, not in the database ([0033](0033-encrypted-secrets-vault.md));
 - persona definitions and most settings are files; permission rules are in
   `data/withnav.db`;
-- the free-space floor is checked when an event or a call is admitted;
+- no free-space floor: a full disk shows as the error of the write that met it (2026-12-30);
 - finished runs are erased after a while, and freed pages are reused without shrinking the file
   ([0035](0035-run-retention.md)).

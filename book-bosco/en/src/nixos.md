@@ -283,15 +283,20 @@ The installed version is written at the foot of « Administration » (**« Versi
 
 Before a new version starts for the first time, a backup is written. If it fails, for want of space for example, Bosco starts all the same and the journal says so: `journalctl -u bosco`. It is named `backup-…-before-…`, and you delete it yourself in the page.
 
-### Go back
-
-`nixos-rebuild switch --rollback` brings the old program back, not the old data. If the new version had changed the database, the old one does not start, and changes nothing. The log says `database version … is newer than supported version …`:
+**0.16.1 refuses the data and the backups of 0.16.0, and leaves them as they are.** It does not start, and the journal says `comes from another version of Bosco`. [Go back](#go-back), or start from an empty folder, where everything the page sets has to be set up again:
 
 ```sh
-journalctl -u bosco -n 20
+sudo systemctl stop bosco
+sudo mv -T /var/lib/bosco /var/lib/bosco.before
+sudo systemd-tmpfiles --create --prefix=/var/lib/bosco
+sudo systemctl start bosco
 ```
 
-Restore the `backup-…-before-…` backup, as above. What happened since is lost.
+Then ask for [the first link](#the-first-link).
+
+### Go back
+
+`nixos-rebuild switch --rollback` brings the old program back. If the new version had refused the data, it changed nothing in it: the old one finds it as it was. If you had started from an empty folder, first stop Bosco and put `/var/lib/bosco.before` back in its place.
 
 ## Without authentication (dangerous)
 

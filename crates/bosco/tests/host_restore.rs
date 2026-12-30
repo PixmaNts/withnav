@@ -234,18 +234,23 @@ fn restore_refuses_a_backup_copied_in_part() {
 fn restore_says_a_backup_is_of_another_version() {
     let root = tempfile::tempdir().unwrap();
     let backup_dir = root.path().join("backup");
-    write_file(
-        &backup_dir.join("manifest.json"),
-        br#"{"bosco_version":"0.14.0"}"#,
-        0o600,
-    );
-    let output = restore(&backup_dir, &root.path().join("fresh-home"));
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("another version of Bosco (0.14.0)"),
-        "{stderr}"
-    );
+    for (manifest, version) in [
+        (r#"{"bosco_version":"0.14.0"}"#, "0.14.0"),
+        (r#"{"assistant_version":"0.1.0"}"#, "0.16.0 or earlier"),
+    ] {
+        write_file(
+            &backup_dir.join("manifest.json"),
+            manifest.as_bytes(),
+            0o600,
+        );
+        let output = restore(&backup_dir, &root.path().join("fresh-home"));
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("another version of Bosco ({version})")),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

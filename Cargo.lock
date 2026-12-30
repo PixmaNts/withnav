@@ -6497,7 +6497,7 @@ dependencies = [
 
 [[package]]
 name = "withnav"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -6602,7 +6602,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-harness"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6681,7 +6681,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-session-http"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "axum",
  "futures",

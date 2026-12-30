@@ -85,3 +85,5 @@ its own. And a key must never leave the machine in a response, a log, an audit r
 - 2026-12-21, owner: the search of a model's capabilities on models.dev stays simple. It proposes values, and
   the owner accepts them or not. Nothing is proposed when the catalogue is ambiguous about the model.
 - 2026-12-21, owner: cost budgets are postponed; the model gateway handles them.
+- 2026-12-30: the coordinator can propose a change of some other settings (`settings_propose`), saved only when
+  the owner accepts it. Providers, models, keys and assignments are not among them.

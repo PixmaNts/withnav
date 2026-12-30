@@ -6,13 +6,43 @@ requests land in `develop`.
 
 ## [Unreleased]
 
-### Changed
+## [0.16.1] - 2026-12-30
 
-- Bosco: the web interface's address that Telegram messages link to is now set in « Configurer
-  Telegram » and saved with the channel; « Lien dans Telegram » is gone.
+**Bosco 0.16.1 does not read the data of 0.16.0.** It refuses to start on it, leaves it untouched, and
+converts nothing: Bosco has no migration before 1.0.0. A backup made by 0.16.0 is refused too. Bosco starts
+again from an empty home, to be set up again. **nav is not concerned**: it keeps its conversations and its
+settings.
+
+### Before updating Bosco
+
+1. Note what you want to keep. Conversations, tasks, reminders, workflows and apps stay in the old home,
+   which only 0.16.0 can read.
+2. Do not use « Mises à jour » in 0.16.0: 0.16.1 would not start on the old data, and 0.16.0 would come back.
+3. Set the old home aside without deleting it, and start 0.16.1 in an empty one: the commands are in the
+   guide, [with systemd](https://withnav.dev/docs/bosco/en/backup-update.html#from-0160-to-0161) or
+   [on NixOS](https://withnav.dev/docs/bosco/en/nixos.html#update). The vault's key, the service and its token
+   are outside the home and stay. On NixOS, the backup written by itself before the new version does not
+   help here: 0.16.1 writes it, and neither version can restore it.
+4. Pair each browser again.
+
+Then set up again, from the page:
+
+- the providers, their keys, the models and the roles;
+- the named secrets;
+- the time zone, the hour and the number of backups;
+- the public address, the password and the identity provider;
+- Telegram: its token, its places and the web address its messages link to;
+- the MCP servers and the outside agents;
+- the personas, with their model, rights and folder, and the « Toujours » and written rules;
+- the workflows, sources, scheduled tasks, reminders and apps: ask Bosco to prepare them again.
+
+To go back, stop Bosco and give the old home its name again, with 0.16.0 as the program.
 
 ### Removed
 
+- Bosco: its memory. It no longer learns from finished conversations, and `memory_remember`, each persona's
+  « Mémoire » and the memory settings are gone. nav's memory does not change.
+- Bosco: the demonstration, with `bosco seed-demo` and the sample invoice.
 - Bosco: the page no longer updates it. Administration › Mises à jour, the notice in the header, the
   daily check of GitHub and the `update-apply` command are gone: Bosco no longer downloads,
   replaces or rolls back itself. NixOS updates the module; elsewhere, unpack the release into
@@ -20,69 +50,6 @@ requests land in `develop`.
   version is at the foot of Administration, and `version` in the health facts now names it (`release`
   is gone). A service unit that starts a fixed program path instead of `bin/current` must be
   moved aside and written again with `bosco install-service`, giving its options.
-- Bosco: `install-service --force` no longer overwrites a line changed or added by hand: it shows
-  those lines and leaves the unit as it is.
-
-### After updating
-
-- Bosco: connect your browsers again once. The password and the identity provider are kept.
-- Bosco: `models.json` and `config.json` are now the model settings themselves; `engine.db` holds no
-  copy. What only the database held is not carried over: the display labels, what was switched off,
-  the proxy marks and the workflow decision model. Set them again in Administration.
-- Bosco: one word, one meaning. On screen, « carte » is now a question, a proposal or a widget,
-  « mission » a tâche programmée, « rendez-vous » a déclencheur and « canal » Telegram. The routes,
-  the data, the tools (`questions_read`, `reminders_read`, `reminder_create`, `reminder_cancel`,
-  `scheduled_tasks_read`) and the `[triggers.<name>]` section of an app's `extension.toml` follow.
-  Older data is refused, and a persona definition or an app that names an old word is too: start
-  from a new data directory and a new configuration directory.
-- Bosco: a workflow or a source to accept is a proposal, under the message that prepared it, in
-  Aujourd'hui and under the versions of a workflow. It does not expire: one that can no longer be
-  accepted says why. Those waiting as cards before the update are lost with the older data.
-- Bosco: installing, updating, removing an app and going back to an earlier version are proposals too,
-  accepted on the web page only; Telegram announces each once, with a link. They do not expire. The data
-  of an app in service can no longer be swapped for data set aside: it is taken back when the app is
-  installed again, or the app starts from zero.
-- Bosco: the per-user folders of its former names (`assistant`, `withnav-assistant`,
-  `withnav-assistant-poc`) are no longer closed to the personas' file tools: delete those left on
-  your machine.
-- Bosco: the code names it, too. The crates are `bosco`, `bosco-api`, `bosco-core`, `bosco-engine`
-  and `bosco-n1-worker`; the agent a new `config.json` assigns by default is `bosco` (an existing
-  one keeps the role it names); its conversation database is `data/bosco.db`; and the header its
-  own routes demand is `X-Bosco-Request`. A page that still holds `assistant.*` storage keys
-  forgets them, and the vault of an older home is refused: start from a new data directory.
-- Bosco: the Coordinator is now shipped with `ask` and `scheduled_task_propose`. A definition you
-  changed gets them when you accept what the update proposes in Personas.
-- Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft`, `acp_agent_draft` and
-  `mcp_draft` are now `persona_propose`, `scheduled_task_propose`, `settings_propose`,
-  `acp_agent_propose` and `mcp_propose`. A persona definition you keep that ticks an old name is
-  refused: write the new one in its `tools`.
-- Bosco: this version no longer upgrades its data. A release whose database format differs refuses
-  the old data, which it leaves untouched: it needs a new data directory and a new configuration
-  directory. `bosco vault init` no longer imports `config/secrets.json`.
-- Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
-  is listed before the confirmation, and a deletion cut short is finished by the next start.
-- Bosco: a nightly backup is due when none succeeded since the chosen hour last passed, so a night
-  missed while the machine was off can give two backups that day. A failed one is tried again every
-  hour, the free space is no longer measured before a backup, and nightly backups made before this
-  version are no longer counted by the rotation.
-- Bosco: a backup made by an earlier version is not restored by this one, and the page says another
-  version made it. A restore copies the backup and refuses one with bytes missing: file checksums
-  are no longer kept or checked. Links are named once a backup is written, no longer before.
-- Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
-  and no sentence names a full disk. It shows as the error of the write that met it.
-- Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models
-  from Administration. What is saved there is written into both files again at each start.
-- Bosco: the purge of finished runs follows the machine's date and no longer suspends itself or asks
-  to confirm it.
-- Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
-  day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
-- Bosco: a permission or choice card has « Ignorer »: neither a yes nor a no, nothing runs and the
-  conversation goes on. A page opened before the update has to be reloaded to answer a card.
-- Bosco: a written « ask » or « deny » rule now also stops a workflow's persona step and an app in
-  service. A persona step's command that names a credential is refused.
-- Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
-  refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
-  does not send again a call whose answer never came.
 - Bosco: `bosco app check` and `bosco app propose` are removed. Bosco writes and proposes apps
   itself (`app_write`, `app_propose`).
 - Bosco: a waiting change of a workflow no longer offers « Prévisualiser sur les derniers
@@ -93,11 +60,58 @@ requests land in `develop`.
   call.
 - Bosco: the « Relancer les cas » button of a proposed workflow is removed, with its route. The
   report of the cases Bosco ran stays on the proposal; ask Bosco to run them again.
-- Bosco: the cards of a workflow's graph can no longer be moved by hand (« Réinitialiser les
+- Bosco: the boxes of a workflow's graph can no longer be moved by hand (« Réinitialiser les
   positions » goes too): they are placed automatically.
+- Bosco: the « À voir » list and the « Personne » and « Suggestion » filters of the tasks, which nothing
+  could fill.
+- Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models from
+  Administration, which writes both files.
+- Bosco: the import of the plain `config/secrets.json` by `bosco vault init`.
+
+### Added
+
+- Bosco: a persona can ask you for a secret (`request_secret`, held by Bosco by default): you type
+  it on Bosco's page, it goes to the vault and the model learns its name only.
+- Bosco: a permission or a choice has « Ignorer »: neither a yes nor a no, nothing runs and the conversation
+  goes on.
+- Bosco: one list of questions for workflows, apps, personas and outside agents, on Aujourd'hui.
 
 ### Changed
 
+- Bosco: one word, one meaning, on screen, in the routes and in the tools. « Carte » is now a question, a
+  proposal or a widget, « mission » a tâche programmée, « rendez-vous » a déclencheur, « canal » Telegram,
+  and the Coordinator is Bosco. The tools `persona_draft`, `mission_draft`, `settings_draft`,
+  `acp_agent_draft` and `mcp_draft` are now `persona_propose`, `scheduled_task_propose`,
+  `settings_propose`, `acp_agent_propose` and `mcp_propose`; an app declares `[triggers.<name>]`. A persona
+  definition or an app that uses an old name is refused. Bosco's own routes demand the header
+  `X-Bosco-Request`.
+- Bosco: a persona, a scheduled task, a settings change, an outside agent or an MCP server the
+  Coordinator prepared on a card is now a proposal, kept by Bosco. You accept, correct or refuse it under
+  the message that prepared it or in Aujourd'hui, after a restart and from another device too; it is
+  applied once. The token of a proposed server goes to the
+  vault as soon as you type it, and is erased if you refuse the proposal.
+- Bosco: a workflow or a source to accept is a proposal, under the message that prepared it, in
+  Aujourd'hui and under the versions of a workflow. It does not expire: one that can no longer be
+  accepted says why.
+- Bosco: a nightly backup is due when none succeeded since the chosen hour last passed, so a night
+  missed while the machine was off can give two backups that day. A failed one is tried again every
+  hour, and the free space is no longer measured first. A restore refuses a backup with bytes missing;
+  file checksums are no longer kept or checked.
+- Bosco: installing, updating, removing an app and going back to an earlier version are proposals too,
+  accepted on the web page only; Telegram announces each once, with a link. They do not expire. The data
+  of an app in service can no longer be swapped for data set aside: it is taken back when the app is
+  installed again, or the app starts from zero.
+- Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
+  is listed before the confirmation, and a deletion cut short is finished by the next start.
+- Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
+  and no sentence names a full disk. It shows as the error of the write that met it.
+- Bosco: the purge of finished runs follows the machine's date and no longer suspends itself or asks
+  to confirm it.
+- Bosco: a written « ask » or « deny » rule now also stops a workflow's persona step and an app in
+  service. A persona step's command that names a credential is refused.
+- Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
+  refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
+  does not send again a call whose answer never came.
 - Bosco no longer checks who owns the vault key or a service credential: their mode says who
   reads them.
 - Bosco: Administration › Serveurs MCP edits a server's headers and variables as they are, with the
@@ -106,34 +120,26 @@ requests land in `develop`.
 - Bosco asks no permission for what stays with it: reading its own data, drawing an answer and
   proposing. A new home with no decision model asks you one thing for a new persona: the proposal.
   A written rule still asks or denies.
-- Bosco: a call that could only fail is refused before asking you. A permission card says in French
+- Bosco: a call that could only fail is refused before asking you. A permission says in French
   what the call will do, the exact call below. A secret a conversation asks for is told in French
   on Aujourd'hui and shows beside the conversation, as does an open question.
 - Bosco: pausing or resuming a workflow is one press. The page says beforehand what it does, without
   a confirmation window or an acknowledgement; pressing twice does nothing more. A pause is no
   longer refused for a long backlog or an older version still running, and a resume is accepted
   while the persona is paused (nothing starts before the persona resumes).
+- Bosco, Telegram: a permission button answers after a restart too; a message written while a
+  request waits is delivered and sets the request aside, instead of being refused; a persona's
+  question shows with its options, and your next message answers it.
 - Bosco, Telegram: the chat follows the conversation. The rest of a turn arrives whether you
   answered on the page, the automatic review allowed the call or the work took long, and after a
   restart too. Telegram only says what calls for you: questions, permissions still open,
   displays and the last text of the turn; comments made while the persona works stay on the
-  page, and a call the automatic review allows does not ring. A card settled elsewhere loses its
-  buttons. A message written while a
-  turn runs is no longer refused: it waits its turn. After updating, your next message in each
-  place starts a new conversation.
-- Bosco, Telegram: a permission button answers after a restart too; a message written while a
-  request waits is delivered and sets the request aside, instead of being refused; a persona's
-  question shows with its options, and your next message answers it.
-
-### Changed
-
-- Bosco: a persona, a scheduled task, a settings change, an outside agent or an MCP server the
-  Coordinator prepares is now a proposal, kept by Bosco. The token of a proposed server goes to the
-  vault as soon as you type it, and is erased if you refuse the proposal.
-- Bosco: a persona can ask you for a secret (`request_secret`, the Coordinator by default): you type
-  it on Bosco's page, it goes to the vault and the model learns its name only.
-  You accept, correct or refuse it under the message that prepared it or in Aujourd'hui, after a
-  restart and from another device too; it is applied once.
+  page, and a call the automatic review allows does not ring. A question settled elsewhere loses its
+  buttons. A message written while a turn runs is no longer refused: it waits its turn.
+- Bosco: the web interface's address that Telegram messages link to is now set in « Configurer
+  Telegram » and saved with the channel; « Lien dans Telegram » is gone.
+- Bosco: `install-service --force` no longer overwrites a line changed or added by hand: it shows
+  those lines and leaves the unit as it is.
 
 ### Fixed
 
@@ -151,23 +157,20 @@ requests land in `develop`.
 - Bosco: a failed task of a persona starts again only through « Relancer », now on the board too,
   which warns when the first attempt may already have acted; a display the model wrote wrongly no
   longer closes the conversation; a persona's turn that ends without a word is a failure, also for
-  the Coordinator and for a mission; a finished task no longer says why it was blocked; a program
+  Bosco and for a scheduled task; a finished task no longer says why it was blocked; a program
   ending in `None` is no longer reported as crashed; a workflow's graph names its `call` and
-  `schedule` steps; the card of a workflow test no longer offers « Toujours autoriser »; and an
+  `schedule` steps; the proposal of a workflow test no longer offers « Toujours autoriser »; and an
   outside agent you turned off is no longer offered to its persona.
 - Bosco: after a restore, a script in a persona's folder can still be run, and what you allowed
-  « Toujours » still holds when the home is restored into another folder. A backup made before this
-  version gives scripts back without their right to run: make a new one. From the update after this
-  one on, a power cut while a failed update is put back no longer leaves Bosco starting on an empty
-  database.
-- Bosco, Telegram: fewer messages are lost to a network cut, a card Telegram refuses is no longer
+  « Toujours » still holds when the home is restored into another folder.
+- Bosco, Telegram: fewer messages are lost to a network cut, a question Telegram refuses is no longer
   sent again and again, and the failures of a workflow you retired or paused are no longer recalled
   every six hours; a task that ends long after it was created is announced even when fifty newer
   ones ended before it; a question that expired or was withdrawn says so when you press it; and
   the channel no longer rewrites its state file every few seconds when nothing happened.
-- Bosco, extensions: the page says why « Lancer maintenant » did not run, a refused button keeps the
-  file you dropped, a draft survives a stop while it is saved, and approval cards and the
-  Coordinator write hours in your time zone.
+- Bosco, apps: the page says why « Lancer maintenant » did not run, a refused button keeps the
+  file you dropped, a draft survives a stop while it is saved, and proposals and
+  Bosco write hours in your time zone.
 - nav and Bosco: a file changed by `write` or `edit` keeps its permissions, so a script stays
   executable and a new file follows the umask; deleting a conversation removes a subagent being
   created; a host without the `skill` tool lists no skills; a subagent's watchdog survives a
@@ -195,6 +198,8 @@ requests land in `develop`.
   takes no status for a criterion it did not send; with several folders open, the remark model reads
   a file of any of them; `nav acp` says when a permission answer or a cancel failed; in the terminal,
   an answer you typed stays in the field until the server takes it.
+- Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
+  day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
 
 ## [0.16.0] - 2026-12-25
 

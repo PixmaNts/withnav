@@ -89,7 +89,7 @@ A short line per crate, then the files of those that need them. Where new code g
 | `bosco` | the `bosco` program: `serve` runs the engine and one session service per persona, and serves the web interface and Telegram. The header of each module says what it owns | `withnav-harness`, `withnav-session-http`, `withnav-client-api`, `instinct-flow`, `bosco-*`; never `withnav` |
 | `bosco-core` | Bosco's wire contracts and pure rules: definitions, N0 expressions, kanban, displays, apps; no I/O | no crate of this workspace |
 | `bosco-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `bosco-core` |
-| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an app), and the supervisor that starts and stops it | no crate of this workspace |
+| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an app), and the host's side that starts, bounds and stops it | no crate of this workspace |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`, which connects to the owner and calls `withnav_tui::run`); `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `bosco*` |
 
 ### `withnav-client-api`

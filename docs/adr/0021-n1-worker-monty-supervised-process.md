@@ -102,3 +102,10 @@ is a bound on a hostile program by itself.
 - The fallback to confined CPython stays unimplemented, and a runtime that is
   absent, incompatible or unable to establish its limits means N1 is unavailable
   in the product — never a silent in-process or CPython substitute.
+
+## Notes
+
+2026-12-30. A calculation and a function of an app now go through the same process and the same
+messages: `Supervisor` and the `{"source", "program", "limits"}` document are gone, and
+`call::converse` starts, bounds and reaps the process. The codes and the limits above are unchanged. The
+current contract is in the [crate's README](../../crates/bosco-n1-worker/README.md).

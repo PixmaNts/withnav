@@ -11,7 +11,7 @@
 //!   accounting, which only sees allocations that pass through it.
 //! * `RLIMIT_FSIZE` — a backstop against writing a large file. It does not bound
 //!   a pipe, so the reply ceiling is enforced by the parent instead (see
-//!   [`crate::supervisor`]).
+//!   [`crate::call::converse`]).
 //!
 //! `RLIMIT_CORE` is dropped to zero so a crash cannot dump the sandbox's memory
 //! to disk.

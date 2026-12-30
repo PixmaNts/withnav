@@ -1,38 +1,39 @@
-//! One call of one function of an app: a process of its own that computes, and a host that
-//! answers for everything outside.
+//! One program in a process of its own that computes, and a host that bounds it and answers for
+//! everything outside.
 //!
-//! The process holds no file, no socket and no secret. When the program calls `sql`, `fetch`,
-//! `tool` or `now`, the process writes the request on stdout and waits for the host's answer on
-//! stdin, one JSON document per line; what the request may reach is the host's to decide.
+//! The process holds no file, no socket and no secret. A workflow's calculation asks for nothing.
+//! When a function of an app calls `sql`, `fetch`, `tool` or `send`, the process writes the request
+//! on stdout and waits for the host's answer on stdin, one JSON document per line; what the request
+//! may reach is the host's to decide.
 //!
 //! ```text
-//! host    {"source", "function", "args", "now", "limits"}
+//! host    {"program", "work", "limits"}
 //! process {"ask": {"name", "args", "named"}}      host {"ok": …} or {"raise", "message"}
-//! process {"done": …, "prints"} or {"failed": "…", "prints"}
+//! process {"done": {"value", "prints"}} or {"failed": {"failure", "prints"}}
 //! ```
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use monty::{MontyRun, RunProgress};
 use monty_types::{
-    CallArgs, CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject,
-    NameLookupResult, OsFunctionCall, PrintWriter, ResourceLimits, ResourceTracker,
+    CallArgs, CompileOptions, DateTimeSource, ExcType, ExtFunctionResult, MontyException,
+    MontyObject, NameLookupResult, OsFunctionCall, OsPolicy, PrintWriter, ProcessTime, RandomStart,
+    ResourceLimits, ResourceTracker, SandboxTimeZone, SleepMode,
 };
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::convert;
-use crate::engine::sandbox_policy;
-use crate::protocol::Limits;
+use crate::protocol::{ErrorCode, Failure, Limits, MAX_PROGRAM_BYTES, MAX_REQUEST_BYTES};
 
-/// The functions a program is given; there is nothing to import for them.
+/// The functions a program of an app is given; there is nothing to import for them.
 const GIVEN: [&str; 5] = ["sql", "fetch", "tool", "now", "send"];
 const MODULES: &str = "base64, bisect, collections, copy, csv, dataclasses, datetime, decimal, \
 fnmatch, functools, hashlib, itertools, json, math, re, statistics, tomllib, typing, unicodedata";
@@ -44,22 +45,38 @@ const PRINTS: usize = 16 * 1024;
 const PROBE: Duration = Duration::from_secs(5);
 /// The longest failure told.
 const FAILURE: usize = 4 * 1024;
+/// What is kept of the reason a process gives when it cannot run a program at all.
+const STDERR: u64 = 4 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub source: String,
-    pub function: String,
-    pub args: Value,
-    /// What `now()` gives: an RFC 3339 instant in the owner's zone.
-    pub now: String,
+    pub program: String,
+    pub work: Work,
     pub limits: Limits,
 }
 
+/// What is asked of a program.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Work {
+    /// A workflow's calculation: the value of the program's last expression, computed from
+    /// `source` alone. It is given no function to ask its host with.
+    Transform { source: Value },
+    /// One function of an app, its arguments given by name.
+    Function {
+        name: String,
+        args: Value,
+        /// What `now()` gives: an RFC 3339 instant in the owner's zone.
+        now: String,
+    },
+}
+
 impl Call {
-    /// Two seconds of computing, the time spent waiting for answers aside. The memory counts the
-    /// answers the program holds: a page of 5 MiB read as JSON takes ten times that.
-    pub const LIMITS: Limits = Limits {
+    /// What a function of an app may take: two seconds of computing, the time spent waiting for
+    /// answers aside. The memory counts the answers the program holds: a page of 5 MiB read as
+    /// JSON takes ten times that.
+    pub const APP_LIMITS: Limits = Limits {
         cpu_ms: 2_000,
         memory_bytes: 256 * 1024 * 1024,
         output_bytes: 4 * 1024 * 1024,
@@ -99,11 +116,12 @@ pub enum Answer {
 #[derive(Debug)]
 pub struct Spoken {
     /// What the function returned, or why it did not.
-    pub result: Result<Value, String>,
+    pub result: Result<Value, Failure>,
+    /// What a function of an app printed; a calculation's prints are dropped.
     pub prints: String,
 }
 
-/// What the kernel holds a call's process to.
+/// What the kernel refuses a call's process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     pub files: bool,
@@ -129,7 +147,7 @@ fn spawn(worker: &Path, mode: &str) -> io::Result<Killed> {
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map(Killed)
 }
@@ -154,8 +172,9 @@ pub fn converse(
     let (say, heard) = mpsc::channel();
     thread::spawn(move || {
         let mut lines = BufReader::new(stdout);
-        while let Ok(Some(line)) = read_line(&mut lines, most) {
-            if say.send(line).is_err() {
+        while let Some(line) = read_line(&mut lines, most).transpose() {
+            let last = line.is_err();
+            if say.send(line).is_err() || last {
                 break;
             }
         }
@@ -171,9 +190,11 @@ pub fn converse(
             }
         }
     });
-    let failed = |why: &str| Spoken {
-        result: Err(why.to_owned()),
-        prints: String::new(),
+    let failed = |failure| {
+        Ok(Spoken {
+            result: Err(failure),
+            prints: String::new(),
+        })
     };
     let patience = call.limits.wall_deadline();
     let mut line = serde_json::to_vec(call).map_err(io::Error::other)?;
@@ -183,26 +204,32 @@ pub fn converse(
         let left = until.saturating_duration_since(Instant::now());
         const OVER: &str = "the whole call took more time than it may";
         if left.is_zero() {
-            return Ok(failed(OVER));
+            return failed(Failure::new(ErrorCode::TimeLimit, OVER));
         }
-        let Ok(said) = heard.recv_timeout(patience.min(left)) else {
-            if left < patience && child.0.try_wait().is_ok_and(|status| status.is_none()) {
-                return Ok(failed(OVER));
+        let said = match heard.recv_timeout(patience.min(left)) {
+            Ok(Ok(said)) => said,
+            Ok(Err(error)) if error.kind() == io::ErrorKind::FileTooLarge => {
+                let why = format!("the program wrote more than the {most} bytes it may");
+                return failed(Failure::new(ErrorCode::OutputLimit, why));
             }
-            return Ok(match child.0.try_wait() {
-                Ok(Some(status)) if status.code() == Some(monty_types::OOM_EXIT_CODE) => {
-                    failed("the program used more memory than the 256 MiB of a call")
-                }
-                Ok(Some(status)) => failed(&format!(
-                    "the program ended its process without an answer ({status}): too much memory, or an answer over {} MiB",
-                    most >> 20
-                )),
-                _ => failed(&hint("the program went over the time limit of a call")),
-            });
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
+                return failed(died(child, call.limits));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let why = if left < patience {
+                    OVER
+                } else {
+                    "the program went over the time limit of a call"
+                };
+                return failed(Failure::new(ErrorCode::TimeLimit, why));
+            }
         };
         let said: Said = match serde_json::from_slice(&said) {
             Ok(said) => said,
-            Err(error) => return Ok(failed(&format!("the process answered badly: {error}"))),
+            Err(error) => {
+                let why = format!("the process answered badly: {error}");
+                return failed(Failure::new(ErrorCode::WorkerCrashed, why));
+            }
         };
         let ask = match said {
             Said::Ask(ask) => ask,
@@ -212,15 +239,20 @@ pub fn converse(
                     prints,
                 });
             }
-            Said::Failed { why, prints } => {
+            Said::Failed { failure, prints } => {
                 return Ok(Spoken {
-                    result: Err(why),
+                    result: Err(failure),
                     prints,
                 });
             }
         };
         line = match answer(&ask) {
-            None => return Ok(failed("the call was ended by Bosco")),
+            None => {
+                return failed(Failure::new(
+                    ErrorCode::SandboxError,
+                    "the call was ended by Bosco",
+                ));
+            }
             // Written around the host's own text, so its keys keep their order.
             Some(Answer::Json(text)) => format!("{{\"ok\":{text}}}").into_bytes(),
             Some(Answer::Raise(raise, message)) => json!({"raise": raise, "message": message})
@@ -236,6 +268,48 @@ pub fn converse(
                 .into_bytes();
         }
     }
+}
+
+/// Why a process ended without an answer, once its output is closed.
+fn died(mut child: Killed, limits: Limits) -> Failure {
+    // One that is already ending keeps its own status; one that only closed its output ends here.
+    let _ = child.0.kill();
+    let status = match child.0.wait() {
+        Ok(status) => status,
+        Err(error) => return Failure::new(ErrorCode::WorkerCrashed, error.to_string()),
+    };
+    if status.code() == Some(monty_types::OOM_EXIT_CODE) {
+        return Failure::new(
+            ErrorCode::MemoryLimit,
+            format!(
+                "the program used more memory than the {} MiB of a call",
+                limits.memory_bytes >> 20
+            ),
+        );
+    }
+    let mut reason = Vec::new();
+    if let Some(stderr) = child.0.stderr.take() {
+        let _ = stderr.take(STDERR).read_to_end(&mut reason);
+    }
+    let reason = String::from_utf8_lossy(&reason);
+    let why = format!(
+        "the program ended its process without an answer ({status}): too much memory, or a fault of the process\n{}",
+        reason.trim()
+    );
+    Failure::new(breached(status), why.trim_end())
+}
+
+/// The limit a process met, read from the signal the kernel ended it with.
+fn breached(status: ExitStatus) -> ErrorCode {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return match signal {
+            libc::SIGXCPU | libc::SIGKILL => ErrorCode::TimeLimit,
+            _ => ErrorCode::MemoryLimit,
+        };
+    }
+    let _ = status;
+    ErrorCode::WorkerCrashed
 }
 
 /// What the kernel refuses a call's process on this machine: the process tries each thing itself.
@@ -257,11 +331,15 @@ pub fn probe(worker: &Path) -> io::Result<Held> {
     serde_json::from_str(&said).map_err(io::Error::other)
 }
 
-/// One line without its end, `None` at the end of the stream or past `most` bytes.
+/// One line without its end, `None` at the end of the stream; past `most` bytes, an error of kind
+/// `FileTooLarge`, and no more than that is read.
 fn read_line(source: &mut impl BufRead, most: usize) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     let limit = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     source.by_ref().take(limit).read_until(b'\n', &mut line)?;
+    if line.len() > most && !line.ends_with(b"\n") {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     if line.pop() != Some(b'\n') {
         return Ok(None);
     }
@@ -274,8 +352,15 @@ fn read_line(source: &mut impl BufRead, most: usize) -> io::Result<Option<Vec<u8
 #[serde(rename_all = "snake_case")]
 enum Said {
     Ask(Ask),
-    Done { value: Value, prints: String },
-    Failed { why: String, prints: String },
+    Done {
+        value: Value,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        prints: String,
+    },
+    Failed {
+        failure: Failure,
+        prints: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -285,34 +370,59 @@ struct Heard {
     message: Option<String>,
 }
 
-/// Reads one call on stdin. The caller bounds the process between this and [`serve`].
+/// Reads one call, holds the process to it with `confine`, then runs the program, asking `out`
+/// and hearing `source`.
 ///
 /// # Errors
-/// A request that is not one line of JSON, or limits outside what a call may have.
-pub fn read_call(source: &mut impl BufRead) -> Result<Call, String> {
+/// The process could not be confined, and nothing ran; or the host is gone. Everything else,
+/// a request that is no call included, is told to the host.
+pub fn serve(
+    source: &mut impl BufRead,
+    out: &mut impl Write,
+    confine: impl FnOnce(&Call) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut prints = String::new();
+    let result = match read_call(source) {
+        Ok(call) => {
+            confine(&call)?;
+            match &call.work {
+                Work::Transform { source } => calculate(&call, source),
+                Work::Function { name, args, now } => {
+                    call_function(&call, name, args, now, source, out, &mut prints)
+                }
+            }
+        }
+        Err(why) => Err(Failure::new(ErrorCode::InvalidTask, why)),
+    };
+    let said = match result {
+        Ok(value) => Said::Done { value, prints },
+        Err(failure) => Said::Failed {
+            failure: Failure::new(failure.code, cut(failure.message)),
+            prints,
+        },
+    };
+    write(out, &said)
+}
+
+fn read_call(source: &mut impl BufRead) -> Result<Call, String> {
     let line = read_line(source, LINE)
         .map_err(|error| error.to_string())?
         .ok_or("no call on stdin")?;
     let call: Call = serde_json::from_slice(&line).map_err(|error| error.to_string())?;
     call.limits.validated()?;
+    if let Work::Transform { .. } = call.work {
+        if line.len() > MAX_REQUEST_BYTES {
+            return Err(format!(
+                "the request is over the {MAX_REQUEST_BYTES} bytes of a calculation"
+            ));
+        }
+        if call.program.len() > MAX_PROGRAM_BYTES {
+            return Err(format!(
+                "the program is over the {MAX_PROGRAM_BYTES} bytes of a calculation"
+            ));
+        }
+    }
     Ok(call)
-}
-
-/// Runs `call`, asking `out` and hearing `source`.
-///
-/// # Errors
-/// Only when the host is gone: a program that fails is told to the host.
-pub fn serve(call: &Call, source: &mut impl BufRead, out: &mut impl Write) -> Result<(), String> {
-    let mut prints = String::new();
-    let result = execute(call, source, out, &mut prints)?;
-    let said = match result {
-        Ok(value) => Said::Done { value, prints },
-        Err(why) => Said::Failed {
-            why: cut(why),
-            prints,
-        },
-    };
-    write(out, &said)
 }
 
 fn write(out: &mut impl Write, said: &Said) -> Result<(), String> {
@@ -327,68 +437,104 @@ fn raise(kind: ExcType, message: impl Into<String>) -> ExtFunctionResult {
     MontyException::new(kind, Some(message.into())).into()
 }
 
-fn execute(
+/// No clock, no sleep, no chance and no zone of this machine: each is asked of the host, which
+/// refuses, so the same program on the same data computes the same thing on a replay. A generator
+/// the program seeds itself stays usable.
+fn sandbox_policy() -> OsPolicy {
+    OsPolicy {
+        datetime: DateTimeSource::CallHost,
+        sleep: SleepMode::CallHost,
+        process_time: ProcessTime::Zero,
+        random_start: RandomStart::CallHost,
+        timezone: SandboxTimeZone::utc(),
+    }
+}
+
+/// The interpreter reports its own limits as Python exceptions: they keep their codes.
+fn raised(error: &MontyException) -> Failure {
+    let code = match error.exc_type() {
+        ExcType::MemoryError => ErrorCode::MemoryLimit,
+        ExcType::TimeoutError => ErrorCode::TimeLimit,
+        _ => ErrorCode::SandboxError,
+    };
+    Failure::new(code, error.to_string())
+}
+
+fn compile(program: String, names: Vec<String>) -> Result<MontyRun, Failure> {
+    MontyRun::new(program, "main.py", names, CompileOptions::default())
+        .map(|run| run.with_os_policy(sandbox_policy()))
+        .map_err(|error| raised(&error))
+}
+
+fn budget(limits: Limits, memory: u64) -> ResourceTracker {
+    ResourceTracker::new(ResourceLimits {
+        max_feed_duration: Some(limits.cpu_duration()),
+        max_memory: usize::try_from(memory).ok(),
+        ..ResourceLimits::default()
+    })
+}
+
+fn input(value: &Value) -> Result<MontyObject, Failure> {
+    convert::json_to_monty(value).map_err(|why| Failure::new(ErrorCode::InvalidTask, why))
+}
+
+fn returned(who: &str, value: &MontyObject) -> Result<Value, Failure> {
+    convert::monty_to_json(value).map_err(|why| {
+        let why = format!("{who} returned something that cannot be used: {why}");
+        Failure::new(ErrorCode::SandboxError, why)
+    })
+}
+
+/// Runs a calculation in one go: the interpreter refuses by itself all it would ask a host for.
+fn calculate(call: &Call, source: &Value) -> Result<Value, Failure> {
+    let value = compile(call.program.clone(), vec!["source".to_owned()])?
+        .run(
+            vec![input(source)?],
+            budget(call.limits, call.limits.memory_bytes),
+            PrintWriter::Disabled,
+        )
+        .map_err(|error| raised(&error))?;
+    returned("the program", &value)
+}
+
+/// Runs `function` of an app, asking the host for each thing outside.
+fn call_function(
     call: &Call,
+    function: &str,
+    args: &Value,
+    now: &str,
     source: &mut impl BufRead,
     out: &mut impl Write,
     prints: &mut String,
-) -> Result<Result<Value, String>, String> {
+) -> Result<Value, Failure> {
     let mut names: Vec<String> = GIVEN.iter().map(ToString::to_string).collect();
     names.push("_args".to_owned());
     let mut inputs: Vec<MontyObject> = GIVEN
         .iter()
         .map(|name| MontyObject::function((*name).to_owned(), None))
         .collect();
-    inputs.push(match convert::json_to_monty(&call.args) {
-        Ok(args) => args,
-        Err(why) => return Ok(Err(why)),
-    });
-    let program = format!("{}\n{}(**_args)\n", call.source, call.function);
-    let run = match MontyRun::new(program, "main.py", names, CompileOptions::default()) {
-        Ok(run) => run.with_os_policy(sandbox_policy()),
-        Err(error) => return Ok(Err(hint(&error.to_string()))),
-    };
-    let limits = ResourceLimits {
-        max_feed_duration: Some(call.limits.cpu_duration()),
-        max_memory: usize::try_from(call.limits.memory_bytes / 2).ok(),
-        ..ResourceLimits::default()
-    };
-    let mut progress = run.start(
-        inputs,
-        ResourceTracker::new(limits),
-        PrintWriter::CollectString(prints, Some(PRINTS)),
-    );
+    inputs.push(input(args)?);
+    let run = compile(format!("{}\n{function}(**_args)\n", call.program), names)?;
+    // The other half is for the process itself and the answers of the host while they are read.
+    let budget = budget(call.limits, call.limits.memory_bytes / 2);
+    let mut print = PrintWriter::CollectString(prints, Some(PRINTS));
+    let mut progress = run.start(inputs, budget, print.reborrow());
     loop {
-        let step = match progress {
-            Ok(step) => step,
-            Err(error) => return Ok(Err(hint(&error.to_string()))),
-        };
-        progress = match step {
-            RunProgress::Complete(value) => {
-                return Ok(convert::monty_to_json(&value).map_err(|why| {
-                    format!(
-                        "{} returned something that cannot be used: {why}",
-                        call.function
-                    )
-                }));
-            }
+        progress = match progress.map_err(|error| raised(&error))? {
+            RunProgress::Complete(value) => return returned(function, &value),
             RunProgress::FunctionCall(asked) => {
-                let name = asked.function_name.clone();
-                let answer = if name == "now" {
-                    ExtFunctionResult::Return(MontyObject::string(call.now.clone()))
+                let answer = if asked.function_name == "now" {
+                    ExtFunctionResult::Return(MontyObject::string(now.to_owned()))
                 } else {
-                    match given(&name, &asked.args) {
+                    match given(&asked.function_name, &asked.args) {
                         Err(why) => raise(ExcType::TypeError, why),
-                        Ok(ask) => {
-                            write(out, &Said::Ask(ask))?;
-                            let line = read_line(source, LINE)
-                                .map_err(|error| error.to_string())?
-                                .ok_or("the host is gone")?;
-                            heard(&line)
-                        }
+                        Ok(ask) => heard(
+                            &answered(ask, source, out)
+                                .map_err(|why| Failure::new(ErrorCode::WorkerCrashed, why))?,
+                        ),
                     }
                 };
-                asked.resume(answer, PrintWriter::CollectString(prints, Some(PRINTS)))
+                asked.resume(answer, print.reborrow())
             }
             RunProgress::OsCall(asked) => {
                 let answer = match &asked.function_call {
@@ -401,19 +547,27 @@ fn execute(
                         "a program has no clock, file, environment or chance; now() gives the time as text",
                     ),
                 };
-                asked.resume(answer, PrintWriter::CollectString(prints, Some(PRINTS)))
+                asked.resume(answer, print.reborrow())
             }
-            RunProgress::NameLookup(asked) => asked.resume(
-                NameLookupResult::Undefined,
-                PrintWriter::CollectString(prints, Some(PRINTS)),
-            ),
+            RunProgress::NameLookup(asked) => {
+                asked.resume(NameLookupResult::Undefined, print.reborrow())
+            }
             RunProgress::ResolveFutures(_) => {
-                return Ok(Err(
-                    "await has nothing to wait for: fetch and tool answer at once".to_owned(),
+                return Err(Failure::new(
+                    ErrorCode::SandboxError,
+                    "await has nothing to wait for: fetch and tool answer at once",
                 ));
             }
         };
     }
+}
+
+/// The line the host answers `ask` with.
+fn answered(ask: Ask, source: &mut impl BufRead, out: &mut impl Write) -> Result<Vec<u8>, String> {
+    write(out, &Said::Ask(ask))?;
+    read_line(source, LINE)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the host is gone".to_owned())
 }
 
 fn given(name: &str, args: &CallArgs) -> Result<Ask, String> {
@@ -456,8 +610,10 @@ fn heard(line: &[u8]) -> ExtFunctionResult {
     }
 }
 
-/// What to do instead, for the refusals of the subset that a Python habit runs into.
-fn hint(error: &str) -> String {
+/// What the author of an app may do instead, for the refusals of the subset that a Python habit
+/// runs into.
+#[must_use]
+pub fn hint(error: &str) -> String {
     let advice = [
         ("No module named", format!("the modules are {MODULES}")),
         (

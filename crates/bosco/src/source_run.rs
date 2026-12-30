@@ -9,8 +9,7 @@ use std::pin::Pin;
 use bosco_core::n0::{schema, value};
 use bosco_engine::ports::transform::{TransformReply, TransformRequest};
 use bosco_engine::{Engine, EngineError, SourceAdmission};
-use bosco_n1_worker::protocol::MAX_REQUEST_BYTES;
-use bosco_n1_worker::{Limits, Task};
+use bosco_n1_worker::Limits;
 use serde_json::{Value, json};
 
 use crate::source_fetch::{FetchRefusal, Fetched};
@@ -71,32 +70,19 @@ pub(crate) async fn run_source_once(
         "fetched_at": fetched.fetched_at,
     });
     let limits = Limits::default();
-    let task = Task {
+    let request = TransformRequest {
         source,
         program: definition["program"]
             .as_str()
             .unwrap_or_default()
             .to_owned(),
-        limits,
-    };
-    let request_len = serde_json::to_vec(&task)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX);
-    if request_len > MAX_REQUEST_BYTES {
-        return unhealthy(engine, source_id, active.generation, "request_too_large").await;
-    }
-    let Task {
-        source,
-        program,
-        limits,
-    } = task;
-    let request = TransformRequest {
-        source,
-        program,
         cpu_ms: limits.cpu_ms,
         memory_bytes: limits.memory_bytes,
         output_bytes: limits.output_bytes,
     };
+    if !crate::n1::fits(&request) {
+        return unhealthy(engine, source_id, active.generation, "request_too_large").await;
+    }
     let result = match engine.run_transform(request).await {
         TransformReply::Result(result) => result,
         TransformReply::Failed { code, message } => {

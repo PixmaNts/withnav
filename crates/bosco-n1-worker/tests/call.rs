@@ -3,9 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use bosco_n1_worker::ErrorCode;
 #[cfg(unix)]
 use bosco_n1_worker::call::probe;
-use bosco_n1_worker::call::{Answer, Ask, Call, Raise, Spoken, converse};
+use bosco_n1_worker::call::{Answer, Ask, Call, Raise, Spoken, Work, converse, hint};
 use serde_json::{Value, json};
 
 /// Far more than any call here takes.
@@ -15,15 +16,26 @@ fn worker() -> &'static std::path::Path {
     std::path::Path::new(env!("CARGO_BIN_EXE_bosco-n1-worker"))
 }
 
-fn run(source: &str, args: Value, answer: impl FnMut(&Ask) -> Option<Answer>) -> Spoken {
-    let call = Call {
-        source: source.to_owned(),
-        function: "main".to_owned(),
-        args,
-        now: "2026-12-23T07:30:00+01:00".to_owned(),
-        limits: Call::LIMITS,
-    };
-    converse(worker(), &call, Instant::now() + LONG, answer).unwrap()
+fn call(program: &str, args: Value) -> Call {
+    Call {
+        program: program.to_owned(),
+        work: Work::Function {
+            name: "main".to_owned(),
+            args,
+            now: "2026-12-23T07:30:00+01:00".to_owned(),
+        },
+        limits: Call::APP_LIMITS,
+    }
+}
+
+fn run(program: &str, args: Value, answer: impl FnMut(&Ask) -> Option<Answer>) -> Spoken {
+    converse(
+        worker(),
+        &call(program, args),
+        Instant::now() + LONG,
+        answer,
+    )
+    .unwrap()
 }
 
 fn alone(source: &str) -> Spoken {
@@ -78,7 +90,7 @@ fn a_refusal_of_the_host_is_an_exception_the_program_may_catch() {
         json!("pas de réponse de a.example")
     );
     let not = "def main():\n    return fetch('https://a.example')\n";
-    let failure = run(not, json!({}), refuse).result.unwrap_err();
+    let failure = run(not, json!({}), refuse).result.unwrap_err().message;
     assert!(failure.contains("pas de réponse de a.example"), "{failure}");
 }
 
@@ -136,6 +148,7 @@ fn a_program_is_bounded_and_told_why() {
         })
         .result
         .unwrap_err();
+        let failure = hint(&failure.message);
         assert!(
             failure.to_lowercase().contains(part),
             "{part} is not in: {failure}"
@@ -166,12 +179,12 @@ fn the_process_denies_itself_files_sockets_and_programs() {
     assert!(held.files && held.sockets && held.programs, "{held:?}");
 }
 
-/// A program that is no worker: it reads nothing and says nothing for twenty seconds.
+/// A shell script that is no worker, in a folder of its own.
 #[cfg(unix)]
-fn deaf(dir: &std::path::Path) -> std::path::PathBuf {
+fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("deaf");
-    std::fs::write(&path, "#!/bin/sh\nexec sleep 20\n").unwrap();
+    let path = dir.join("script");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
@@ -184,17 +197,11 @@ fn deaf(dir: &std::path::Path) -> std::path::PathBuf {
 fn a_process_that_hears_nothing_holds_nobody() {
     let dir = std::env::temp_dir().join(format!("bosco-deaf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let worker = deaf(&dir);
+    let worker = script(&dir, "exec sleep 20");
     let started = Instant::now();
-    let call = Call {
-        source: "x".repeat(1 << 20),
-        function: "main".to_owned(),
-        args: json!({}),
-        now: "2026-12-23T07:30:00+01:00".to_owned(),
-        limits: Call::LIMITS,
-    };
+    let call = call(&"x".repeat(1 << 20), json!({}));
     let spoken = converse(&worker, &call, Instant::now() + LONG, |_| None).unwrap();
-    assert!(spoken.result.is_err());
+    assert_eq!(spoken.result.unwrap_err().code, ErrorCode::TimeLimit);
     assert!(probe(&worker).is_err());
     assert!(
         started.elapsed() < Duration::from_secs(17),
@@ -204,26 +211,58 @@ fn a_process_that_hears_nothing_holds_nobody() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Given processes that die without an answer, or that write without end
+// When a call is made of each
+// Then the way it ended gives the code, and the reason a process wrote of itself is told
+#[cfg(unix)]
+#[test]
+fn a_process_that_dies_is_told_by_the_way_it_ended() {
+    let dir = std::env::temp_dir().join(format!("bosco-dies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let call = call("", json!({}));
+    for (body, code, part) in [
+        (
+            "echo broken >&2; exit 7",
+            ErrorCode::WorkerCrashed,
+            "broken",
+        ),
+        ("exit 65", ErrorCode::MemoryLimit, "256 MiB"),
+        ("kill -SEGV $$", ErrorCode::MemoryLimit, "signal"),
+        ("kill -XCPU $$", ErrorCode::TimeLimit, "signal"),
+        ("exec cat /dev/zero", ErrorCode::OutputLimit, "bytes"),
+    ] {
+        let worker = script(&dir, body);
+        let spoken = converse(&worker, &call, Instant::now() + LONG, |_| None).unwrap();
+        let failure = spoken.result.unwrap_err();
+        assert_eq!(failure.code, code, "{body}: {}", failure.message);
+        assert!(
+            failure.message.contains(part),
+            "{body}: {}",
+            failure.message
+        );
+    }
+    let missing = dir.join("missing");
+    assert!(converse(&missing, &call, Instant::now() + LONG, |_| None).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // Given a program that asks its host again and again, each answer coming at once
 // When its whole time is over
 // Then the call ends there: no number of quick questions makes it last
 #[test]
 fn a_call_ends_when_its_whole_time_is_over() {
     let started = Instant::now();
-    let call = Call {
-        source: "def main():\n    while True:\n        sql('SELECT 1')\n".to_owned(),
-        function: "main".to_owned(),
-        args: json!({}),
-        now: "2026-12-23T07:30:00+01:00".to_owned(),
-        limits: Call::LIMITS,
-    };
+    let call = call(
+        "def main():\n    while True:\n        sql('SELECT 1')\n",
+        json!({}),
+    );
     let until = Instant::now() + Duration::from_millis(700);
     let spoken = converse(worker(), &call, until, |_| {
         std::thread::sleep(Duration::from_millis(20));
         Some(Answer::Json("[]".to_owned()))
     })
     .unwrap();
-    let why = spoken.result.unwrap_err();
+    let why = spoken.result.unwrap_err().message;
     assert!(why.contains("whole call"), "{why}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }

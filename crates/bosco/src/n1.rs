@@ -4,11 +4,14 @@
 //! to an in-process interpreter or to CPython when the binary is absent.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use bosco_engine::ports::transform::{
     TransformError, TransformReply, TransformRequest, TransformRunner,
 };
-use bosco_n1_worker::{ErrorCode, Limits, Reply, Task, supervisor::Supervisor};
+use bosco_n1_worker::call::{Call, Work, converse};
+use bosco_n1_worker::protocol::MAX_REQUEST_BYTES;
+use bosco_n1_worker::{ErrorCode, Limits};
 
 /// The binary name the worker is installed under, next to the `bosco` executable.
 const WORKER_BIN: &str = "bosco-n1-worker";
@@ -21,7 +24,7 @@ const UNLOCATED: &str = "the N1 worker binary cannot be located beside the bosco
 #[derive(Clone, Debug)]
 pub struct HostTransform {
     /// `None` when the executable's own folder cannot be known: nothing is run then.
-    supervisor: Option<Supervisor>,
+    worker: Option<PathBuf>,
 }
 
 impl HostTransform {
@@ -29,7 +32,7 @@ impl HostTransform {
     /// [`available`](Self::available), never replaced.
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self {
-            supervisor: Some(Supervisor::new(path)),
+            worker: Some(path.into()),
         }
     }
 
@@ -53,23 +56,19 @@ impl HostTransform {
     }
 
     fn unlocated() -> Self {
-        Self { supervisor: None }
+        Self { worker: None }
     }
 
     /// The worker's path when it is there, or why it is not.
     pub(crate) fn worker(&self) -> Result<PathBuf, String> {
         self.available()?;
-        let supervisor = self.supervisor.as_ref().ok_or(UNLOCATED)?;
-        Ok(supervisor.worker().to_owned())
+        Ok(self.worker.clone().ok_or(UNLOCATED)?)
     }
 }
 
 impl TransformRunner for HostTransform {
     fn available(&self) -> Result<(), String> {
-        let Some(supervisor) = &self.supervisor else {
-            return Err(UNLOCATED.into());
-        };
-        let path = supervisor.worker();
+        let path = self.worker.as_ref().ok_or(UNLOCATED)?;
         match std::fs::metadata(path) {
             Ok(metadata) if metadata.is_file() => Ok(()),
             Ok(_) => Err(format!(
@@ -84,23 +83,23 @@ impl TransformRunner for HostTransform {
     }
 
     fn run(&self, request: TransformRequest) -> TransformReply {
-        let Some(supervisor) = &self.supervisor else {
+        let Some(worker) = &self.worker else {
             return TransformReply::Failed {
                 code: TransformError::Unavailable,
                 message: UNLOCATED.into(),
             };
         };
-        let task = Task {
-            source: request.source,
-            program: request.program,
-            limits: Limits {
-                cpu_ms: request.cpu_ms,
-                memory_bytes: request.memory_bytes,
-                output_bytes: request.output_bytes,
+        let call = transform(request);
+        let until = Instant::now() + call.limits.wall_deadline();
+        // It is given nothing to ask with: a question would end it.
+        match converse(worker, &call, until, |_| None) {
+            Ok(spoken) => match spoken.result {
+                Ok(value) => TransformReply::Result(value),
+                Err(failure) => TransformReply::Failed {
+                    code: map_error(failure.code),
+                    message: failure.message,
+                },
             },
-        };
-        match supervisor.run(&task) {
-            Ok(reply) => map_reply(reply),
             // The binary disappeared since `available` last held: no spawn is possible, and no
             // in-process substitute stands in. Any other spawn error is a broken worker.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => TransformReply::Failed {
@@ -139,20 +138,25 @@ pub(crate) fn test_worker() -> HostTransform {
     }
 }
 
-fn map_reply(reply: Reply) -> TransformReply {
-    match (reply.ok, reply.result, reply.error) {
-        (true, Some(result), None) => TransformReply::Result(result),
-        (false, None, Some(failure)) => TransformReply::Failed {
-            code: map_error(failure.code),
-            message: failure.message,
+/// What the worker is sent for a workflow's calculation.
+fn transform(request: TransformRequest) -> Call {
+    Call {
+        program: request.program,
+        work: Work::Transform {
+            source: request.source,
         },
-        // The supervisor already refuses inconsistent replies; this guard is for a host that
-        // bypassed it.
-        _ => TransformReply::Failed {
-            code: TransformError::WorkerCrashed,
-            message: "the worker sent an inconsistent reply".into(),
+        limits: Limits {
+            cpu_ms: request.cpu_ms,
+            memory_bytes: request.memory_bytes,
+            output_bytes: request.output_bytes,
         },
     }
+}
+
+/// Whether the worker takes a request of this size: its program and its data together.
+pub(crate) fn fits(request: &TransformRequest) -> bool {
+    serde_json::to_vec(&transform(request.clone()))
+        .is_ok_and(|bytes| bytes.len() <= MAX_REQUEST_BYTES)
 }
 
 fn map_error(code: ErrorCode) -> TransformError {

@@ -81,3 +81,6 @@ without a fallback that would run arbitrary workflow text in-process.
 2026-12-22. The fields of `result` may now be lists and objects too, nested three levels deep at most, and not
 primitive values only. HTTP sources run their program in the same worker
 ([0032](0032-http-input-sources.md)). System isolation of the worker is still not built.
+
+2026-12-30. `HostTransform` starts the worker with `call::converse`, as an app's functions do; the
+separate `Supervisor` is gone.

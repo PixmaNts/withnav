@@ -1,5 +1,5 @@
-//! The transform step against the real worker and the real supervisor: a throwaway engine opens,
-//! proposes and approves a note workflow whose N1 step counts the note's words, runs it, and
+//! The transform step against the real worker process: a throwaway engine opens, proposes and
+//! approves a note workflow whose N1 step counts the note's words, runs it, and
 //! checks the run's path, outputs, decision and failure codes. No personal data leaves the
 //! temporary home; the worker's clock and entropy are configured away, so `now` and unseeded
 //! `random` are unavailable inside the sandbox.

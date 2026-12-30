@@ -4,7 +4,7 @@
 //! lives only in the host, so Monty never runs in the engine's process.
 //!
 //! The engine calls [`TransformRunner::run`] from a [`tokio::task::spawn_blocking`] task, because
-//! the supervisor spawns a child process, blocks on its stdout and kills it on a breach; none of
+//! the host spawns a child process, blocks on its stdout and kills it on a breach; none of
 //! that belongs on an async runtime thread. An absent worker is never replaced by an in-process
 //! interpreter: that is the one fallback that would silently run arbitrary text in the engine.
 

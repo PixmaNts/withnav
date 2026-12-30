@@ -1,11 +1,6 @@
-//! Wire types for one N1 transform request and its reply.
-//!
-//! The worker is spawned per task, so the protocol is one JSON document in and one JSON document
-//! out. Every field is explicit and unknown fields are refused: a caller that invents a field must
-//! hear about it rather than have it silently ignored.
+//! What bounds a program, and the closed list of reasons it can fail for.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Default computation budget: one second of Monty execution.
 pub const DEFAULT_CPU_MS: u64 = 1_000;
@@ -27,30 +22,14 @@ pub const MAX_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 /// Highest reply ceiling a caller may ask for.
 pub const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Largest request document the worker accepts on stdin.
-///
-/// A request is the caller's own data, not sandboxed code, but an unbounded read would let a
-/// broken caller exhaust the worker's memory before any limit is in place.
+/// Largest request accepted for a workflow's calculation, its program and its data together.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
-/// Largest program text accepted, in bytes.
+/// Largest program text accepted for a calculation, in bytes.
 ///
 /// Parsing and compiling happen before the first Monty checkpoint, so the time budget cannot
 /// interrupt them; a small source cap is what keeps that window bounded.
 pub const MAX_PROGRAM_BYTES: usize = 64 * 1024;
-
-/// One transform to run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Task {
-    /// The value bound to `source` in the sandbox.
-    pub source: Value,
-    /// The program to run. Its final expression is the result.
-    pub program: String,
-    /// Budgets for this run.
-    #[serde(default)]
-    pub limits: Limits,
-}
 
 /// Budgets for one run, in the units the OS and the interpreter use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,11 +109,11 @@ impl Limits {
 /// Extra wall time the parent allows over the computation budget: worker start, parse, compile.
 pub const PARENT_GRACE_MS: u64 = 3_000;
 
-/// Why a reply is not a result.
+/// Why a program gave no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// The request itself was malformed: bad JSON, unknown field, empty program, zero limit.
+    /// The request itself was malformed: bad JSON, unknown field, limit out of range, too large.
     InvalidTask,
     /// Sandboxed code raised, or the parser refused the program.
     SandboxError,
@@ -150,22 +129,7 @@ pub enum ErrorCode {
     WorkerCrashed,
 }
 
-impl ErrorCode {
-    /// Stable wire spelling, for logs that outlive this crate's enum.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidTask => "invalid_task",
-            Self::SandboxError => "sandbox_error",
-            Self::TimeLimit => "time_limit",
-            Self::MemoryLimit => "memory_limit",
-            Self::OutputLimit => "output_limit",
-            Self::WorkerCrashed => "worker_crashed",
-        }
-    }
-}
-
-/// The failure half of a reply.
+/// Why a program gave nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failure {
@@ -173,60 +137,12 @@ pub struct Failure {
     pub message: String,
 }
 
-/// One reply document.
-///
-/// Exactly one of `result` and `error` is set; `ok` says which, so a caller can branch before
-/// reading either.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Reply {
-    pub ok: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_result"
-    )]
-    pub result: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<Failure>,
-}
-
-/// Reads `result` so that a present `null` is `Some(Value::Null)` and only an absent key is
-/// `None`; a program whose last expression is `None` did succeed.
-fn present_result<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Value::deserialize(deserializer).map(Some)
-}
-
-impl Reply {
-    /// A successful reply carrying the program's JSON result.
+impl Failure {
     #[must_use]
-    pub fn result(value: Value) -> Self {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
-            ok: true,
-            result: Some(value),
-            error: None,
+            code,
+            message: message.into(),
         }
-    }
-
-    /// A failed reply.
-    #[must_use]
-    pub fn fail(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            result: None,
-            error: Some(Failure {
-                code,
-                message: message.into(),
-            }),
-        }
-    }
-
-    /// The error code of a failed reply.
-    #[must_use]
-    pub fn error_code(&self) -> Option<ErrorCode> {
-        self.error.as_ref().map(|failure| failure.code)
     }
 }

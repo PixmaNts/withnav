@@ -1,49 +1,48 @@
 # bosco-n1-worker
 
-One N1 transform, one process. The binary reads a JSON task on stdin, runs a
-program in [Monty](https://crates.io/crates/monty) 1.7.0 under real OS limits, and
-writes one JSON reply on stdout. The crate also holds the supervisor that spawns
-it, bounds how long it may run and how many bytes it may produce, kills it on a
-breach, and always reaps it.
+One program, one process. The binary reads a call on stdin, runs its program in
+[Monty](https://crates.io/crates/monty) 1.7.0 under real OS limits, and answers on stdout. The crate
+also holds the host's side (`call::converse`): it starts the process, bounds how long it may run and
+how many bytes it may answer, kills it on a breach, and always reaps it. There is no pool and no
+in-process fallback.
 
-**State: wired through the host.** The engine's `transform` step reaches this crate through the
-host's `TransformRunner` port (`crates/bosco/src/n1.rs` builds this crate's `Supervisor`); the
-engine itself never links it, so Monty never runs in the engine's process. This crate stays the
-worker binary plus the supervisor: one process per run, no pool, no in-process fallback.
+Two kinds of program go through it, the same way:
 
-The same binary has two other modes. `call` runs one function of an app: it reads the call on
-stdin, asks its host for each thing outside (`sql`, `fetch`, `tool`), one JSON line at a time, and
-writes what the function returned (`src/call.rs`). `probe` says which of files, sockets and programs
-this kernel refuses such a process.
+| | A workflow's calculation (`Work::Transform`) | A function of an app (`Work::Function`) |
+| --- | --- | --- |
+| Called by | `crates/bosco/src/n1.rs`, the engine's `TransformRunner` port | `crates/bosco/src/apps/call.rs` |
+| Is given | the name `source` | its arguments, and `sql`, `fetch`, `tool`, `send`, `now` |
+| Gives | its last expression | what the function returns |
+| `print()` | dropped | kept for the author, 16 KiB |
+| Computing | 1 s, up to 10 s | 2 s, waits aside |
+| CPU of the process | the computing, in whole seconds | four times the computing |
+| Memory of the process | 64 MiB, up to 256 MiB | 256 MiB |
+| Memory of the program | all of it | half of it: the rest is for reading what the host answers |
+| Answer | 1 MiB, up to 8 MiB | 4 MiB |
+| Request | 1 MiB, of which 64 KiB of program | 16 MiB |
+
+`bosco-n1-worker probe` says which of files, sockets and programs this kernel refuses such a process.
 
 ## The contract
 
-`stdin`, one document:
+One JSON document per line (`bosco-n1-worker call`):
 
-```json
-{"source": <json>, "program": "<code>", "limits": {"cpu_ms": 1000, "memory_bytes": 67108864, "output_bytes": 1048576}}
+```text
+host    {"program": "<code>", "work": {"transform": {"source": <json>}}, "limits": {"cpu_ms": 1000, "memory_bytes": 67108864, "output_bytes": 1048576}}
+host    {"program": "<code>", "work": {"function": {"name": "main", "args": {}, "now": "<RFC 3339>"}}, "limits": {…}}
+process {"ask": {"name": "sql", "args": […], "named": {…}}}          a function of an app only
+host    {"ok": <json>} or {"raise": "os", "message": "…"}
+process {"done": {"value": <json>, "prints": "…"}}
+process {"failed": {"failure": {"code": "sandbox_error", "message": "ValueError: ..."}, "prints": "…"}}
 ```
 
-`limits` is optional as a whole and per field; zeros are refused.
+Codes are stable: `invalid_task`, `sandbox_error`, `time_limit`, `memory_limit`, `output_limit`,
+`worker_crashed`.
 
-`stdout`, one document, and nothing else:
-
-```json
-{"ok": true, "result": <json>}
-{"ok": false, "error": {"code": "sandbox_error", "message": "ValueError: ..."}}
-```
-
-Codes are stable: `invalid_task`, `sandbox_error`, `time_limit`, `memory_limit`,
-`output_limit`, `worker_crashed`.
-
-Exit status is zero for every task outcome, including a program that raised:
-the reply already says what happened. A non-zero exit (70) means the worker
-itself failed — it could not read its request, could not install a limit, or could
-not write a reply. The parent reports that as `worker_crashed`, never as a task
-failure, and never falls back to an in-process interpreter.
-
-The program is bound to one input name, `source`; its final expression is the
-result. `print()` output is discarded, not forwarded: stdout belongs to the reply.
+Exit status is zero for every outcome of a program, including one that raised: the answer already
+says what happened. A non-zero exit (70) means the worker itself failed: it could not install a
+limit, or the host was gone. The host reports that as `worker_crashed`, with what the process wrote on
+stderr.
 
 ## The language is Monty's subset, not Python
 
@@ -77,7 +76,7 @@ non-string keys, `NaN`, infinity) is refused by name rather than stringified.
 
 Monty's defaults are a *hosted* sandbox: the clock reads the process clock and an
 unseeded `random` draws OS entropy. This worker configures an explicit
-`OsPolicy` that routes each of those to a host, and installs no host. The effect is
+`OsPolicy` that routes each of those to a host, which refuses them all. The effect is
 that they raise `NotImplementedError` inside the sandbox:
 
 | Attempt | Result |
@@ -99,20 +98,22 @@ bench instead of silently widening the surface.
 
 ## Limits: enforced, not declared
 
+For a calculation with the default limits:
+
 | Bound | How |
 | --- | --- |
 | 1 s of computation | Monty's `max_feed_duration` **and** `RLIMIT_CPU` (whole seconds, rounded up) **and** a parent wall deadline of `cpu_ms + 3 s` covering start, parse and compile |
 | 64 MiB of memory | `RLIMIT_AS` at exactly the budget, Monty's `max_memory` soft limit, and `monty-alloc`'s hard ceiling above it with `OOM_EXIT_CODE` |
 | 1 MiB of reply | counted by the parent **while reading** stdout; past the ceiling the child is killed and the reply is `output_limit` |
-| 1 MiB of request | refused while reading stdin, before anything runs |
+| 1 MiB of request | refused once read, before anything runs |
 | 64 KiB of program | refused before parsing, because parsing and compiling happen outside Monty's checkpoint budget |
 
 The worker applies `setrlimit` to itself *before* compiling or running the program,
 and exits non-zero instead of running if a limit cannot be installed.
 
-A breach never retries and never falls back. A killed worker is a `Reply`, not a
+A breach never retries and never falls back. A killed worker is a coded failure, not a
 panic: the parent survives a child that loops, a child that crashes and a child
-that floods stdout, and every path through the supervisor calls `wait`, so no
+that floods stdout, and every way out of `converse` kills and waits, so no
 process is left behind (a test scans `/proc` for zombie children after the fact).
 
 ## What is **not** guaranteed
@@ -139,7 +140,7 @@ This is the honest half, and it matters more than the table above.
   behaviour one byte either side of 1 s, 64 MiB or 1 MiB. For the endless loop the
   answer came from Monty's own budget at 1.003 s, before the parent's 4 s
   deadline, so neither the parent's kill nor `RLIMIT_CPU` was what stopped that
-  run; the parent's kill is proven on a child that never answers (`sleep 30`), and
+  run; the parent's kill is proven on a child that never answers (`sleep 20`), and
   `RLIMIT_CPU` was never independently provoked, because a program that computes
   without reaching a checkpoint is not in the bench. For the allocation breach the
   bench cannot say whether Monty's soft limit raised `MemoryError` or the
@@ -159,11 +160,11 @@ This is the honest half, and it matters more than the table above.
 - **The worker's own failure path is implemented, not exercised.** It exits 70
   when it cannot install a limit or write its reply, and the parent then reports
   `worker_crashed`; the bench proves the parent's side with a child that exits
-  non-zero, but no task it can build makes `setrlimit` fail.
+  non-zero, but no call it can build makes `setrlimit` fail.
 - **No authentication, no audit.** The request is trusted input from the parent.
   Error messages can quote the program's own text and exception text, bounded to
-  1 KiB; they are not guaranteed free of data the program held.
-- **A single supervisor, no pool.** One task per process, no reuse, no warm
+  4 KiB; they are not guaranteed free of data the program held.
+- **No pool.** One program per process, no reuse, no warm
   pool, no scheduling. Process start plus Monty's parse/compile is paid on every
   run.
 
@@ -173,7 +174,8 @@ This is the honest half, and it matters more than the table above.
 cargo test -p bosco-n1-worker
 ```
 
-The integration tests in `tests/banc.rs` spawn the real binary
+The integration tests (`tests/banc.rs` for a calculation, `tests/call.rs` for a function of an app
+and the host's side) spawn the real binary
 (`env!("CARGO_BIN_EXE_bosco-n1-worker")`) and take a few seconds: one test
 burns a full second of CPU, and the parent's kill tests wait for a deadline.
 

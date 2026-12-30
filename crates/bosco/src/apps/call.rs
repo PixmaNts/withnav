@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use bosco_core::app::Kind;
-use bosco_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
+use bosco_n1_worker::call::{Answer, Ask, Call as Program, Raise, Work, converse, hint};
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
@@ -541,11 +541,13 @@ impl Call {
         };
         let source = call.app.files.get(PROGRAM);
         let program = Program {
-            source: source.cloned().unwrap_or_default(),
-            function: call.function.clone(),
-            args: call.args.clone(),
-            now: call.now.clone(),
-            limits: Program::LIMITS,
+            program: source.cloned().unwrap_or_default(),
+            work: Work::Function {
+                name: call.function.clone(),
+                args: call.args.clone(),
+                now: call.now.clone(),
+            },
+            limits: Program::APP_LIMITS,
         };
         let spoken = converse(worker, &program, until, |ask| host.answer(ask));
         let Host {
@@ -566,7 +568,7 @@ impl Call {
             (None, Err(error)) => Err(format!("the program could not be started: {error}")),
             (None, Ok(spoken)) => {
                 trace.extend(spoken.prints.lines().map(|line| format!("print: {line}")));
-                spoken.result
+                spoken.result.map_err(|failure| hint(&failure.message))
             }
         };
         // A reference is shown nowhere and kept nowhere: the file's name stands for it.

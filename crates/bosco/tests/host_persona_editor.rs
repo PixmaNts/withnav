@@ -3414,6 +3414,122 @@ async fn a_helpers_send_cut_by_a_stop_asks_before_it_leaves_again() {
     host.personas.close().await;
 }
 
+// Given a call Vigie made that no answer came to, under a written « allow »
+// When the persona makes it again itself, or has a second Vigie make it
+// Then the owner is asked, and nothing more leaves
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helpers_send_with_no_answer_asks_before_it_leaves_again() {
+    for again in ["SEND", "HELP"] {
+        let mcp = support::mcp_server().await;
+        let host = shopper_with_a_helper(&mcp, 1).await;
+        let id = host.create("shopper").await;
+        host.turn_all("shopper", &id, "HELP").await;
+        let service = host.personas.service(&Persona::Shopper).unwrap();
+        let session = id.parse().unwrap();
+        // Vigie's report, once its send has timed out.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let events = service.events_after(session, None).await.unwrap();
+                if events.iter().any(|e| e.kind == "subagent.done") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(support::calls(&mcp).await.len(), 1);
+        let cursor = service.session_summary(session).await.unwrap().current_seq;
+        let sent = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": again}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let asked = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let events = service.events_after(session, Some(cursor)).await.unwrap();
+                if events.iter().any(|e| e.kind == "permission.requested") {
+                    break true;
+                }
+                if support::calls(&mcp).await.len() > 1 {
+                    break false;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(asked, "{again}: left again without a question");
+        assert_eq!(support::calls(&mcp).await.len(), 1, "{again}");
+        host.personas.close().await;
+    }
+}
+
+// Given a persona whose « Décision » model the owner removes, then sets again, while Bosco runs
+// When a task runs a command without him each time
+// Then the model judges it only while it is set, with no restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_decision_model_applies_to_tasks_without_a_restart() {
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 0.0,
+    };
+    let model = support::scripted_model_judging(Some(judge)).await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("completions$"))
+        .respond_with(|request: &wiremock::Request| {
+            if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
+                return support::text("done");
+            }
+            support::call_tool("bash", &json!({"command": "echo ok"}))
+        })
+        .with_priority(1)
+        .mount(&model)
+        .await;
+    let shopper =
+        include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  bash: true\n");
+    let host = Host::build(model, None, &[("shopper.md", &shopper)], true).await;
+    let judged = async || {
+        let requests = host.provider.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/systemone"))
+            .count()
+    };
+    let assign = async |instinct: Option<&str>| {
+        let state = host.administration();
+        let mut assignments = serde_json::to_value(&state.assignments).unwrap();
+        assignments["layers"] = match instinct {
+            Some(model) => json!({"instinct": {"model": model}}),
+            None => json!({}),
+        };
+        let body = json!({"revision": state.revision, "assignments": assignments});
+        let saved = host.owner("POST", "/api/v1/admin/assignments", &body).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+    };
+    let mut before = 0;
+    for (role, judges) in [
+        (None, true),
+        (Some(None), false),
+        (Some(Some(support::INSTINCT_MODEL)), true),
+    ] {
+        if let Some(instinct) = role {
+            assign(instinct).await;
+        }
+        fired(
+            &host,
+            &json!({"persona": "shopper", "goal": "Run it.", "in_minutes": 1}),
+        )
+        .await;
+        let now = judged().await;
+        assert_eq!(now > before, judges, "{role:?}");
+        before = now;
+    }
+    host.personas.close().await;
+}
+
 // Given a tool that may act, allowed by a written rule, and a conversation that can no longer
 //   write down the calls that leave
 // When its model sends

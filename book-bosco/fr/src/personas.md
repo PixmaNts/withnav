@@ -27,7 +27,7 @@ Bosco prépare d’origine les personas, workflows, apps, tâches programmées, 
 
 - **`bash` exécute des commandes avec votre compte.** Le dossier du persona ne l’enferme pas.
 - « Accès » sur « Lecture seule » retire les outils qui écrivent et `bash`, mais ne change rien aux outils des serveurs MCP.
-- **Sans vous**, un persona qui a `bash` ou `fetch` les utilise aussi pour ses tâches. Chaque appel est jugé par vos règles et par le modèle « Décision » (« Administration », « Rôles ») ; sans ce modèle, seules vos règles laissent passer. Une tâche programmée n’a ni l’un ni l’autre.
+- **Sans vous**, un persona qui a `bash` ou `fetch` les utilise aussi pour ses tâches, programmées comprises. Chaque appel est jugé par vos règles et par le modèle « Décision » (« Administration », « Rôles ») ; sans ce modèle, seules vos règles laissent passer.
 - **Sur une autre machine**, « Shell » permet `ssh` vers les machines que le compte de Bosco sait déjà joindre. Vous ouvrez l’accès vous-même ([sur NixOS](nixos.md#lui-ouvrir-une-autre-machine)).
 
 ## Changer les réglages en le demandant

@@ -482,9 +482,9 @@ claims the firing and creates its task in one `engine.db` transaction, before an
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live and folder; the goal comes as the
 owner's schedule (`schedule:owner`), never in Bosco conversation. It is a task turn as a
-delegation is, refusals included, but he has not agreed that one acts outside while he is away: no
-`bash`, no `fetch`, and the goal is not taken as his request, so a call that acts needs a written
-rule. The task is the owner's, assigned to the persona,
+delegation is, refusals included, with the `bash` and `fetch` the persona is granted; the title and
+goal he wrote or accepted are his request to the permission flow (ADR 0029). The task is the
+owner's, assigned to the persona,
 category `scheduled_task`, `data: {"scheduled_task_id"}`, its outcome in `result`/`block_reason` and its
 `evidence` `scheduled_task:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a

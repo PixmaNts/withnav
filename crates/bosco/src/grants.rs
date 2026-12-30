@@ -495,6 +495,18 @@ impl ToolGate for GrantGate {
         )
     }
 
+    fn helper_finished(
+        &self,
+        caller: &str,
+        tool: &str,
+        args: &serde_json::Value,
+        result: &ToolResult,
+    ) {
+        if let Some(turns) = self.turns() {
+            turns.helper_finished(caller, tool, args, result);
+        }
+    }
+
     fn recall(&self, session: &str, events: &[EventEnvelope]) {
         if let Some(turns) = self.turns() {
             turns.recall(session, events);

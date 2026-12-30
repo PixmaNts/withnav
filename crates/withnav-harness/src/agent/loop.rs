@@ -2102,6 +2102,9 @@ async fn execute_call_observed(
         Ok(result) => result,
         Err(e) => ToolResult::error("tool_error", e.to_string()),
     };
+    if let (Some(gate), Some(caller)) = (&actor.host.gate, &actor.caller) {
+        gate.helper_finished(&caller.session, &call.name, &call.args, &result);
+    }
     if let Some(observer) = observer.filter(|_| recorded)
         && !observer.settled(&call.id, &call.name, &result).await
     {

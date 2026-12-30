@@ -301,7 +301,15 @@ impl HostAdmin {
         runtime::accepts(&documents, &personas).map_err(|error| {
             AdminError::Refused(vec![Diagnostic::new("runtime_refused", "", error)])
         })?;
-        Ok(files::write(&self.dirs, &documents)?)
+        files::write(&self.dirs, &documents)?;
+        drop(_lock);
+        // The permission judge of each service running is the one saved now.
+        if let Some(core) = self.core.as_ref().and_then(std::sync::Weak::upgrade) {
+            for (_, service) in core.services() {
+                service.flows().reload_clients();
+            }
+        }
+        Ok(())
     }
 
     /// The connections this write would let send a usable secret to an address it was not sent to

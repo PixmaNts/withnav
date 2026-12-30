@@ -84,16 +84,16 @@ impl Host {
     fn workspace(&self, path: &Path) -> PathBuf {
         std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
-    fn entry(&self, workspace: PathBuf) -> Workspace {
-        let store = Arc::new(FlowStore::with_profile(
-            workspace.clone(),
-            self.config.clone(),
-            self.data.clone(),
-            self.profile.clone(),
-        ));
-        let records = Arc::new(Records::new(&self.data, &workspace));
+    /// The runtime of `workspace` over its flows and records, with the decision model as
+    /// `models.json` and `config.json` name it now.
+    fn runtime_over(
+        &self,
+        workspace: &Path,
+        store: &Arc<FlowStore>,
+        records: &Arc<Records>,
+    ) -> (Option<Arc<FlowRuntime>>, Option<instinct_flow::Diagnostic>) {
         let models =
-            crate::provider::config::load_models(self.models.as_deref(), &workspace, &self.config)
+            crate::provider::config::load_models(self.models.as_deref(), workspace, &self.config)
                 .map(|(models, _)| models);
         let client = models
             .as_ref()
@@ -130,6 +130,25 @@ impl Host {
                 .with_instinct(instinct)
                 .with_closed_switch(self.decisions_closed.clone()),
         ));
+        (runtime, diagnostic)
+    }
+    /// Takes up the decision model as saved since: the sessions opened from now on judge with it.
+    pub fn reload_clients(&self) {
+        let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, entry) in workspaces.iter_mut() {
+            (entry.runtime, entry.diagnostic) =
+                self.runtime_over(path, &entry.store, &entry.records);
+        }
+    }
+    fn entry(&self, workspace: PathBuf) -> Workspace {
+        let store = Arc::new(FlowStore::with_profile(
+            workspace.clone(),
+            self.config.clone(),
+            self.data.clone(),
+            self.profile.clone(),
+        ));
+        let records = Arc::new(Records::new(&self.data, &workspace));
+        let (runtime, diagnostic) = self.runtime_over(&workspace, &store, &records);
         Workspace {
             store,
             runtime,

@@ -111,6 +111,24 @@ impl TaskTurns {
         }
     }
 
+    /// What a call of a helper of conversation `caller` came to, kept as one of its own: the
+    /// same doubt, and the same call succeeding settles it.
+    pub(crate) fn helper_finished(
+        &self,
+        caller: &str,
+        tool: &str,
+        args: &serde_json::Value,
+        result: &ToolResult,
+    ) {
+        if may_have_acted(tool, false) {
+            let mut owners = lock(&self.owners);
+            let calls = owners.entry(caller.to_owned()).or_default();
+            let call = (tool.to_owned(), args.clone());
+            calls.sent.insert(String::new(), call);
+            calls.finished("", result);
+        }
+    }
+
     /// Puts back in doubt, for the owner's conversation `session` as it is resumed, the calls
     /// the stored events, its own and its helpers', say left and never came back: a Bosco cut in
     /// the middle of a turn forgets the turn and this doubt with it, not the events.

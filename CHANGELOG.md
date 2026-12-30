@@ -33,11 +33,11 @@ requests land in `develop`.
 
 - **Bosco**: a tool call that may have acted and whose answer was lost (a delay, a cut connection, an
   error) is no longer made again without you. The persona reads that it may have been done; if it makes
-  the same call again in that conversation, Bosco asks you, even under « Toujours autoriser ». This does
-  not cover a call stopped by « Arrêter », nor, once Bosco has restarted, one whose failure had been
-  recorded: asked again, it leaves without a question. A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and
-  counts as not sent. A helper's call
-  (Vigie, Lux) left without an answer is not asked about when the persona itself makes it again.
+  the same call again in that conversation, Bosco asks you, even under « Toujours autoriser ». A call a helper
+  (Vigie, Lux) made there counts too. This does not cover a call stopped by « Arrêter », nor, once
+  Bosco has restarted, one whose failure had been recorded: asked again, it leaves without a question.
+  A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and counts as
+  not sent.
 - **Bosco**: a persona's task stopped after it may have sent or changed something outside no longer
   starts again by itself once reopened. Like a failed task, it offers « Relancer », which asks for your
   confirmation, and no « Rouvrir ». Automatic tasks never start such a task, even after a second
@@ -54,6 +54,8 @@ requests land in `develop`.
   the same call leave again without you once your conversation is resumed: it asks, even under
   « Toujours autoriser ». The persona still does not remember the turn that was cut. A call that may
   act now leaves only once it is written down.
+- **Bosco**: a « Décision » model added or removed now reaches the tasks run without you at once, as
+  the page says, not at the next restart.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
   An app's call that got no answer says so too.

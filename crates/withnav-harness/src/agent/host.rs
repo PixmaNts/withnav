@@ -231,6 +231,17 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     /// first: the host reads back what a stop of the process made it forget.
     fn recall(&self, _session: &str, _events: &[EventEnvelope]) {}
 
+    /// What a call a subagent made came to, told to the conversation `caller` that started it: a
+    /// call left without an answer is its doubt too.
+    fn helper_finished(
+        &self,
+        _caller: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+        _result: &crate::tools::ToolResult,
+    ) {
+    }
+
     /// Observes a tool result before the runtime publishes it. A result can
     /// represent a refusal or cancellation, not necessarily a dispatched call.
     fn tool_finished(&self, _session: &str, _call_id: &str, _result: &crate::tools::ToolResult) {}

@@ -834,7 +834,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
 
 /**
  * What granting bash or fetch means, and what the current draft makes of it. Both are granted by name only, to no
- * persona by default, and run only in the owner's own conversations through WithNav's permission flow.
+ * persona by default, and run through WithNav's permission flow, in the owner's conversations and in tasks.
  */
 function OutsideNote({ kind, granted, readOnly, skill, judged }: { kind: "shell" | "web"; granted: boolean; readOnly: boolean; skill: boolean; judged: boolean }) {
   const flow = "Dans vos conversations, par le circuit d’autorisation habituel de WithNav : l’appel peut passer, être refusé ou vous être demandé ; une question ne propose alors que « Une fois » ou « Refuser », jamais « Toujours »."

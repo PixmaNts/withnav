@@ -20,10 +20,12 @@ requests land in `develop`.
 
 ### Fixed
 
-- **Bosco**: a tool call that may have acted and got no answer is no longer made again without you. The
-  persona reads that it may have been done; if it makes the same call again in that conversation, Bosco
-  asks you, even under « Toujours autoriser ». Until Bosco restarts. A call its server refuses for an
-  expired or missing token (HTTP 401/403) ran nothing and counts as not sent.
+- **Bosco**: a tool call that may have acted and whose answer was lost (a delay, a cut connection, an
+  error) is no longer made again without you. The persona reads that it may have been done; if it makes
+  the same call again in that conversation, Bosco asks you, even under « Toujours autoriser ». This does
+  not cover a call stopped by « Arrêter » or by a restart of Bosco: asked again, it leaves without a
+  question. A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and
+  counts as not sent.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
 

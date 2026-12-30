@@ -110,7 +110,7 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
         <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{hourFr(at)}</time></span>
         <button type="button" data-action="work-reminders" onClick={() => { const panels = document.getElementById("work-reminders-scheduled-tasks"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
           className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground @max-[40rem]:min-h-10">
-          <AlarmIcon aria-hidden className="size-4" />Rappels et scheduled_tasks
+          <AlarmIcon aria-hidden className="size-4" />Rappels et tâches programmées
         </button>
       </div>
       {board ? <WorkBoard tasks={tasks} asks={asks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
@@ -154,7 +154,7 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
         </div>
       )}
       </>}
-      {/* Reminders and scheduled_tasks stay one jump away, under the work, beside each other when there is room. */}
+      {/* Reminders and scheduled tasks stay one jump away, under the work, beside each other when there is room. */}
       <div id="work-reminders-scheduled-tasks" tabIndex={-1} className="grid items-start gap-4 rounded-xl @5xl:grid-cols-2">
         <RemindersPanel onSignedOut={onSignedOut} />
         <ScheduledTasksPanel personas={personas} onSignedOut={onSignedOut} />

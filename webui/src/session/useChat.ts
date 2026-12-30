@@ -14,7 +14,7 @@ import { useSessionChat } from "./useSessionChat";
 
 export type { Draft, Selection } from "./useSessionChat";
 
-export function useChat(workspace: string | null, sessionId: string | null, onCreated: (id: string) => void, { editor = false }: { editor?: boolean } = {}) {
+export function useChat(workspace: string | null, sessionId: string | null, onCreated: (id: string) => void, { editor = false, abandoned }: { editor?: boolean; abandoned?: () => boolean } = {}) {
   const qc = useQueryClient();
   const client = useMemo(() => navSessionClient(workspace, editor), [workspace, editor]);
   const onEnvelope = useCallback(
@@ -37,7 +37,7 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
     },
     [qc, workspace, sessionId],
   );
-  const core = useSessionChat(client, sessionId, onCreated, { onEnvelope });
+  const core = useSessionChat(client, sessionId, onCreated, { onEnvelope, abandoned });
   const { stream, view, summary, readOnly, stopped, setError, withErrors, ensureLive, setDraft, agentId } = core;
   // `mcp.status` is live-only: what changed before this subscription is read back once it is live.
   useEffect(() => {

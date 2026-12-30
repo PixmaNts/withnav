@@ -48,14 +48,15 @@ export function useSessionChat(
   client: SessionClient,
   sessionId: string | null,
   onCreated: (id: string) => void,
-  options: { onEnvelope?: (envelope: Envelope) => void } = {},
+  /** `abandoned`: the screen that wrote the first message is gone before its conversation exists. */
+  options: { onEnvelope?: (envelope: Envelope) => void; abandoned?: () => boolean } = {},
 ) {
   const words = useChatWords();
   const qc = useQueryClient();
   const scope = client.scope;
   const summary = useSummaryQuery(client, sessionId);
   const stopped = summary.data?.actor_state === "stopped";
-  const extra = options.onEnvelope;
+  const { onEnvelope: extra, abandoned } = options;
   const onEnvelope = useCallback(
     (envelope: Envelope) => {
       extra?.(envelope);
@@ -166,6 +167,8 @@ export function useSessionChat(
         // The files go first and one at a time: storing one may ask the owner a question.
         const lines = attachFile ? await uploadImages(id, documents, async (session, file) => ({ attachment_id: await attachFile(session, file) }), 1) : [];
         const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, (session, file) => upload(session, file).catch(named(file)))).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
+        // Given up while its first message created the conversation: nothing is said in it.
+        if (!sessionId && abandoned?.()) return false;
         await client.send(id, [...withLines(content, lines), ...images]);
         void qc.invalidateQueries({ queryKey: keys.sessions(scope) });
         return true;
@@ -173,7 +176,7 @@ export function useSessionChat(
       setBusy(false);
       return ok === true;
     },
-    [scope, client, sessionId, draft, withErrors, ensureLive, onCreated, qc, words],
+    [scope, client, sessionId, draft, withErrors, ensureLive, onCreated, abandoned, qc, words],
   );
 
   const stop = useCallback(async () => {

@@ -50,7 +50,11 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
     born.current = id;
     onSession(id);
   }, [onSession]);
-  const chat = useChat(workspace, session, created, { editor: true });
+  /** The tab was closed or started anew. */
+  const gone = useRef(false);
+  useEffect(() => () => { gone.current = true; }, []);
+  const abandoned = useCallback(() => gone.current, []);
+  const chat = useChat(workspace, session, created, { editor: true, abandoned });
   const commands = useCommands();
   const composer = useRef<ComposerHandle>(null);
   const [overlay, setOverlay] = useState<null | "models" | PalettePage>(null);

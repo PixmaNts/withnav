@@ -309,6 +309,31 @@ it("a creation that answers after New Conversation does not take the screen back
   await release();
   expect(posts("tabs").at(-1).tabs).toEqual({ sessions: ["NEW", null], active: 1 });
   expect(said("first words")).toBe(0);
+  // Another tab on screen gives nothing up: the message went out.
+  expect(sent()).toHaveLength(1);
+});
+
+const sent = () => nav.calls.filter((c) => c.path.endsWith("/messages"));
+
+it("does not send the first message of a tab closed while its conversation is created", async () => {
+  const release = holdCreations();
+  await open();
+  await write("first words");
+  await click(button("Close New session"));
+  await release();
+  expect(sent()).toEqual([]);
+});
+
+it("does not send the first message of a tab started anew while its conversation is created", async () => {
+  const release = holdCreations();
+  await open();
+  await write("first words");
+  // The Send button waits for the message on its way; Enter still takes a command of the screen's own.
+  type(prompt(), "/new");
+  await act(async () => void prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await release();
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: [null], active: 0 });
+  expect(sent()).toEqual([]);
 });
 
 /** The tabs of the strip, by their titles. */

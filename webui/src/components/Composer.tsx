@@ -242,9 +242,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   };
 
   const submit = async (line = text) => {
-    if ((!line.trim() && !files.length) || sending || disabled || props.blocked) return;
-    props.onError(null);
+    if ((!line.trim() && !files.length) || disabled || props.blocked) return;
     const routed = gate(route(line, delegate && caps.delegate, said), caps, said);
+    // While a message is on its way, only what the screen does itself still goes: `/new` leaves it behind.
+    if (sending && routed.type !== "client") return;
+    props.onError(null);
     if (routed.type === "refused") {
       props.onError(routed.reason);
       return;

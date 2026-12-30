@@ -1,9 +1,12 @@
 // One conversation: nav web's transcript, composer, model picker and cards, and what links it to the
 // editor. The rules of a screen around a conversation are shared with nav web (`useChatScreen`).
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
+import { HttpError } from "../api/errors";
 import { useCommands } from "../api/queries";
+import { nextBackoff } from "../api/sse";
 import { CommandPalette, type PalettePage } from "../components/CommandPalette";
 import { Composer, type ComposerHandle } from "../components/Composer";
 import { ImageProvider } from "../components/ImageScope";
@@ -20,10 +23,14 @@ interface Props {
   session: string | null;
   /** Counts the restarts of nav since the panel opened. */
   restarts: number;
-  onSession: (id: string | null) => void;
+  /** The agent a new conversation was asked for with. */
+  agent?: string;
+  onSession: (id: string) => void;
+  onNew: (agent?: string) => void;
 }
 
-export function Conversation({ workspace, session, restarts, onSession }: Props) {
+export function Conversation({ workspace, session, restarts, agent, onSession, onNew }: Props) {
+  const qc = useQueryClient();
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
   const created = useCallback((id: string) => {
@@ -36,10 +43,14 @@ export function Conversation({ workspace, session, restarts, onSession }: Props)
   const [overlay, setOverlay] = useState<null | "models" | PalettePage>(null);
   const screen = useChatScreen(chat, session, {
     composer,
-    newSession: () => onSession(null),
+    newSession: onNew,
     openModels: () => setOverlay("models"),
     openPalette: setOverlay,
   });
+
+  useEffect(() => {
+    if (agent) chat.setDraft({ agent, model: null, variant: undefined });
+  }, []);
 
   // A conversation on screen is a live one, after a reload of the window or a restart of nav too.
   // Reading its events again would not do: nav web only resumes a stopped one on the next send, and
@@ -52,14 +63,26 @@ export function Conversation({ workspace, session, restarts, onSession }: Props)
     /** Another conversation took the screen while this one was being reopened. */
     let left = false;
     void (async () => {
-      const summary = await api.session(session);
-      if (summary.read_only || summary.resume_disabled_reason) return;
-      await chat.client.resume(session);
-      await chat.refreshSummary();
-      if (left) return;
-      chat.stream.reload();
-      setReopened((n) => n + 1);
-    })().catch((e) => { if (!left) chat.setError(e instanceof Error ? e.message : String(e)); });
+      // Nav may answer errors for a moment after it restarts: ask again until it answers or refuses.
+      for (let wait = 250; !left; wait = nextBackoff(wait)) {
+        try {
+          const summary = await api.session(session);
+          if (!summary.read_only && !summary.resume_disabled_reason) await chat.client.resume(session);
+          // What failed while nav was away is asked again.
+          await qc.invalidateQueries();
+          if (left) return;
+          chat.setError(null);
+          chat.stream.reload();
+          setReopened((n) => n + 1);
+          return;
+        } catch (e) {
+          if (left) return;
+          chat.setError(e instanceof Error ? e.message : String(e));
+          if (e instanceof HttpError && e.status >= 400 && e.status < 500) return;
+          await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+      }
+    })();
     return () => { left = true; };
   }, [session, restarts]);
 

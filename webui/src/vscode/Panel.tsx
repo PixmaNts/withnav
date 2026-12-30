@@ -20,15 +20,21 @@ export function Panel() {
   const qc = useQueryClient();
   const [panel, setPanel] = useState<{ workspace: string | null; tabs: Tabs } | null>(null);
   const [restarts, setRestarts] = useState(0);
+  /** Counts the conversations started anew: each gets a screen of its own, so no draft or file follows. */
+  const [started, setStarted] = useState<{ count: number; agent?: string }>({ count: 0 });
   /** Puts `id` in the tab on screen. */
   const open = useCallback((id: string | null) => {
     setPanel((p) => p && { ...p, tabs: { ...p.tabs, sessions: p.tabs.sessions.map((s, i) => (i === p.tabs.active ? id : s)) } });
   }, []);
+  const startNew = useCallback((agent?: string) => {
+    setStarted(({ count }) => ({ count: count + 1, agent }));
+    open(null);
+  }, [open]);
 
   useEffect(() => {
     const onMessage = ({ data }: MessageEvent) => {
       if (data?.type === "init") setPanel({ workspace: data.workspace, tabs: savedTabs(data.tabs) });
-      else if (data?.type === "newSession") open(null);
+      else if (data?.type === "newSession") startNew();
       else if (data?.type === "restarted") {
         void qc.invalidateQueries();
         setRestarts((n) => n + 1);
@@ -37,7 +43,7 @@ export function Panel() {
     window.addEventListener("message", onMessage);
     vscode.postMessage({ type: "ready" });
     return () => window.removeEventListener("message", onMessage);
-  }, [open, qc]);
+  }, [startNew, qc]);
 
   const tabs = panel?.tabs;
   useEffect(() => {
@@ -45,5 +51,6 @@ export function Panel() {
   }, [tabs]);
 
   if (!panel) return null;
-  return <Conversation workspace={panel.workspace} session={panel.tabs.sessions[panel.tabs.active] ?? null} restarts={restarts} onSession={open} />;
+  const session = panel.tabs.sessions[panel.tabs.active] ?? null;
+  return <Conversation key={started.count} agent={started.agent} workspace={panel.workspace} session={session} restarts={restarts} onSession={open} onNew={startNew} />;
 }

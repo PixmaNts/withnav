@@ -16,7 +16,8 @@ export function useChatScreen(
   sessionId: string | null,
   screen: {
     composer: RefObject<ComposerHandle | null>;
-    newSession: () => void;
+    /** Puts a draft on screen; `agent` is the one `/new <agent>` named, for a screen that keeps no draft across. */
+    newSession: (agent?: string) => void;
     openModels: () => void;
     openPalette: (page: PalettePage) => void;
     /** nav web only: the VS Code panel follows the editor's theme. */
@@ -62,8 +63,9 @@ export function useChatScreen(
     else if (name === "theme") screen.openTheme?.();
     else if (name === "skills") openSkills();
     else if (name === "new") {
-      screen.newSession();
-      if (args) void chat.switchAgent(args);
+      // The agent goes into the draft: a switch here would be the one of the conversation left behind.
+      if (args) chat.setDraft({ agent: args, model: null, variant: undefined });
+      screen.newSession(args || undefined);
     }
   };
 

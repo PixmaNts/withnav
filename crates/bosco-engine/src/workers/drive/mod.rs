@@ -1,5 +1,5 @@
 //! Drive queued runs to their end. A run belongs to the source of the event that started it (a
-//! demonstration invoice, an owner's note, a clock, a finished task, a webhook, a called workflow,
+//! demonstration invoice, an owner's note, a clock, a finished task, a called workflow,
 //! an HTTP source): [`drain`] claims the queued runs of the sources it is given, several at once
 //! but one per workflow, and [`drive`] takes each from its stored position until it ends or waits.
 //! The engine drains at startup and after an admission; each worker that wakes runs drains those of
@@ -66,13 +66,12 @@ pub(crate) const BOSCO: &str = "bosco";
 const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
-/// or carry none (the clock, the owner finishing a task, a webhook source's data-free wake).
-pub(crate) const SOURCES: [&str; 5] = [
+/// or carry none (the clock, the owner finishing a task).
+pub(crate) const SOURCES: [&str; 4] = [
     crate::notes::SOURCE,
     crate::store::calls::SOURCE,
     crate::clock::SOURCE,
     crate::owner_done::SOURCE,
-    crate::webhook::SOURCE,
 ];
 
 /// The sources an owner's note is followed by a drain of: never the clock's or the owner
@@ -88,9 +87,6 @@ pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
 
 /// The owner-completion worker's source alone.
 pub(crate) const OWNER_DONE_SOURCES: [&str; 1] = [crate::owner_done::SOURCE];
-
-/// The webhook worker's source alone.
-pub(crate) const WEBHOOK_SOURCES: [&str; 1] = [crate::webhook::SOURCE];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would

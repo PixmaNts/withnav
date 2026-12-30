@@ -1,4 +1,4 @@
-//! The owner's pause and resume of a workflow ([`crate::store::webhook::pause`]). Doing either
+//! The owner's pause and resume of a workflow ([`crate::store::pause`]). Doing either
 //! twice is the same as once.
 
 use bosco_core::api::web::WorkflowPause;
@@ -31,7 +31,6 @@ impl Engine {
         self.owner_done.notify_one();
         self.clocks.notify_one();
         self.clock_drive.notify_one();
-        self.webhook.notify_one();
         Ok(resumed)
     }
 

@@ -1287,13 +1287,9 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/runs/{id}", Class::Read),
         ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
         ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
-        ("POST", "/api/v1/events", Class::Source),
         ("GET", "/api/v1/outages", Class::Read),
         ("GET", "/api/v1/sources", Class::Read),
         ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
-        ("GET", "/api/v1/sources/webhook", Class::Read),
-        ("POST", "/api/v1/sources/webhook", Class::Owner),
-        ("POST", "/api/v1/sources/webhook/stop", Class::Owner),
         ("GET", "/api/v1/bar", Class::Owner),
         ("PUT", "/api/v1/bar", Class::Owner),
         ("GET", "/api/v1/bar/badges", Class::Owner),
@@ -1530,7 +1526,7 @@ async fn every_route_refuses_what_its_class_refuses() {
     let bearer = format!("Bearer {TOKEN}");
     let guarded = routes()
         .into_iter()
-        .filter(|route| !matches!(route.class, Class::Public | Class::Source));
+        .filter(|route| route.class != Class::Public);
     for route in guarded {
         let ask = async |headers: &[(&str, &str)], status, code: &str| {
             let response = host.send(route.method, route.path, "", headers).await;

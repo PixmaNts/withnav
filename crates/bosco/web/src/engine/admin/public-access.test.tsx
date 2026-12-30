@@ -47,11 +47,6 @@ beforeEach(() => { Element.prototype.getAnimations ??= () => []; puts = []; noti
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("the public address and the trusted proxies", () => {
-  it("says that webhook calls stop with a public address, before one is saved", async () => {
-    await open()
-    expect(document.querySelector("[data-section=admin-public-access]")!.textContent).toMatch(/adresse publique.*webhook/i)
-  })
-
   it("asks before saving an address other than the page's, and says how to come back", async () => {
     await open()
     type(address(), PUBLIC)

@@ -328,12 +328,6 @@ fn the_checks_of_a_change_and_the_bearers_limits_stay() {
     );
     let wrong = server.get_as("/api/v1/session", ("authorization", "Bearer wrong"));
     assert_eq!(wrong.code(), (401, "unauthenticated".to_owned()));
-    // The webhook asks for its own token, which nothing replaces.
-    let source = json!({"workflow": "wake", "replace": false});
-    let made = server.change("POST", "/api/v1/sources/webhook", &source);
-    assert_eq!(made.status, 201);
-    let event = server.change("POST", "/api/v1/events", &json!({}));
-    assert_eq!(event.code(), (401, "unauthenticated".to_owned()));
 }
 
 /// A home whose Bosco has a model, so that a conversation can be opened.

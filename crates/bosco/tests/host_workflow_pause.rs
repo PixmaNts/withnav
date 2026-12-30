@@ -12,10 +12,9 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use bosco::pairing::PairingStore;
 use bosco::web::{HostConfig, HostState, router};
-use bosco_engine::{Engine, Proposal, WebhookProvisioned};
+use bosco_engine::{Engine, NewTask, NoteSubmitted, Proposal};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 #[path = "support/clock.rs"]
@@ -24,21 +23,8 @@ use clock::HandClock;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
-const SOURCE_TOKEN: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
-fn verifier(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
-}
-
-fn event(id: &str) -> String {
-    json!({"id": id, "kind": "webhook.wake@1", "occurred": "2026-12-12T22:00:00+01:00", "payload": {}})
-        .to_string()
 }
 
 async fn approve(engine: &Engine, definition: Value) {
@@ -53,27 +39,58 @@ async fn approve(engine: &Engine, definition: Value) {
     accepted.unwrap().unwrap();
 }
 
-/// Provision the source for `relance` and approve that webhook-only workflow.
-async fn provision_and_approve(engine: &Engine) {
-    assert_eq!(
-        engine
-            .provision_webhook("relance", &verifier(SOURCE_TOKEN), false)
-            .await
-            .unwrap(),
-        WebhookProvisioned::Provisioned { generation: 1 }
-    );
+/// Approve `relance`, woken by the owner's note.
+async fn approve_relance(engine: &Engine) {
     approve(
         engine,
         json!({
             "lang": 1, "kind": "workflow", "id": "relance", "persona": "budget",
             "mode": "parallel", "sensitivity": "private", "inputs": [],
-            "subscribe": [{"event": "webhook.wake@1", "source": "webhook", "generation": 1}],
+            "subscribe": [{"event": "owner.note@1"}],
             "limits": {"allowance_s": 60},
             "outputs": {"woken": {"type": "boolean"}},
             "steps": [{"id": "mark", "output": {"woken": "True"}}]
         }),
     )
     .await;
+}
+
+/// A run of `relance` left queued: finishing its task admits it, and no worker drives it here.
+async fn queue_a_run(engine: &Engine) {
+    let task = NewTask {
+        title: "à clore".into(),
+        description: String::new(),
+        category: "memo".into(),
+        due_at: None,
+        assignee: "owner".into(),
+        result_request: false,
+    };
+    let task = engine.create_owner_task(task, std::time::SystemTime::now());
+    let task = task.await.unwrap().item;
+    approve(
+        engine,
+        json!({
+            "lang": 1, "kind": "workflow", "id": "relance", "persona": "budget",
+            "mode": "parallel", "sensitivity": "private", "inputs": [],
+            "subscribe": [{"event": "kanban.owner_done@1", "task_id": task.id,
+                           "revision": task.revision}],
+            "limits": {"allowance_s": 60},
+            "outputs": {"woken": {"type": "boolean"}},
+            "steps": [{"id": "mark", "output": {"woken": "True"}}]
+        }),
+    )
+    .await;
+    engine
+        .finish_task_as_owner(&task.id, task.revision)
+        .await
+        .unwrap();
+}
+
+async fn note_relance(engine: &Engine, reference: &str) -> NoteSubmitted {
+    engine
+        .run_owner_note("relance", reference, "go", None)
+        .await
+        .unwrap()
 }
 
 struct Host {
@@ -149,20 +166,6 @@ impl Host {
         host
     }
 
-    /// The same home after the host stopped and started again.
-    async fn restart(self) -> Self {
-        let Self {
-            dir,
-            app,
-            engine,
-            clock,
-            ..
-        } = self;
-        drop(app);
-        engine.close();
-        Self::on_with_clock(dir, clock).await
-    }
-
     async fn send(
         &self,
         method: &str,
@@ -179,20 +182,6 @@ impl Host {
             .oneshot(request.body(Body::from(body.to_owned())).unwrap())
             .await
             .unwrap()
-    }
-
-    async fn post_event(&self, id: &str) -> Response {
-        let bearer = format!("Bearer {SOURCE_TOKEN}");
-        self.send(
-            "POST",
-            "/api/v1/events",
-            &event(id),
-            &[
-                ("authorization", &bearer),
-                ("content-type", "application/json"),
-            ],
-        )
-        .await
     }
 
     /// How `workflow` stands, read with the owner's cookie.
@@ -256,14 +245,14 @@ async fn code(response: Response, status: StatusCode) -> String {
     body(response).await["code"].as_str().unwrap().to_owned()
 }
 
-// Given an approved webhook-only workflow
+// Given an approved workflow
 // When the pause routes are called without the owner's cookie, with the bearer, without the CSRF
 //   header, from another origin, with a body or for an unknown workflow
 // Then each is refused and the workflow is not paused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_pauses_a_workflow() {
     let host = Host::new().await;
-    provision_and_approve(&host.engine).await;
+    approve_relance(&host.engine).await;
     let pause = "/api/v1/workflows/relance/pause";
     let bearer = format!("Bearer {TOKEN}");
     let cookie = ("cookie", host.cookie.as_str());
@@ -380,45 +369,6 @@ async fn a_note_is_refused_while_its_workflow_is_paused() {
     ));
 }
 
-// Given a webhook workflow the owner paused, pressing twice
-// When an event arrives, the host restarts and he presses « Reprendre » twice
-// Then the second press answers as the first; the pause outlives the restart, says one run
-//   waits, never shows the sender's id or the source's token, and the resume leaves it queued
-//   for its worker
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn events_received_during_a_pause_wait_for_the_resume() {
-    let host = Host::new().await;
-    provision_and_approve(&host.engine).await;
-    let first = host.press("relance", "pause").await;
-    assert_eq!(host.press("relance", "pause").await, first);
-    assert_eq!(
-        host.post_event("sender-secret-a").await.status(),
-        StatusCode::ACCEPTED
-    );
-    let host = host.restart().await;
-    let paused = host.pause_state("relance").await;
-    assert_eq!(
-        paused,
-        json!({
-            "paused": true,
-            "sentences": ["1 exécution(s) en attente repartiront à la reprise."],
-            "catch_up": []
-        })
-    );
-
-    let resumed = host.press("relance", "resume").await;
-    assert_eq!(resumed["paused"], json!(false));
-    assert_eq!(
-        host.press("relance", "resume").await["paused"],
-        json!(false)
-    );
-    for shown in [paused.to_string(), resumed.to_string()] {
-        for private in ["sender-secret-a", SOURCE_TOKEN] {
-            assert!(!shown.contains(private), "{shown}");
-        }
-    }
-}
-
 impl Host {
     async fn retirement(&self) -> Value {
         let response = self
@@ -439,40 +389,27 @@ impl Host {
         self.confirm_body("relance", action, &confirmation.to_string())
             .await
     }
-
-    async fn webhook_status(&self) -> String {
-        let response = self
-            .send(
-                "GET",
-                "/api/v1/sources/webhook",
-                "",
-                &[("cookie", &self.cookie)],
-            )
-            .await;
-        body(response).await["status"].as_str().unwrap().to_owned()
-    }
 }
 
-// Given an approved webhook workflow
-// When the owner reads what retiring it would do, retires it, and a sender posts an event; then
-//   confirms again from the earlier reading; then brings it back
-// Then the sender gets the refusal of a stopped source and the source status says why, the
-//   earlier reading changes nothing, and the workflow takes events again once back
+// Given an approved workflow
+// When the owner reads what retiring it would do, retires it, and a note is sent; then confirms
+//   again from the earlier reading; then brings it back
+// Then the note is refused, the earlier reading changes nothing, and the workflow takes notes
+//   again once back
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_retires_a_workflow_and_brings_it_back() {
     let host = Host::new().await;
-    provision_and_approve(&host.engine).await;
+    approve_relance(&host.engine).await;
     let seen = host.retirement().await;
     assert_eq!(seen["state"], "enabled");
     assert_eq!(seen["refusal"], Value::Null);
     let done = host.retire_or_restore("retire", &seen).await;
     assert_eq!(done.status(), StatusCode::OK);
     assert_eq!(body(done).await, json!({"state": "disabled"}));
-    assert_eq!(
-        host.post_event("e-1").await.status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(host.webhook_status().await, "workflow_retired");
+    assert!(matches!(
+        note_relance(&host.engine, "R-1").await,
+        NoteSubmitted::Refused(_)
+    ));
     assert_eq!(
         code(
             host.retire_or_restore("retire", &seen).await,
@@ -492,7 +429,10 @@ async fn the_owner_retires_a_workflow_and_brings_it_back() {
     let retired = host.retirement().await;
     let back = host.retire_or_restore("restore", &retired).await;
     assert_eq!(body(back).await, json!({"state": "enabled"}));
-    assert_eq!(host.post_event("e-1").await.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        note_relance(&host.engine, "R-1").await,
+        NoteSubmitted::Started(_)
+    ));
     assert_eq!(
         code(
             host.retire_or_restore("restore", &seen).await,
@@ -510,7 +450,7 @@ async fn the_owner_retires_a_workflow_and_brings_it_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_with_a_strict_body_retires_a_workflow() {
     let host = Host::new().await;
-    provision_and_approve(&host.engine).await;
+    approve_relance(&host.engine).await;
     let good = r#"{"state":"enabled","active_version":1}"#;
     let path = "/api/v1/workflows/relance/retire";
     let bearer = format!("Bearer {TOKEN}");
@@ -543,8 +483,7 @@ async fn only_the_owner_with_a_strict_body_retires_a_workflow() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_alone_cancels_a_run() {
     let host = Host::new().await;
-    provision_and_approve(&host.engine).await;
-    assert_eq!(host.post_event("e-1").await.status(), StatusCode::ACCEPTED);
+    queue_a_run(&host.engine).await;
     let run = host
         .engine
         .runs(&bosco_core::api::web::RunQuery::default())

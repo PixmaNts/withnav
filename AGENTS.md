@@ -76,7 +76,7 @@ what the code still says: use the new word in new code, and do not add an old on
 | task | tâche | one thing to do, with an assignee and a state | |
 | scheduled task | tâche programmée | a task made again at its time | |
 | workflow, run | workflow, exécution | steps written and accepted in advance; one pass through them | |
-| trigger | déclencheur | what starts work: a time, a webhook, a source, a finished task, a button | wake |
+| trigger | déclencheur | what starts work: a time, a source, a finished task, a button | wake |
 | reminder | rappel | a trigger that only tells the owner something | |
 | source | source | a web address read again and again; news there is a trigger | |
 | app | app | a small program with its data and tools, written by Bosco | extension |

@@ -13,7 +13,6 @@ To create one, tell Bosco what to do and when, then [accept the proposal](first-
 | A finished task | « when I finish the task Pay the tax » | the task must exist |
 | A source | « when this weather feed publishes an alert » | a source to accept |
 | A note from you | « when I send you a note for this workflow » | a right to tick |
-| A program on the machine | « when my backup script finishes » | a webhook source |
 
 ### A repeated schedule
 
@@ -44,19 +43,6 @@ The address starts with `https://`, answers in JSON and asks for no key. **« So
 ### A note from you
 
 Bosco does not have that right at the start. In « Personas », open Bosco, then in **« Droits (outils) »** (rights, tools), **« Notes vers un workflow »** (notes to a workflow), tick `workflow_run_note` and save. Then write your note and say which workflow to send it to.
-
-### A program on the machine
-
-A **webhook source** lets a program of the same machine give the signal, with no data. There is only one at a time.
-
-1. Open « Administration », « Réglages », **« Source webhook »** (webhook source).
-2. In **« Identifiant du nouveau workflow »** (identifier of the new workflow), write a name that does not exist yet, then **« Créer la source »** (create the source).
-3. Copy the token. It will not be shown again.
-4. Ask Bosco for the workflow under that name, and accept it.
-
-**« Comment l’appeler »** (how to call it) gives the command to put in your program. An `id` already received starts nothing.
-
-This trigger works only if Bosco listens on `127.0.0.1`, with no public address.
 
 ## What accepting a workflow allows it
 

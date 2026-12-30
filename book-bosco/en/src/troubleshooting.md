@@ -86,7 +86,6 @@ What was planned goes on, and the [questions still wait](answering.md#after-a-re
 - The rights removed since the backup have come back: [check them](backup-update.md#restore-on-the-same-machine).
 - The backups are on the same disk: copy them elsewhere, and the vault key apart.
 - The `pair` command written in the log forgets `--home`: use [the one in the guide](first-start.md#1-open-the-page).
-- The webhook source works only on `127.0.0.1`.
 
 ## Report a defect
 

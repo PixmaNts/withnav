@@ -208,7 +208,6 @@ describe("the graph and the inspector of a loop body", () => {
       if (path === "/api/v1/workflows/loop-flow") return json(detail)
       if (path === "/api/v1/workflows/loop-flow/definition") return json({ definition: mixedLoopDefinition, persona: "budget", version: 1 })
       if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
-      if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
       return new Response(null, { status: 404 })
     }))
     render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)

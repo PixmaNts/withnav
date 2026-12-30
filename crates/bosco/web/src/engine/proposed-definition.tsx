@@ -280,20 +280,6 @@ export const CRON_CATCH_UP: Record<string, string> = {
   skip: "Si Bosco était arrêté, les occurrences manquées sont ignorées ; seule la prochaine part.",
 }
 
-export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et aucun contenu n’est transmis au workflow. Chaque événement admis lance le workflow une fois. Arrêter la source empêche les admissions futures ; les exécutions déjà admises peuvent se terminer. Aucun minuteur système n’est créé."
-
-function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
-  const binding = webhookBinding(proposed)
-  if (binding === undefined) return null
-  if (!binding) return part === "alert" ? <p data-webhook-check="unreadable" className="m-0 text-meta text-destructive">Association de la source illisible : cette page ne peut pas vérifier ce que ce workflow recevrait, ni activer cette proposition.</p> : null
-  if (part === "alert") return null
-  return <section data-section="proposal-webhook" aria-label="Départ sur événement webhook" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
-    <p className="m-0 font-medium">Départ sur événement webhook</p>
-    <p className="m-0">Source <code className="font-mono">{binding.source}</code>, génération <code className="font-mono">{binding.generation}</code> · workflow <code className="font-mono">{change.target_id}</code>.</p>
-    <p className="m-0 text-meta text-muted-foreground">{WEBHOOK_LIMITS}</p>
-  </section>
-}
-
 /** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
 function ClockRequest({ reading: { proposed }, part }: RequestProps) {
   const at = clockAt(proposed)
@@ -535,7 +521,7 @@ function ToolRequest({ reading, part }: RequestProps) {
   )
 }
 
-const REQUESTS = [SourceRequest, ClockRequest, CronRequest, OwnerDoneRequest, WebhookRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
+const REQUESTS = [SourceRequest, ClockRequest, CronRequest, OwnerDoneRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
 
 /** A proposal in the order the owner decides: what will happen, when, what it may do; the definition is folded. */
 function ChangeRequest({ reading }: { reading: Reading }) {
@@ -644,21 +630,11 @@ export function acceptedDefinition(change: ProposedChange): Outcome {
   const at = clockAt(definition)
   const done = ownerDoneBinding(definition)
   const cron = cronSchedule(definition)
-  const webhook = webhookBinding(definition)
   return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
     : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
-    : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : webhook
-    ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : callableContract(definition) !== undefined
+    : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : callableContract(definition) !== undefined
     ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
     : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow }
-}
-
-/** The webhook source a definition wakes on: undefined without one, null when it cannot be read or is not alone. */
-function webhookBinding(definition: Definition | null): { source: string; generation: number } | null | undefined {
-  const found = (definition?.starts ?? []).filter((start) => isObject(start) && start.event === "webhook.wake@1") as Record<string, unknown>[]
-  if (!found.length) return undefined
-  return found.length === 1 && typeof found[0].source === "string" && Number.isSafeInteger(found[0].generation)
-    ? { source: found[0].source, generation: found[0].generation as number } : null
 }
 
 /** The outcome of an answer, with a link to the activated workflow when there is one. */

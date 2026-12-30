@@ -272,7 +272,7 @@ fn admit_call(
     if state != "enabled" {
         return Ok(CallOutcome::Refused(Refusal::WorkflowNotEnabled));
     }
-    if super::webhook::pause::paused(tx, workflow)? {
+    if super::pause::paused(tx, workflow)? {
         return Ok(CallOutcome::Refused(Refusal::WorkflowPaused));
     }
     if persona.is_some() {

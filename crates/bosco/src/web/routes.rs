@@ -25,7 +25,6 @@ pub enum Class {
     Owner,
     /// A `GET` that acts: declare it so, never as [`Class::Read`] or [`Class::Owner`].
     OwnerAct,
-    Source,
 }
 
 /// One mounted route: method, axum path and class.
@@ -89,7 +88,7 @@ impl Declared {
     }
 }
 
-use Class::{Owner, OwnerAct, Public, Read, Source};
+use Class::{Owner, OwnerAct, Public, Read};
 
 /// The paths the request budgets and the identity provider's callback name too.
 pub(super) const PAIR_EXCHANGE: &str = "/api/v1/pair/exchange";
@@ -337,13 +336,9 @@ fn rights_and_sources() -> Vec<Declared> {
             "/api/v1/admin/rights/workflows/{id}/withdraw",
             rights::withdraw_right,
         ),
-        Source.post("/api/v1/events", sources::submit),
         Read.get("/api/v1/outages", sources::outages),
         Read.get("/api/v1/sources", sources::list),
         Owner.post("/api/v1/sources/{id}/stop", sources::stop_source),
-        Read.get("/api/v1/sources/webhook", sources::webhook),
-        Owner.post("/api/v1/sources/webhook", sources::create_webhook),
-        Owner.post("/api/v1/sources/webhook/stop", sources::stop_webhook),
     ]
 }
 

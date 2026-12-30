@@ -84,7 +84,6 @@ function stubPage(stopped: { value: boolean }, status = 200) {
     const path = String(input)
     calls.push({ path, body: typeof init?.body === "string" ? init.body : "" })
     if (path.startsWith("/api/v1/workflows?")) return json({ items: [], watermark: 0 })
-    if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
     if (path === "/api/v1/sources") return json({ sources: sources(!stopped.value) })
     if (path === "/api/v1/sources/source.prices/stop") {
       if (status === 200) { stopped.value = true; return json({ ...sources(false)[0], state: "stopped" }) }

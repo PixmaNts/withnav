@@ -4,12 +4,13 @@
 //! A pause stops nothing already executing and deletes nothing: queued and waiting runs stay as
 //! they are until the resume.
 
+#![allow(clippy::disallowed_macros)]
+
 use bosco_core::api::web::WorkflowPause;
 use bosco_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::PAUSED_BACKLOG_LIMIT;
 use crate::store::clock::pending_clock_in;
 use crate::store::limits::cap_remaining;
 use crate::store::{Store, StoreError};
@@ -61,9 +62,6 @@ fn trigger_sentences(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<V
                 "L'échéance ponctuelle passée pendant la pause s'exécutera une fois à la reprise."
                     .to_owned()
             }
-            (crate::webhook::KIND, crate::webhook::KIND_VERSION) => format!(
-                "Les nouveaux webhooks sont gardés en file, au plus {PAUSED_BACKLOG_LIMIT} exécutions non terminées. Au-delà, l’expéditeur reçoit un refus temporaire."
-            ),
             (crate::clock::CRON_KIND, crate::clock::KIND_VERSION) => {
                 let catch_up = active_definition(tx, workflow)?
                     .and_then(|value| bosco_core::definitions::validator::cron_schedule(&value))

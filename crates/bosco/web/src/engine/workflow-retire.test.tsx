@@ -17,16 +17,15 @@ let posts: { path: string; body: unknown; headers: Record<string, string> }[]
 let refusal: string | null
 let answer: Response | null
 let reason: string | null
-let webhook: boolean
 const item = (id: string) => ({
   id, state: states[id], mode: "parallel", active_version: 1, failure_streak: 0,
-  subscriptions: webhook ? [{ kind: "webhook.wake", version: 1 }] : [{ kind: "clock.cron", version: 1 }],
+  subscriptions: [{ kind: "clock.cron", version: 1 }],
   cron: { expression: "0 9 * * *", timezone: "Europe/Paris", catch_up: "once", schedule: "chaque jour à 09:00", state: "scheduled", waiting: 0 },
 })
 
 beforeEach(() => {
   states = { actif: "enabled", vieux: "disabled" }
-  posts = []; refusal = null; answer = null; reason = null; webhook = false
+  posts = []; refusal = null; answer = null; reason = null
   location.hash = ""
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input)
@@ -75,13 +74,6 @@ describe("retired workflows", () => {
     expect(q("[data-section='workflow-pause']")).toBeNull()
     expect(q(".wf-head [data-cron-state]")).toBeNull()
     expect(q(".wf-head")!.textContent).toContain("Retiré")
-  })
-
-  it("says what a webhook's refusal means for its sender", async () => {
-    webhook = true
-    await mount("vieux")
-    expect(q("[data-retired-note]")!.textContent).toContain("peut cesser d’envoyer définitivement")
-    expect(q("[data-retired-note]")!.textContent).toContain("après la remise en service")
   })
 
   it("names what is missing when the return is refused", async () => {

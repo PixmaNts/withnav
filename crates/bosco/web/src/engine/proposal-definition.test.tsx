@@ -3,7 +3,7 @@ import type { Offered } from "./definition"
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProposedChange, RunQuestion } from "./api"
-import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./proposed-definition"
+import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS } from "./proposed-definition"
 import { LOOP_LIMITS } from "./loop-words"
 import { FIND_TASKS_ROUTES } from "./task-step-facts"
 import { CALLABLE_LIMITS } from "./workflow-callable"
@@ -23,7 +23,7 @@ const spaces = (text: string) => text.replace(/\u00a0/g, " ").replace(/\u202f/g,
 /** The fixed explanations of a proposal, longest first so that none is replaced inside another. */
 const FIXED = Object.entries({
   AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, ASK_STEPS_LIMITS, CALLABLE_LIMITS, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_LIMITS, DECIDE_LIMITS,
-  APP_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS,
+  APP_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS,
   CRON_CATCH_UP_ONCE: CRON_CATCH_UP.once, CRON_CATCH_UP_ALL: CRON_CATCH_UP.all, CRON_CATCH_UP_SKIP: CRON_CATCH_UP.skip,
   TEXT_IS_DATA: "Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.",
   WAITING_TASK: "Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.",
@@ -117,7 +117,6 @@ const STARTS: [string, object][] = [
   ["clock", { event: "clock.once@1", at: "2027-01-02T08:00:00Z" }], ["clock unreadable", { event: "clock.once@1" }],
   ["cron", { event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris" }], ["cron unreadable", { event: "clock.cron@1" }],
   ["owner done", { event: "kanban.owner_done@1", task_id: "t-1", revision: 2 }], ["owner done unreadable", { event: "kanban.owner_done@1" }],
-  ["webhook", { event: "webhook.wake@1", source: "s", generation: 1 }], ["webhook unreadable", { event: "webhook.wake@1" }],
   ["note", { event: "owner.note@1" }],
 ]
 
@@ -161,7 +160,7 @@ const PROPOSALS: [string, RunQuestion][] = [
 
 /**
  * For each proposal: « Activer » when the button appears, then the alerts shown. Some record known defects: a source card
- * alerts as if it were a workflow, and an unreadable loop or webhook alerts without withholding the button.
+ * alerts as if it were a workflow, and an unreadable loop alerts without withholding the button.
  */
 const VERDICT: Record<string, string> = {
   "bad agent in ask answer": "agent",
@@ -217,8 +216,6 @@ const VERDICT: Record<string, string> = {
   "start note": "Activer",
   "start owner done": "Activer",
   "start owner done unreadable": "ownerDone",
-  "start webhook": "Activer",
-  "start webhook unreadable": "Activer webhook",
   "step agent": "Activer",
   "step ask choose": "Activer",
   "step ask options": "Activer",

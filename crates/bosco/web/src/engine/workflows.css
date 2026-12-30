@@ -243,5 +243,5 @@
 
 @media (prefers-reduced-motion: reduce) { .wf-node { transition: none; } }
 
-/* Pause of a webhook-only workflow: a quiet block in the inspector, and its confirmation dialog. */
+/* Pause of a workflow: a quiet block in the inspector, and its confirmation dialog. */
 .wf-pause { display: flex; flex-direction: column; gap: 8px; margin: 0 14px 14px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); font-size: 12.5px; overflow-wrap: anywhere; }

@@ -50,7 +50,6 @@ flowchart LR
         clock["Clock<br/>(one instant, cron)"]
         done["Task finished<br/>by the owner"]
         note["Owner's note"]
-        hook["Webhook<br/>(a signal, no data)"]
         http["HTTP source<br/>(host fetches, N1 shapes)"]
     end
     env["Event<br/>admitted once"]
@@ -136,7 +135,7 @@ Waiting for something from outside (an invoice's receipt) is a **kanban task**, 
 ### 3.1 One API
 
 Status: **in service in part**. The general input API is planned: event kinds declared by the owner,
-data in a webhook, several authenticated senders.
+data from outside, several authenticated senders.
 
 Every input admits its events through the same function of the engine. What exists:
 
@@ -145,7 +144,6 @@ Every input admits its events through the same function of the engine. What exis
 | Clock | `clock.once@1`, `clock.cron@1` | no data; `now` is the scheduled instant (3.5) |
 | Owner finishes a task | `kanban.owner_done@1` | no data; names one task at one revision, once |
 | Owner's note | `owner.note@1` | a reference, a text, optional items; sent by Bosco at the owner's request, if it was granted that tool |
-| Webhook | `webhook.wake@1` | no data; one source per home, for one workflow, on the local machine only |
 | HTTP source | `source.<id>@1` | the fields declared by the source (3.7) |
 
 A data-free event is a wake-up: the workflow then reads what it needs with a tool. This is how a
@@ -429,7 +427,7 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
 - **Cancel** ends one run. A run that is executing stops at its next step; a call already sent is not
   cut.
 - **Daily cap** (`limits.runs_per_day`, optional). Once reached, and until midnight in the owner's time
-  zone, a schedule's occurrence is skipped, and a note, a webhook event or a call is refused. A task
+  zone, a schedule's occurrence is skipped, and a note or a call is refused. A task
   the owner finishes, or an HTTP source's event, does not start the workflow; the other workflows of
   that source still run.
 
@@ -853,7 +851,7 @@ Status: **in service**. The six screens of release 0.11.0:
    their health.
 4. **Conversation**: with any persona.
 5. **Personas**: role, model, tools, folder, automatic tasks.
-6. **Administration**: models and providers, secrets, MCP servers, rights, devices, Telegram, webhook,
+6. **Administration**: models and providers, secrets, MCP servers, rights, devices, Telegram,
    backups, retention, time zone, updates.
 
 Planned, with N2: the page that creates an extension. Later: a workflow may ship its **own web UI**, so

@@ -116,7 +116,6 @@ it("décrit une liste de textes dans l’inspecteur de la transformation", async
     if (path === "/api/v1/workflows/invoice-shape") return jsonReply(detail)
     if (path === "/api/v1/workflows/invoice-shape/definition") return jsonReply({ definition: { ...definition, steps: [shaped] }, persona: "budget", version: 1 })
     if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
-    if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
     return new Response(null, { status: 404 })
   }))
   render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)

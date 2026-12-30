@@ -119,15 +119,13 @@ pub(super) fn next_admission_sequence(tx: &Transaction<'_>) -> rusqlite::Result<
 }
 
 /// Stores `event` and one run per workflow it routes to. A paused persona holds its workflow's
-/// run unless `persona_pause_holds` is false: a paused webhook workflow keeps its new event as a
-/// run pinned to the active version, which its claim barrier keeps from starting.
-pub(super) fn persist_new(
+/// run.
+fn persist_new(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,
     now: i64,
     policy: &dyn Policy,
-    persona_pause_holds: bool,
 ) -> rusqlite::Result<i64> {
     let (kind, version) = event.kind();
     let payload = serde_json::to_string(&event.envelope().payload)
@@ -152,9 +150,7 @@ pub(super) fn persist_new(
         }
         let version: Option<i64> = row.get(2)?;
         let persona: Option<String> = row.get(3)?;
-        let held = state != "enabled"
-            || (persona_pause_holds && persona.as_deref() == Some("paused"))
-            || version.is_none();
+        let held = state != "enabled" || persona.as_deref() == Some("paused") || version.is_none();
         let allowance = if held {
             None
         } else {
@@ -178,7 +174,7 @@ fn apply_batch(
         .map(|event| {
             let result = resolve_identity(tx, proof, event, now, policy)?;
             if result == Outcome::NewIdentity {
-                persist_new(tx, proof, event, now, policy, true).map(Outcome::Admitted)
+                persist_new(tx, proof, event, now, policy).map(Outcome::Admitted)
             } else {
                 Ok(result)
             }
@@ -186,7 +182,7 @@ fn apply_batch(
         .collect()
 }
 
-pub(super) fn resolve_identity(
+fn resolve_identity(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,

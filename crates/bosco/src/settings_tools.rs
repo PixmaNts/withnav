@@ -290,8 +290,6 @@ pub(crate) fn left_out(key: &str) -> &'static str {
         "Administration › Réglages › Adresse publique"
     } else if has(&["telegram", "owner", "chat"]) {
         "Administration › Réglages › Telegram"
-    } else if has(&["webhook"]) {
-        "Administration › Réglages › Webhook"
     } else if has(&["mcp"]) {
         "Administration › Serveurs MCP"
     } else if has(&["provider"]) {

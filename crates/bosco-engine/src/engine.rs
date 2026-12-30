@@ -40,7 +40,6 @@ mod serving;
 mod source;
 mod tasks;
 mod test_cases;
-mod webhook;
 mod workflow_models;
 mod workflows;
 
@@ -72,7 +71,6 @@ pub use scheduled_tasks::{
 };
 pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
-pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -146,8 +144,6 @@ pub struct Engine {
     test_reports: Arc<Mutex<VecDeque<test_cases::KeptTest>>>,
     /// The single slot of a test-case run, for the owner's page and Bosco alike.
     test_runs: Arc<tokio::sync::Semaphore>,
-    /// Woken after a webhook event is admitted, so the webhook worker drives its run.
-    webhook: Arc<tokio::sync::Notify>,
     /// Woken after an ask step's question is answered, so the event-run worker resumes the run (a note
     /// run has no other periodic driver).
     answers: Arc<tokio::sync::Notify>,
@@ -198,7 +194,6 @@ impl Engine {
             board_changed: Arc::new(tokio::sync::Notify::new()),
             test_reports: Arc::default(),
             test_runs: Arc::new(tokio::sync::Semaphore::new(1)),
-            webhook: Arc::new(tokio::sync::Notify::new()),
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),

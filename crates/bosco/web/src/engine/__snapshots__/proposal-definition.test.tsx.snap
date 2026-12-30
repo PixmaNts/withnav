@@ -1153,10 +1153,6 @@ exports[`a change proposal, for every kind of definition > says after approval w
 
 exports[`a change proposal, for every kind of definition > says after approval when owner done unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change proposal, for every kind of definition > says after approval when webhook starts it 1`] = `"« jardin » version 1 est activé : il tournera à chaque événement admis de la source webhook."`;
-
-exports[`a change proposal, for every kind of definition > says after approval when webhook unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
-
 exports[`a change proposal, for every kind of definition > source 1`] = `
 [
   "nouvelle source jardin · version 1",
@@ -1473,54 +1469,6 @@ exports[`a change proposal, for every kind of definition > start owner done unre
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
   "Cette proposition ne s’active pas depuis cette page.",
-  "[action=proposal-refuse]",
-  "Écarter",
-]
-`;
-
-exports[`a change proposal, for every kind of definition > start webhook 1`] = `
-[
-  "nouveau workflow jardin · version 1",
-  "Une phrase.",
-  "Ce qu’il peut faire",
-  "- Garde comme résultat : x.",
-  "- N’appelle aucun outil et n’interroge aucun modèle.",
-  "- Tourne au plus 2 exécutions par jour.",
-  "[runCap=true]",
-  "Autres workflows affectés : aucun",
-  "[proposalDetail=true]",
-  "Le détail exact",
-  "Droits demandés : aucun",
-  "[section=proposal-webhook]",
-  "Départ sur événement webhook",
-  "Source s, génération 1 · workflow jardin.",
-  "‹WEBHOOK_LIMITS›",
-  "Empreinte de la version : 7c1e90ab",
-  "[action=proposal-accept]",
-  "Activer",
-  "[action=proposal-refuse]",
-  "Écarter",
-]
-`;
-
-exports[`a change proposal, for every kind of definition > start webhook unreadable 1`] = `
-[
-  "nouveau workflow jardin · version 1",
-  "Une phrase.",
-  "[webhookCheck=unreadable]",
-  "Association de la source illisible : …",
-  "Ce qu’il peut faire",
-  "- Garde comme résultat : x.",
-  "- N’appelle aucun outil et n’interroge aucun modèle.",
-  "- Tourne au plus 2 exécutions par jour.",
-  "[runCap=true]",
-  "Autres workflows affectés : aucun",
-  "[proposalDetail=true]",
-  "Le détail exact",
-  "Droits demandés : aucun",
-  "Empreinte de la version : 7c1e90ab",
-  "[action=proposal-accept]",
-  "Activer",
   "[action=proposal-refuse]",
   "Écarter",
 ]

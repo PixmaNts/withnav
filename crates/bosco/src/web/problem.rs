@@ -147,11 +147,6 @@ pub(crate) fn engine_failure(error: EngineError, what: &str) -> Response {
     }
 }
 
-/// `503 unavailable`: the store did not answer; the client may ask again.
-pub(crate) fn unavailable() -> Response {
-    problem(StatusCode::SERVICE_UNAVAILABLE, "unavailable", vec![])
-}
-
 /// `503 conversations_unavailable`: this host serves no persona.
 pub(crate) fn conversations_unavailable() -> Response {
     problem(

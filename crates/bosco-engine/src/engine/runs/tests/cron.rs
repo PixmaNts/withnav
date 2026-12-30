@@ -967,3 +967,71 @@ async fn a_start_by_hand_is_one_run_under_the_same_limits() {
         HandStart::Refused("persona_paused")
     );
 }
+
+// Given approved workflows for the owner note, the one-shot clock and cron with policies once,
+//   all and skip
+// When each is paused
+// Then each says what becomes of its trigger's events, a paused persona is said to hold them, and
+//   an unknown workflow says nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pause_says_what_becomes_of_each_triggers_events() {
+    let (_dir, _clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    engine.install_owner_note().await.unwrap();
+    let woken_by = |id: &str, subscription: Value| {
+        let mut definition = cron_workflow(id, "*/5 * * * *", "UTC", None);
+        definition["subscribe"] = json!([subscription]);
+        definition
+    };
+    for definition in [
+        woken_by("notes", json!({"event": "owner.note@1"})),
+        woken_by(
+            "ponctuel",
+            json!({"event": "clock.once@1", "at": "2026-12-09T11:00:00+01:00"}),
+        ),
+        cron_workflow("once", "*/5 * * * *", "UTC", Some("once")),
+        cron_workflow("all", "*/5 * * * *", "UTC", Some("all")),
+        cron_workflow("skip", "*/5 * * * *", "UTC", Some("skip")),
+    ] {
+        approved(&engine, &definition).await;
+    }
+    for (id, sentence) in [
+        ("notes", "Une note envoyée pendant la pause sera refusée."),
+        (
+            "ponctuel",
+            "L'échéance ponctuelle passée pendant la pause s'exécutera une fois à la reprise.",
+        ),
+        (
+            "once",
+            "À la reprise, rattrapage des échéances manquées : une seule exécution.",
+        ),
+        (
+            "all",
+            "À la reprise, rattrapage des échéances manquées : chaque échéance manquée, dans la limite habituelle.",
+        ),
+        (
+            "skip",
+            "À la reprise, rattrapage des échéances manquées : aucune.",
+        ),
+    ] {
+        let running = engine.workflow_pause(id).unwrap().unwrap();
+        assert_eq!(
+            running.sentences,
+            ["Aucune exécution n’est en cours.", sentence],
+            "{id}"
+        );
+    }
+    engine.pause_workflow("once").await.unwrap();
+    engine
+        .store
+        .execute_batch_for_test("UPDATE persona SET state='paused' WHERE id='budget';".into())
+        .await;
+    let held = engine.workflow_pause("once").unwrap().unwrap();
+    assert!(
+        held.sentences
+            .iter()
+            .any(|s| s == "Son persona est en pause : rien ne partira avant qu’il reprenne."),
+        "{held:?}"
+    );
+    assert_eq!(engine.workflow_pause("absent").unwrap(), None);
+    assert_eq!(engine.pause_workflow("absent").await.unwrap(), None);
+}

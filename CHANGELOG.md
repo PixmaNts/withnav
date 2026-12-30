@@ -74,6 +74,9 @@ requests land in `develop`.
 - Bosco: a waiting change of a workflow no longer offers « Prévisualiser sur les derniers
   événements », which stopped before the first tool, model or persona. Bosco's test cases run the
   whole workflow with simulated answers.
+- Bosco: the webhook source is removed, with `POST /api/v1/events` and the `webhook.wake@1`
+  trigger. A workflow starts on a schedule, a date, a finished task, an HTTP source, a note or a
+  call.
 
 ### Changed
 

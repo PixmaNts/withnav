@@ -112,7 +112,6 @@ function serve(detail: WorkflowDetail) {
     if (path === "/api/v1/workflows/veille") return json(detail)
     if (path === "/api/v1/workflows/veille/definition") return json({ definition: workflowDefinition, persona: "budget", version: 1 })
     if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
-    if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
     return new Response(null, { status: 404 })
   }))
 }

@@ -58,7 +58,7 @@ impl StoredDefinition {
 }
 
 /// An event kind that carries nothing: a label only, so no expression reads its event. The
-/// clock, the recurring clock, a webhook signal and the owner's completion all admit one.
+/// clock, the recurring clock and the owner's completion all admit one.
 pub(crate) fn payload_less_kind(
     id: &str,
     version: i64,
@@ -845,9 +845,6 @@ fn checked(
         }
         if errors.is_empty() {
             errors = task_binding_checks(tx, &value)?;
-        }
-        if errors.is_empty() {
-            errors = super::webhook::source_binding_checks(tx, &value)?;
         }
         errors
     };

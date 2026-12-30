@@ -11,9 +11,6 @@
 //! - **OwnerAct**: a `GET` that does more than read (it calls something outside, starts a program or
 //!   stores what it found). As Owner, and it needs `X-Bosco-Request: 1` too (`403 csrf`): another
 //!   website can make a browser send a plain `GET`, never one with that header.
-//! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
-//!   request budget per client address; served only on a loopback listener without a public
-//!   origin ([`sources`]).
 //!
 //! Pairing codes are minted by the local `bosco pair` command and, for a browser already
 //! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also
@@ -173,10 +170,6 @@ pub struct HostState {
     acp: Arc<crate::acp_agents::Tries>,
     /// At most one decision-model test runs at a time per host.
     decision_tests: Arc<tokio::sync::Semaphore>,
-    /// `POST /api/v1/events` is served: a loopback listener and no public origin.
-    events_eligible: bool,
-    /// The webhook source's request budget per client address, apart from the public routes'.
-    events_limit: Arc<limit::RateLimit>,
     /// Administration › Mises à jour: the channel, the release offered and the install.
     updates: Arc<crate::update::check::Updater>,
     /// What Administration needs to set the Telegram channel up; `None` answers those routes
@@ -231,8 +224,6 @@ impl HostState {
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             acp: Default::default(),
             decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
-            events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
-            events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
             restarter: None,
@@ -336,7 +327,6 @@ impl HostState {
     /// Replace the public request budget (tests).
     pub fn with_public_budget(mut self, budget: u32, window: Duration) -> Self {
         self.public_limits = Arc::new(PublicLimits::new(budget, window));
-        self.events_limit = Arc::new(limit::RateLimit::new(budget, window));
         self
     }
 }

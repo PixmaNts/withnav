@@ -7,8 +7,6 @@ use serde_json::{Value, json};
 #[path = "support/serve.rs"]
 mod serve_support;
 use serve_support::*;
-#[path = "support/webhook.rs"]
-mod webhook_support;
 
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
@@ -481,71 +479,6 @@ async fn the_page_repairs_a_wrong_file_while_the_command_line_holds() {
     assert_eq!(saved["problem"], Value::Null);
     // The command line still wins: a restart would change nothing.
     assert_eq!(saved["restart_needed"], false);
-}
-
-// Given an approved webhook source on a loopback listener: without a public address, with one from
-//   the file, with one from the command line
-// When an event is sent to the listen address, under the public name, and as a proxy forwards it
-// Then it is admitted without a public address only; with one the route does not exist
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_public_address_closes_the_webhook_whatever_way_an_event_comes() {
-    let from_file = json!({"public_access": {"public_origin": PUBLIC}});
-    for (file, flags, open) in [
-        (None, &["--trusted-proxy", "127.0.0.1"][..], true),
-        (Some(&from_file), &["--trusted-proxy", "127.0.0.1"], false),
-        (None, &["--public-origin", PUBLIC], false),
-    ] {
-        let (_root, home) = home();
-        if let Some(file) = file {
-            settings(&home, file);
-        }
-        std::fs::create_dir_all(home.join("data")).unwrap();
-        let engine = bosco_engine::Engine::open(home.join("data/engine.db")).unwrap();
-        engine.set_personas(["bosco", "budget", "ops", "shopper"]);
-        webhook_support::provision_and_approve(&engine, "relance", webhook_support::SOURCE_TOKEN)
-            .await;
-        engine.close();
-        let server = serve(&home, flags);
-        let own = server.base.trim_start_matches("http://").to_owned();
-        let bearer = format!("Bearer {}", webhook_support::SOURCE_TOKEN);
-        for (at, extra) in [
-            &[("host", own.as_str())][..],
-            &[("host", "bosco.example")],
-            &[
-                ("host", "bosco.example"),
-                (FORWARDED_FOR, "203.0.113.7"),
-                ("x-forwarded-proto", "https"),
-            ],
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let headers = [&[("authorization", bearer.as_str())], extra].concat();
-            let event: Value =
-                serde_json::from_str(&webhook_support::event(&format!("e-{at}"))).unwrap();
-            let sent = server
-                .send(Method::POST, "/api/v1/events", &headers, Some(&event))
-                .await;
-            let expected = if open {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            assert_eq!(sent.status(), expected, "{flags:?} {extra:?}");
-        }
-        let cookie = server.pair(if open { &server.base } else { PUBLIC }).await;
-        let status = server
-            .send(
-                Method::GET,
-                "/api/v1/sources/webhook",
-                &[("cookie", &cookie)],
-                None,
-            )
-            .await;
-        let status: Value = status.json().await.unwrap();
-        assert_eq!(status["listener_eligible"], open);
-        assert_eq!(status["webhook"]["events"], if open { 3 } else { 0 });
-    }
 }
 
 // Given browsers opened through a trusted proxy by a link and by the password, and one session an

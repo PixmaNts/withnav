@@ -3,7 +3,7 @@
 //! what a definition means is checked by the validator.
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::ops::Deref;
 
 use serde::de::{self, Error as _, IgnoredAny};
@@ -83,8 +83,6 @@ pub struct Subscription {
     pub at: Option<String>,
     pub task_id: Option<String>,
     pub revision: Option<u64>,
-    pub source: Option<String>,
-    pub generation: Option<NonZeroU32>,
     pub expression: Option<String>,
     pub timezone: Option<String>,
     pub catch_up: Option<String>,

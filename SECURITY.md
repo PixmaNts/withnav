@@ -35,7 +35,7 @@ In scope:
 - the VS Code extension;
 - the web client (`webui/`);
 - Bosco, the personal assistant (`crates/bosco`): its server and web page, browser pairing, the encrypted
-  vault, Telegram, the webhook source, the N1 worker and the updater;
+  vault, Telegram, the N1 worker and the updater;
 - the website and documentation;
 - CI and release infrastructure.
 

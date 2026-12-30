@@ -118,7 +118,7 @@ pub(super) fn record_clock_skip(
 /// Whether `workflow` takes an occurrence now: enabled at `version`, neither it nor its persona
 /// paused.
 fn takes(tx: &Transaction<'_>, workflow: &str, version: i64) -> rusqlite::Result<bool> {
-    if super::webhook::pause::paused(tx, workflow)? {
+    if super::pause::paused(tx, workflow)? {
         return Ok(false);
     }
     tx.query_row(

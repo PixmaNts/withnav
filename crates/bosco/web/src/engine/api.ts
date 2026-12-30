@@ -155,17 +155,6 @@ export type RunQuestion = {
   display?: DisplayData
 }
 
-export type WebhookStatus = {
-  status: "unprovisioned" | "stopped" | "awaiting_approval" | "listener_ineligible" | "accepting" | string
-  configured: boolean
-  listener_eligible: boolean
-  accepting: boolean
-  webhook?: { source: string; kind: string; generation: number; workflow: string; state: string; approved: boolean }
-}
-
-export const getWebhookStatus = () => ask<WebhookStatus>("GET", "/api/v1/sources/webhook")
-
-export const stopWebhook = (generation: number) => act("POST", "/api/v1/sources/webhook/stop", { generation })
 /** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
 export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
 

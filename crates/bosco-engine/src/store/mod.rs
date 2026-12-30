@@ -83,6 +83,7 @@ pub(crate) mod kanban;
 pub(crate) mod limits;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
+pub(crate) mod pause;
 pub(crate) mod persona;
 pub(crate) mod proposals;
 pub(crate) mod reminders;
@@ -95,7 +96,6 @@ pub(crate) mod seen;
 pub(crate) mod source;
 pub(crate) mod test_cases;
 pub(crate) mod views;
-pub(crate) mod webhook;
 pub(crate) mod workflow_models;
 pub(crate) mod workflow_views;
 

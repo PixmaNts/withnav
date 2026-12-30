@@ -8,7 +8,6 @@ Admission: [execution core](01-execution-core.md), section 3.
 | Input | Reference |
 | --- | --- |
 | Clock, finished task, owner's note, call of a workflow | admitted inside the program ([product specification](../bosco-engine.md#31-one-api)) |
-| Webhook: `POST /api/v1/events` accepts one signal without data, for one workflow, on the local machine only | [routes](../../../crates/bosco/src/web/routes.rs) |
 | HTTP source: the host reads a public JSON address on a schedule | [ADR 0032](../../adr/0032-http-input-sources.md) |
 
 The page's own routes are in [`web/routes.rs`](../../../crates/bosco/src/web/routes.rs). Only conversations have a live
@@ -16,8 +15,7 @@ stream.
 
 ## 2. Planned: a general input API
 
-The aim is that any script or service can send an event with data. The webhook's route already uses this envelope, with an empty
-`payload` and no `evidence`:
+The aim is that any script or service can send an event with data, in this envelope:
 
 ```json
 {
@@ -44,7 +42,7 @@ protocol and maps the request to this envelope.
 Each source has its own credential, which gives the right to send events and nothing else: it is not the
 owner's session nor the read-only token. Two forms:
 
-- `Authorization: Bearer <token>`, as the webhook does today;
+- `Authorization: Bearer <token>`;
 - a signature: HMAC-SHA-256 with the source's secret over the timestamp header, a dot, and the exact bytes of
   the body, before any parsing. A timestamp more than 300 seconds away from the server's clock, in either
   direction, is refused. A later retry may carry a fresh signature without changing the event.
@@ -54,7 +52,7 @@ revocation admits nothing and learns nothing about earlier events.
 
 ## 4. Acknowledgement
 
-The webhook follows these rules today, and the general API must too:
+Admission follows these rules today, and the general API must too:
 
 - the identity (source, id) is looked up **before** the kind and the shape are checked, so a retry is still
   recognised after the kind changed;

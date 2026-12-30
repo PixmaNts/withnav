@@ -51,7 +51,7 @@ covers calls.
 
 ## 4. Workers, claims and order
 
-- Each kind of trigger has its own loop: clock, cron, finished task, webhook, each HTTP source, and one for
+- Each kind of trigger has its own loop: clock, cron, finished task, each HTTP source, and one for
   notes and persona calls. A loop drives its runs **one after the other**.
 - A worker **claims** the oldest eligible run for 60 seconds, and can renew the claim while a step runs. A
   worker whose claim expired cannot write any more; the run is queued again.

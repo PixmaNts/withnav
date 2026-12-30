@@ -182,11 +182,6 @@ impl<S: Send + Sync> FromRequestParts<S> for ByOwner {
     }
 }
 
-/// The form of a question's binding and of a webhook token: 64 lowercase hex digits.
-pub(super) fn is_digest(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// Runs `work` to its end even when the browser drops the request: half a deletion, or a claim
 /// without its turn, would otherwise stay until the next start.
 pub(super) async fn to_the_end<T: Send + 'static>(

@@ -86,7 +86,6 @@ Ce qui était prévu continue, et les [questions attendent toujours](answering.m
 - Les droits retirés depuis la sauvegarde sont revenus : [vérifiez-les](backup-update.md#restaurer-sur-la-même-machine).
 - Les sauvegardes sont sur le même disque : copiez-les ailleurs, et la clé du coffre à part.
 - La commande `pair` écrite dans le journal oublie `--home` : utilisez [celle du guide](first-start.md#1-ouvrir-la-page).
-- La source webhook ne marche que sur `127.0.0.1`.
 
 ## Signaler un défaut
 

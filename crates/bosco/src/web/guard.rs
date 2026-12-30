@@ -77,7 +77,6 @@ pub(super) fn guarded(
         Class::OwnerAct => handler
             .route_layer(middleware::from_fn(page_header))
             .route_layer(from_fn_with_state(state, owner)),
-        Class::Source => handler.route_layer(from_fn_with_state(state, source)),
     }
 }
 
@@ -131,17 +130,6 @@ pub(super) fn client_address(extensions: &Extensions) -> Option<IpAddr> {
 async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
     let limit = state.public_limits.of(request.uri().path());
     match limit.admit(client_address(request.extensions()), Instant::now()) {
-        Ok(()) => next.run(request).await,
-        Err(retry_after) => problem::rate_limited(retry_after),
-    }
-}
-
-/// The webhook source's budget; its credential is the handler's to check, against the engine.
-async fn source(State(state): State<HostState>, request: Request, next: Next) -> Response {
-    match state
-        .events_limit
-        .admit(client_address(request.extensions()), Instant::now())
-    {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }

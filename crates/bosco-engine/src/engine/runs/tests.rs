@@ -218,8 +218,8 @@ async fn a_run_stopped_after_its_task_resumes_without_a_second_task() {
         .store
         .execute_batch_for_test(
             "INSERT INTO source(id,kind) VALUES ('mail','mail');
-             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-               VALUES (900,'mail','m1','demo.invoice',1,'external','2026-12-01T00:00:00Z',1,900,'h','{}');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (900,'mail','m1','demo.invoice',1,'2026-12-01T00:00:00Z',1,900,'h','{}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
                VALUES ('from-mail',900,'tache-par-facture',1,'queued',900,60000);"
                 .into(),

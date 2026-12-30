@@ -496,8 +496,8 @@ async fn a_request_racing_with_the_claim_always_cancels() {
 // Then it ends cancelled by the owner
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_that_holds_a_workflow_keeps_a_cancelled_run_pending() {
-    let ahead = "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-          SELECT 900,source_id,'ahead',kind,kind_version,trust,occurred,received,900,content_hash,payload FROM event LIMIT 1;
+    let ahead = "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+          SELECT 900,source_id,'ahead',kind,kind_version,occurred,received,900,content_hash,payload FROM event LIMIT 1;
         INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,wait_reason,next_node)
           VALUES ('ahead',900,'tri',1,'waiting',0+1,1000,'ask','mark');
         UPDATE run SET admission_sequence=5000 WHERE id<>'ahead';

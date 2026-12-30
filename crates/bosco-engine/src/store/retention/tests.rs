@@ -46,8 +46,8 @@ impl Home {
     async fn run(&self, id: &str, n: i64, state: &str, finished_at: Option<i64>) {
         let finished = finished_at.map_or("NULL".into(), |at| at.to_string());
         self.sql(&format!(
-            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-               VALUES ({n},'src','e{n}','demo.x',1,'external','2026-01-01T00:00:00Z',1,{n},'hash{n}','{{\"text\":\"{SECRET}\"}}');
+            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+               VALUES ({n},'src','e{n}','demo.x',1,'2026-01-01T00:00:00Z',1,{n},'hash{n}','{{\"text\":\"{SECRET}\"}}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,failure_cause,finished_at)
                VALUES ('{id}',{n},'w',1,'{state}',{n},5,'cause',{finished});
              INSERT INTO node_result(run_id,node_id,iteration,result,duration_ms)

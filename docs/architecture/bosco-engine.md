@@ -159,7 +159,6 @@ Status: **in service**.
 | id | unique within the source; deduplication key |
 | kind@version | the event kind and its schema version, always 1 |
 | occurred / received | when it happened, when it was admitted |
-| trust | `external` for every event |
 | payload | validated against the kind's schema |
 
 An event is admitted once per source and id. The same id with different content is recorded as a

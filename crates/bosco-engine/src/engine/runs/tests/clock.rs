@@ -639,8 +639,8 @@ async fn a_capped_clock_instant_is_skipped_and_never_waits_for_tomorrow() {
         .store
         .execute_batch_for_test(format!(
             "INSERT OR IGNORE INTO source(id,kind) VALUES ('owner','owner');
-             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-               VALUES (9000,'owner','prior','owner.note@1',1,'external','2026-12-09T09:00:00Z',{now},9000,'h','{{}}');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (9000,'owner','prior','owner.note@1',1,'2026-12-09T09:00:00Z',{now},9000,'h','{{}}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
                VALUES ('prior-run',9000,'matin',1,'succeeded',9000,60000);"
         ))

@@ -160,7 +160,7 @@ const WORKFLOW_COLUMNS: &str = concat!(
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
 const RUN_COLUMNS: &str = concat!(
-    "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN (",
+    "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN (",
     sql_unfinished_run_states!(),
     "),COALESCE(e.source_id='clock' AND instr(e.event_id, ",
     sql_hand_marker!("r.workflow_id", "r.definition_version"),
@@ -216,7 +216,7 @@ fn run_item(row: &Row<'_>, stalled_before: i64) -> rusqlite::Result<RunItem> {
     let kind: Option<String> = row.get(5)?;
     let version: Option<i64> = row.get(6)?;
     let state: String = row.get(4)?;
-    let claim_expiry: Option<i64> = row.get(11)?;
+    let claim_expiry: Option<i64> = row.get(10)?;
     let stalled = state == "running" && claim_expiry.is_none_or(|expiry| expiry < stalled_before);
     Ok(RunItem {
         id: row.get(1)?,
@@ -229,10 +229,10 @@ fn run_item(row: &Row<'_>, stalled_before: i64) -> rusqlite::Result<RunItem> {
         occurred_at: utc(row.get(7)?),
         finished_at: instant(row, 8)?,
         failure_cause: row.get(9)?,
-        cancel_requested: row.get(13)?,
-        by_hand: row.get(14)?,
+        cancel_requested: row.get(12)?,
+        by_hand: row.get(13)?,
         stalled,
-        detail_erased_at: instant(row, 12)?,
+        detail_erased_at: instant(row, 11)?,
     })
 }
 
@@ -401,31 +401,20 @@ impl Store {
     ) -> Result<Option<RunRecord>, StoreError> {
         let nodes = i64::try_from(nodes).unwrap_or(i64::MAX);
         self.read(move |tx| {
-            let Some((item, external)) = tx
+            let Some(item) = tx
                 .query_row(
                     &format!("SELECT {RUN_COLUMNS} FROM {RUN_FROM} WHERE r.id=?1"),
                     [&id],
-                    |row| {
-                        Ok((
-                            run_item(row, stalled_before)?,
-                            row.get::<_, Option<String>>(10)?,
-                        ))
-                    },
+                    |row| run_item(row, stalled_before),
                 )
                 .optional()?
             else {
                 return Ok(None);
             };
-            // Workflows compute outputs from their event; an outside event makes them outside data.
-            let provenance = if external.as_deref() == Some("external") {
-                Provenance::External
-            } else {
-                Provenance::Workflow
-            };
             Ok(Some(RunRecord {
                 item,
                 nodes: finished_nodes(tx, &id, nodes)?,
-                outputs: declared_outputs(tx, &id, provenance)?,
+                outputs: declared_outputs(tx, &id)?,
                 effects: effects_of(tx, &id)?,
             }))
         })
@@ -505,11 +494,8 @@ fn finished_node(row: &Row<'_>, version: Option<&Workflow>) -> rusqlite::Result<
     })
 }
 
-fn declared_outputs(
-    tx: &Transaction<'_>,
-    id: &str,
-    provenance: Provenance,
-) -> rusqlite::Result<Vec<RunOutput>> {
+/// The outputs of run `id`, all outside data: a workflow computes them from its event.
+fn declared_outputs(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<RunOutput>> {
     tx.prepare("SELECT name,value,triggering_time FROM output WHERE run_id=?1 ORDER BY id")?
         .query_map([id], |row| {
             let value = match row.get::<_, Option<String>>(1)? {
@@ -523,7 +509,7 @@ fn declared_outputs(
                 value,
                 triggering_time: instant(row, 2)?
                     .ok_or_else(|| invalid(2, "missing triggering time"))?,
-                provenance,
+                provenance: Provenance::External,
             })
         })?
         .collect()

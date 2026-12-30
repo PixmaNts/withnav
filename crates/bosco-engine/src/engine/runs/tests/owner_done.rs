@@ -428,8 +428,8 @@ async fn a_workflow_at_its_daily_cap_misses_a_task_closure() {
         .store
         .execute_batch_for_test(format!(
             "INSERT OR IGNORE INTO source(id,kind) VALUES ('owner','owner');
-             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-               VALUES (9050,'owner','prior-cap','owner.note@1',1,'external','2026-12-09T09:00:00Z',{now},9050,'h','{{}}');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (9050,'owner','prior-cap','owner.note@1',1,'2026-12-09T09:00:00Z',{now},9050,'h','{{}}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
                VALUES ('prior-cap',9050,'capped',1,'succeeded',9050,60000);"
         ))

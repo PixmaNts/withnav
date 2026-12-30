@@ -58,8 +58,8 @@ fn store_event(tx: &Transaction<'_>, event: &Event, now: i64) -> rusqlite::Resul
         .optional()?;
     let id = last.unwrap_or(0) + 1;
     tx.execute(
-        "INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-         VALUES (?1,?2,?3,?4,1,'external',?5,?6,?1,?7,?8)",
+        "INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+         VALUES (?1,?2,?3,?4,1,?5,?6,?1,?7,?8)",
         params![id, event.source, event.id, event.kind, event.occurred, now, event.digest()?, event.payload.to_string()],
     )?;
     Ok(id)

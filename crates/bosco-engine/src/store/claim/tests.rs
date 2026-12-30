@@ -274,8 +274,8 @@ async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
             INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','steps',1,'fixture','{"steps":[{"id":"entry"},{"id":"later"}]}');
             INSERT INTO workflow(id,mode,state,active_version) VALUES ('steps','parallel','enabled',1);
             INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
-            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
-              VALUES (1,'demo','e1','k',1,'external','2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,11,'h');
+            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+              VALUES (1,'demo','e1','k',1,'2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'2026-12-01T00:00:00Z',1,11,'h');
             INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
               VALUES ('from-mail',2,'steps',1,'queued',11,100),('from-demo',1,'steps',1,'queued',10,100),('no-event',NULL,'steps',1,'queued',12,100);
         "#)?;
@@ -331,8 +331,8 @@ async fn expired_claims_are_listed_by_source() {
     store.write(|tx| {
         tx.execute_batch(r#"
             INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
-            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
-              VALUES (1,'demo','e1','k',1,'external','2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,11,'h');
+            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+              VALUES (1,'demo','e1','k',1,'2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'2026-12-01T00:00:00Z',1,11,'h');
             UPDATE run SET state='running', claim_owner='w', claim_generation=1, claim_expiry=1, event_admission_id=2 WHERE id='r1';
             UPDATE run SET state='running', claim_owner='w', claim_generation=1, claim_expiry=2, event_admission_id=1 WHERE id='r2';
         "#)?;
@@ -365,8 +365,8 @@ async fn the_pause_barrier_holds_every_run_of_a_paused_workflow() {
         INSERT INTO workflow(id,mode,state,active_version) VALUES ('busy','parallel','enabled',1);
         INSERT INTO workflow(id,mode,state,active_version,paused) VALUES ('free','parallel','enabled',1,1);
         INSERT INTO source(id,kind) VALUES ('webhook','webhook'),('mail','mail');
-        INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
-          VALUES (1,'webhook','e1','k',1,'external','2026-12-01T00:00:00Z',1,1,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,2,'h');
+        INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+          VALUES (1,'webhook','e1','k',1,'2026-12-01T00:00:00Z',1,1,'h'),(2,'mail','e2','k',1,'2026-12-01T00:00:00Z',1,2,'h');
         INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
           VALUES ('hook',1,'busy',1,'queued',1,100),('mail',2,'free',1,'queued',2,100),('bare',NULL,'free',1,'queued',3,100);
     "#).unwrap();

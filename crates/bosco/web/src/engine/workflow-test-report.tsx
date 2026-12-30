@@ -1,6 +1,4 @@
-import { useState } from "react"
-import { Button } from "@/components/ui/button"
-import { EngineError, rerunTestCases, type TestCaseResult, type TestMismatch, type TestReport } from "./api"
+import type { TestCaseResult, TestMismatch, TestReport } from "./api"
 
 /** The last test-case report of a workflow proposal: what the cases expected and what the simulated run gave. */
 
@@ -13,22 +11,6 @@ function whatFr(m: TestMismatch): string {
   if (m.code === "fixture_invalid") return `Résultat simulé inutilisable pour l'étape ${m.path.replace(/^fixtures\//, "")}`
   if (m.path.startsWith("outputs/")) return `Sortie ${m.path.slice("outputs/".length)}`
   return PATH_FR[m.path] ?? m.path
-}
-
-const RERUN_REFUSED: Record<string, string> = {
-  no_kept_cases: "les cas ne sont plus gardés (le serveur a redémarré) : demandez à Bosco de les relancer.",
-  preview_in_progress: "un autre test ou une prévisualisation est en cours : réessayez dans un instant.",
-  not_found: "cette proposition n'est plus en attente.",
-  change_invalid: "cette proposition ne peut plus être acceptée.",
-}
-
-function rerunErrorFr(error: unknown): string {
-  if (error instanceof EngineError) {
-    if (error.code && RERUN_REFUSED[error.code]) return RERUN_REFUSED[error.code]
-    if (error.status === 401) return "session expirée : re-pairez le navigateur pour relancer les cas."
-    return `relance indisponible (${error.code ?? error.message})`
-  }
-  return "relance indisponible"
 }
 
 function CaseLine({ result }: { result: TestCaseResult }) {
@@ -61,24 +43,7 @@ function CaseLine({ result }: { result: TestCaseResult }) {
   )
 }
 
-/** The report with its re-run; a read that brings a newer report remounts it (keyed on `ran_at` by the caller). */
-export function WorkflowTestReport({ proposal, report: kept }: { proposal: string; report: TestReport }) {
-  const [fresh, setFresh] = useState<TestReport | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const report = fresh ?? kept
-  const rerun = async () => {
-    if (busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      setFresh(await rerunTestCases(proposal))
-    } catch (failure) {
-      setError(rerunErrorFr(failure))
-    } finally {
-      setBusy(false)
-    }
-  }
+export function WorkflowTestReport({ report }: { report: TestReport }) {
   return (
     <section data-test-report aria-label="Cas de test" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">
@@ -87,12 +52,6 @@ export function WorkflowTestReport({ proposal, report: kept }: { proposal: strin
       <p data-test-disclaimer className="m-0 text-meta text-muted-foreground">
         Les réponses des modèles et des outils sont simulées : ce test vérifie l'enchaînement, pas la qualité des réponses.
       </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" data-action="test-rerun" disabled={busy} onClick={() => void rerun()}>
-          Relancer les cas
-        </Button>
-        {error && <p data-test-rerun-error role="alert" className="m-0 text-meta text-destructive">Relance impossible : {error}</p>}
-      </div>
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
         {report.cases.map((result) => <CaseLine key={result.index} result={result} />)}
       </ol>

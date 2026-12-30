@@ -77,6 +77,8 @@ requests land in `develop`.
 - Bosco: the webhook source is removed, with `POST /api/v1/events` and the `webhook.wake@1`
   trigger. A workflow starts on a schedule, a date, a finished task, an HTTP source, a note or a
   call.
+- Bosco: the « Relancer les cas » button of a proposed workflow is removed, with its route. The
+  report of the cases Bosco ran stays on the proposal; ask Bosco to run them again.
 
 ### Changed
 

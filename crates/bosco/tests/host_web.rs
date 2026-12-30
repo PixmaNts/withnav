@@ -1167,7 +1167,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/proposals/{id}", Class::Owner),
         ("POST", "/api/v1/proposals/{id}/answer", Class::Owner),
         ("PUT", "/api/v1/proposals/{id}/secret", Class::Owner),
-        ("POST", "/api/v1/proposals/{id}/test-cases", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -4003,15 +4002,6 @@ async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_confl
     assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
 }
 
-/// A note workflow with the given outputs and steps.
-fn note_workflow(id: &str, outputs: Value, steps: Value) -> Value {
-    json!({
-        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
-        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
-        "limits": {"allowance_s": 60}, "outputs": outputs, "steps": steps
-    })
-}
-
 /// Propose `definition` through the engine: its proposal's id.
 async fn propose_engine_workflow(host: &Host, definition: &Value) -> String {
     match host
@@ -4023,185 +4013,6 @@ async fn propose_engine_workflow(host: &Host, definition: &Value) -> String {
         bosco_engine::Proposal::Proposed { proposal, .. } => proposal,
         other => panic!("refused: {other:?}"),
     }
-}
-
-// Given a pending workflow proposal
-// When the paired owner posts test cases, a bearer, an unpaired caller and a caller without the
-//   CSRF header try the same, and the owner sends malformed bodies, too many cases or an unknown
-//   proposal
-// Then only the owner gets 200 with one verdict per case (a wrong expectation fails with expected
-//   and got), the others are refused before any run, bad bodies are 400 or 422, an unknown
-//   proposal is 404, and the proposal read afterwards carries the report
-#[tokio::test]
-async fn test_cases_route_is_owner_only_and_reports_each_case() {
-    let host = Host::proposing().await;
-    let cookie = host.pair().await;
-    let bearer = format!("Bearer {TOKEN}");
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
-    let proposal = propose_engine_workflow(
-        &host,
-        &note_workflow(
-            "echo",
-            json!({"ok": {"type": "boolean"}}),
-            json!([{"id": "out", "output": {"ok": "event.payload.text == 'hello'"}}]),
-        ),
-    )
-    .await;
-    let path = format!("/api/v1/proposals/{proposal}/test-cases");
-    let case = |text: &str, ok: bool| {
-        json!({
-            "name": text,
-            "event": {"payload": {"reference": "R-1", "text": text}},
-            "expect": {"outputs": {"ok": ok}}
-        })
-    };
-    let body = json!({"cases": [case("hello", true), case("other", true)]}).to_string();
-
-    let refused = [
-        (vec![], StatusCode::UNAUTHORIZED, "unauthenticated"),
-        (
-            vec![("authorization", bearer.as_str())],
-            StatusCode::FORBIDDEN,
-            "owner_only",
-        ),
-        (
-            vec![("cookie", cookie.as_str()), ("origin", ORIGIN)],
-            StatusCode::FORBIDDEN,
-            "csrf",
-        ),
-    ];
-    for (headers, status, code) in &refused {
-        assert_problem(
-            host.send("POST", &path, &body, headers).await,
-            *status,
-            code,
-        )
-        .await;
-    }
-
-    let response = host.send("POST", &path, &body, &owner).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let report = json_body(response).await;
-    assert_eq!(report["workflow"], "echo");
-    assert_eq!(
-        (report["passed"].as_u64(), report["failed"].as_u64()),
-        (Some(1), Some(1))
-    );
-    assert_eq!(report["cases"][0]["verdict"], "pass");
-    let wrong = &report["cases"][1]["mismatches"][0];
-    assert_eq!(
-        (&wrong["code"], &wrong["expected"], &wrong["got"]),
-        (&json!("output"), &json!("true"), &json!("false"))
-    );
-    let shown = host.proposal(&owner, &proposal).await;
-    assert_eq!(shown["definition"]["test_report"]["failed"], 1);
-
-    for malformed in ["[]", "{}", r#"{"cases":[],"extra":1}"#, "not json"] {
-        assert_problem(
-            host.send("POST", &path, malformed, &owner).await,
-            StatusCode::BAD_REQUEST,
-            "malformed",
-        )
-        .await;
-    }
-    for cases in [vec![], vec![case("hello", true); 21]] {
-        let body = json!({"cases": cases}).to_string();
-        assert_problem(
-            host.send("POST", &path, &body, &owner).await,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid",
-        )
-        .await;
-    }
-    assert_problem(
-        host.send("POST", "/api/v1/proposals/nope/test-cases", &body, &owner)
-            .await,
-        StatusCode::NOT_FOUND,
-        "not_found",
-    )
-    .await;
-
-    let mut long_name = case("hello", true);
-    long_name["name"] = json!("é".repeat(121));
-    let mut odd_state = case("hello", true);
-    odd_state["expect"]["state"] = json!("done");
-    for bad in [long_name, odd_state] {
-        let body = json!({"cases": [bad]}).to_string();
-        assert_problem(
-            host.send("POST", &path, &body, &owner).await,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid",
-        )
-        .await;
-    }
-
-    // The proposal keeps the cases of the last run: a re-run takes no cases and repeats them.
-    let rerun = host.send("POST", &path, r#"{"rerun":true}"#, &owner).await;
-    assert_eq!(rerun.status(), StatusCode::OK);
-    let again = json_body(rerun).await;
-    assert_eq!(again["cases"], report["cases"]);
-    for malformed in [r#"{"rerun":true,"cases":[]}"#, r#"{"rerun":false}"#] {
-        assert_problem(
-            host.send("POST", &path, malformed, &owner).await,
-            StatusCode::BAD_REQUEST,
-            "malformed",
-        )
-        .await;
-    }
-}
-
-// Given a pending workflow proposal with no case run yet, and a test run holding the engine slot
-// When the owner asks to re-run, and posts cases while the slot is held
-// Then a re-run with nothing kept is 409 no_kept_cases, a held slot is 409 preview_in_progress
-//   for both, and the cases run once the slot is free
-#[tokio::test]
-async fn test_cases_share_the_engine_slot_and_need_kept_cases_to_rerun() {
-    let host = Host::new().await;
-    let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
-    let proposal = propose_engine_workflow(
-        &host,
-        &note_workflow(
-            "echo",
-            json!({"ok": {"type": "boolean"}}),
-            json!([{"id": "out", "output": {"ok": "event.payload.text == 'x'"}}]),
-        ),
-    )
-    .await;
-    let path = format!("/api/v1/proposals/{proposal}/test-cases");
-    let cases = json!({"cases": [{
-        "event": {"payload": {"reference": "R-1", "text": "x"}},
-        "expect": {"outputs": {"ok": true}}
-    }]})
-    .to_string();
-    assert_problem(
-        host.send("POST", &path, r#"{"rerun":true}"#, &owner).await,
-        StatusCode::CONFLICT,
-        "no_kept_cases",
-    )
-    .await;
-    let slot = host.engine.hold_test_slot();
-    for body in [cases.as_str(), r#"{"rerun":true}"#] {
-        assert_problem(
-            host.send("POST", &path, body, &owner).await,
-            StatusCode::CONFLICT,
-            "preview_in_progress",
-        )
-        .await;
-    }
-    drop(slot);
-    assert_eq!(
-        host.send("POST", &path, &cases, &owner).await.status(),
-        StatusCode::OK
-    );
 }
 
 /// Starts nothing; records what it was asked to start.

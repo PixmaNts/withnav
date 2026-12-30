@@ -236,7 +236,7 @@ Proposing the same definition again returns the same open proposal; a changed de
 
 ## Test before asking
 
-A stored proposal is not ready to show the owner until it has been tested. Right after `workflow_propose` returns a proposal, write the test cases and run them with `workflow_test {proposal, cases}` (at most 20 per call): one for the happy path and one for each branch of every `decide`, `if` or `ask` answer, however many that makes. Fix the definition with `workflow_propose` and test the new proposal until every case passes, for at most 3 fix-and-rerun rounds; if cases still fail after the third, stop and report to the owner which fail and why, instead of proposing again. Only a passing proposal is shown to the owner as tested. The owner can run the last cases again from the proposal (« Relancer les cas »). A creation and a modification are tested the same way.
+A stored proposal is not ready to show the owner until it has been tested. Right after `workflow_propose` returns a proposal, write the test cases and run them with `workflow_test {proposal, cases}` (at most 20 per call): one for the happy path and one for each branch of every `decide`, `if` or `ask` answer, however many that makes. Fix the definition with `workflow_propose` and test the new proposal until every case passes, for at most 3 fix-and-rerun rounds; if cases still fail after the third, stop and report to the owner which fail and why, instead of proposing again. Only a passing proposal is shown to the owner as tested. A creation and a modification are tested the same way.
 
 A case is `{name, event: {kind?, payload}, fixtures, expect}`:
 

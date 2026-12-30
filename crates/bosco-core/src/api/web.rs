@@ -618,18 +618,6 @@ pub const MAX_TEST_CASES: usize = 20;
 /// The longest test-case name, in characters: a label is read in a question, not a document.
 pub const MAX_TEST_CASE_NAME: usize = 120;
 
-/// `POST /api/v1/proposals/{id}/test-cases` body: bounded test cases for the workflow the
-/// proposal offers, new or modified; or `rerun: true` alone to run again the cases last
-/// run on this proposal (kept in memory, so a restart forgets them).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TestCasesRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cases: Option<Vec<TestCase>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rerun: bool,
-}
-
 /// One test case: a synthetic event, canned results keyed by step id, and what the run must
 /// come to. Nothing outside the private store is ever called.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

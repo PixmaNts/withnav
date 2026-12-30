@@ -141,9 +141,7 @@ pub struct Engine {
     board_changed: Arc<tokio::sync::Notify>,
     /// The latest test-case reports with their cases, newest last, kept in memory only: a
     /// restart forgets them.
-    test_reports: Arc<Mutex<VecDeque<test_cases::KeptTest>>>,
-    /// The single slot of a test-case run, for the owner's page and Bosco alike.
-    test_runs: Arc<tokio::sync::Semaphore>,
+    test_reports: Arc<Mutex<VecDeque<bosco_core::api::web::TestCasesReport>>>,
     /// Woken after an ask step's question is answered, so the event-run worker resumes the run (a note
     /// run has no other periodic driver).
     answers: Arc<tokio::sync::Notify>,
@@ -193,7 +191,6 @@ impl Engine {
             owner_done: Arc::new(tokio::sync::Notify::new()),
             board_changed: Arc::new(tokio::sync::Notify::new()),
             test_reports: Arc::default(),
-            test_runs: Arc::new(tokio::sync::Semaphore::new(1)),
             answers: Arc::new(tokio::sync::Notify::new()),
             calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),

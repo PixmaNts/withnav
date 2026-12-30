@@ -16,13 +16,6 @@ use bosco_core::api::web::Diagnostic;
 /// The reports kept per engine; the oldest is forgotten first.
 const KEPT_REPORTS: usize = 16;
 
-/// The last report of a proposal with the cases that produced it, so the owner can run exactly
-/// those again.
-pub(super) struct KeptTest {
-    pub(super) report: TestCasesReport,
-    cases: Vec<TestCase>,
-}
-
 /// What asking to run test cases found.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestCasesOutcome {
@@ -33,11 +26,6 @@ pub enum TestCasesOutcome {
     NotWorkflow,
     /// The proposal can no longer be accepted as it is.
     Blocked(Vec<Diagnostic>),
-    /// Another test run holds the engine's single slot: a run builds a private store per case,
-    /// and the owner's page and Bosco would otherwise stack them.
-    Busy,
-    /// A re-run was asked for a proposal no case has run on since the host started.
-    NoKeptCases,
 }
 
 impl Engine {
@@ -49,31 +37,6 @@ impl Engine {
         cases: &[TestCase],
     ) -> Result<TestCasesOutcome, EngineError> {
         valid_cases(cases)?;
-        self.run_test_cases(id, Some(cases)).await
-    }
-
-    /// Hold the single test slot as a run in progress does, so the host's tests can meet a busy
-    /// engine without racing a real run.
-    #[cfg(any(test, all(feature = "test-support", bosco_test_support)))]
-    pub fn hold_test_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
-        std::sync::Arc::clone(&self.test_runs)
-            .try_acquire_owned()
-            .expect("the test slot is free")
-    }
-
-    /// Run again the cases last run on proposal `id`.
-    pub async fn rerun_test_cases(&self, id: &str) -> Result<TestCasesOutcome, EngineError> {
-        self.run_test_cases(id, None).await
-    }
-
-    async fn run_test_cases(
-        &self,
-        id: &str,
-        given: Option<&[TestCase]>,
-    ) -> Result<TestCasesOutcome, EngineError> {
-        let Ok(_slot) = self.test_runs.try_acquire() else {
-            return Ok(TestCasesOutcome::Busy);
-        };
         let now_ms = self.now_ms();
         let snapshot = match self
             .store
@@ -84,19 +47,9 @@ impl Engine {
             Err(Untestable::NotWorkflow) => return Ok(TestCasesOutcome::NotWorkflow),
             Err(Untestable::Blocked(why)) => return Ok(TestCasesOutcome::Blocked(why)),
         };
-        let cases = match given {
-            Some(cases) => cases.to_vec(),
-            None => {
-                let kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
-                match kept.iter().find(|old| old.report.proposal == id) {
-                    Some(old) => old.cases.clone(),
-                    None => return Ok(TestCasesOutcome::NoKeptCases),
-                }
-            }
-        };
         let reports = crate::workers::test_cases::run_cases(
             &snapshot,
-            &cases,
+            cases,
             now_ms,
             self.owner_zone.clone(),
         )
@@ -120,23 +73,18 @@ impl Engine {
             cases: reports,
         };
         let mut kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|old| old.report.proposal != report.proposal);
+        kept.retain(|old| old.proposal != report.proposal);
         if kept.len() >= KEPT_REPORTS {
             kept.pop_front();
         }
-        kept.push_back(KeptTest {
-            report: report.clone(),
-            cases,
-        });
+        kept.push_back(report.clone());
         Ok(TestCasesOutcome::Ran(Box::new(report)))
     }
 
     /// The last test-case report run on proposal `id`.
     pub(super) fn test_report(&self, id: &str) -> Option<TestCasesReport> {
         let kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
-        kept.iter()
-            .find(|old| old.report.proposal == id)
-            .map(|old| old.report.clone())
+        kept.iter().find(|old| old.proposal == id).cloned()
     }
 }
 

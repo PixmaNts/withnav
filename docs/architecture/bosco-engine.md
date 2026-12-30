@@ -409,7 +409,7 @@ yet.
 
 Status: **in service**.
 
-- **Test cases.** Bosco, or the owner from the card, runs a proposal on 1 to 20 synthetic
+- **Test cases.** Bosco runs a proposal on 1 to 20 synthetic
   events, with canned answers for models, tools, called workflows and questions. The real engine runs
   them in a private copy in memory: nothing is sent. A pass proves the wiring, not the quality of the
   real answers.

@@ -224,13 +224,6 @@ pub(super) fn object_only() -> Vec<Case> {
             json!({"reply": "option", "option": "yes"}),
             json!(["option", "yes"]),
         ),
-        case(
-            "POST",
-            "/api/v1/proposals/x/test-cases",
-            json!({"rerun": true}),
-            json!([null, true]),
-        )
-        .within(256 * 1024),
     ]
 }
 

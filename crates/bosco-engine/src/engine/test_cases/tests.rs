@@ -585,33 +585,6 @@ fn tested(
         .block_on(home.engine.test_proposal(&proposal.id, cases))
 }
 
-// Given a test run already holding the engine's single test slot
-// When another run is asked for, whether with cases or as a re-run
-// Then it is refused as busy before any snapshot is read, and runs once the slot is free
-#[test]
-fn test_cases_share_one_slot_inside_the_engine() {
-    let home = home();
-    home.install_note();
-    ports(&home);
-    let proposal = home.proposed(&triage_workflow("triage"));
-    let cases = [test_case("a", json!({"triage": "first"}), json!({}))];
-    let slot = Arc::clone(&home.engine.test_runs)
-        .try_acquire_owned()
-        .unwrap();
-    assert_eq!(
-        tested(&home, &proposal, &cases).unwrap(),
-        TestCasesOutcome::Busy
-    );
-    assert_eq!(
-        home.rt
-            .block_on(home.engine.rerun_test_cases(&proposal.id))
-            .unwrap(),
-        TestCasesOutcome::Busy
-    );
-    drop(slot);
-    ran(tested(&home, &proposal, &cases).unwrap());
-}
-
 // Given a case whose event time is before 1970, next to a valid case
 // When the batch runs
 // Then only that case fails, as an `event` mismatch; the batch is not an error
@@ -726,42 +699,4 @@ fn test_cases_refuse_a_decide_fixture_outside_the_answers() {
         (found.code.as_str(), found.path.as_str()),
         ("fixture_invalid", "fixtures/triage")
     );
-}
-
-// Given a proposal no case has run on, then one run of two cases
-// When the owner re-runs the kept cases
-// Then without a first run the outcome says no cases are kept; after it, the same cases run again
-#[test]
-fn test_cases_are_kept_and_can_be_rerun_exactly() {
-    let home = home();
-    home.install_note();
-    ports(&home);
-    let proposal = home.proposed(&triage_workflow("triage"));
-    assert_eq!(
-        home.rt
-            .block_on(home.engine.rerun_test_cases(&proposal.id))
-            .unwrap(),
-        TestCasesOutcome::NoKeptCases
-    );
-    let first = home.test_cases(
-        &proposal,
-        &[
-            test_case(
-                "a",
-                json!({"triage": "first"}),
-                json!({"outputs": {"urgent": true}}),
-            ),
-            test_case(
-                "b",
-                json!({"triage": "second"}),
-                json!({"outputs": {"urgent": true}}),
-            ),
-        ],
-    );
-    let again = ran(home
-        .rt
-        .block_on(home.engine.rerun_test_cases(&proposal.id))
-        .unwrap());
-    assert_eq!(again.cases, first.cases);
-    assert_eq!((again.passed, again.failed), (1, 1));
 }

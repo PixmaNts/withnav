@@ -610,7 +610,7 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
           <Button size="sm" variant="outline" data-action="proposal-refuse" disabled={busy} aria-label={`Écarter ${named}`} onClick={() => answer("refuse")}>Écarter</Button>
         </div>
       )}
-      {change.test_report && <WorkflowTestReport key={change.test_report.ran_at} proposal={offered.id} report={change.test_report} />}
+      {change.test_report && <WorkflowTestReport report={change.test_report} />}
     </>
   )
 }

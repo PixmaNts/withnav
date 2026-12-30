@@ -55,7 +55,6 @@ mod serve;
 mod session;
 mod settings;
 mod sign_in;
-mod simulation;
 mod sources;
 mod tasks;
 mod telegram;

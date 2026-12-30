@@ -1327,8 +1327,6 @@ export const cancelReminder = (id: string) => ask("POST", `/api/v1/reminders/${e
 /** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
 /** Marks a firing read; the reminder itself is untouched. */
 /** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
-export const rerunTestCases = (id: string) =>
-  ask("POST", `/api/v1/proposals/${encodeURIComponent(id)}/test-cases`, { rerun: true }).then((v) => testReport(v)!)
 export const ackFiring = (id: string) => ask("POST", `/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`).then(firingOf)
 
 /**

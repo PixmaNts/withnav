@@ -346,6 +346,41 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.path.endsWith("/messages"))).toHaveLength(1)
   })
 
+  it("keeps the warning with its draft when the reply is lost after the owner left for another persona", async () => {
+    serve(conversationHost())
+    const answered = fetch
+    let cut = () => {}
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await answered(input, init)
+      if (String(input).endsWith("/conversations/c1/messages")) await new Promise((_, reject) => { cut = () => reject(new TypeError("network")) })
+      return answer
+    }))
+    const prompt = () => chat().getByRole("textbox") as HTMLTextAreaElement
+    const warned = () => chat().queryByRole("alert")?.textContent ?? ""
+    const go = async (hash: string) => { await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) }); await settle() }
+    await open("conversation/bosco/c1")
+    await chat().findByText("Bonjour marker-c1")
+    fireEvent.change(prompt(), { target: { value: "Paie la facture" } })
+    await act(async () => { fireEvent.keyDown(prompt(), { key: "Enter" }) })
+    await settle()
+    await go("conversation/shopper")
+    await act(async () => { cut() })
+    await settle()
+    expect(warned()).toBe("")
+    await go("conversation/bosco/c1")
+    expect(prompt().value).toBe("Paie la facture")
+    expect(warned()).toContain("votre message est peut-être parti")
+    await go("conversation/bosco/c2")
+    expect(warned()).toBe("")
+    await go("conversation/bosco/c1")
+    expect(warned()).toContain("votre message est peut-être parti")
+    // Once the text is gone there is nothing to send twice.
+    await act(async () => { fireEvent.change(prompt(), { target: { value: "" } }) })
+    expect(warned()).toBe("")
+    await act(async () => { fireEvent.change(prompt(), { target: { value: "Autre chose" } }) })
+    expect(warned()).toBe("")
+  })
+
   it("starts a new conversation with the model chosen in the draft only", async () => {
     // jsdom has no layout: the model picker scrolls its highlighted row into view.
     Element.prototype.scrollIntoView ??= () => {}

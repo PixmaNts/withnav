@@ -19,8 +19,8 @@ import { setLayout, useLayout } from "./layout"
 import { aboutNow, forgetConversation, goThread, setAbout, threadNow, useAbout, useThread, type Slot, type Thread } from "./chat-route"
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, useReaderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
-import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
-import { boscoSessionClient, getDefinition, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
+import { adoptDraft, composerDrafts, dropDraft, useDraftKey, useDraftWarning, warnDraft } from "./drafts"
+import { boscoSessionClient, getDefinition, listPersonas, MAYBE_SENT, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineTask, ProposalItem } from "./api"
 import { createdIn, delegationsIn, linkedWork, type Delegation, type Linked } from "./linked-work"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
@@ -90,7 +90,14 @@ function PersonaChat({ persona, ...rest }: Omit<ChatProps, "client" | "labels" |
   const stored = useStoredFiles(persona, composer)
   // The model whose context size the host last asked for: the error leads to that field.
   const [toSize, setToSize] = useState<string | null>(null)
-  const client = useMemo(() => boscoSessionClient(persona, folder.ask, stored.onStored, setToSize, reader.ask), [persona, folder.ask, stored.onStored, reader.ask])
+  const client = useMemo((): SessionClient => {
+    const own = boscoSessionClient(persona, folder.ask, stored.onStored, setToSize, reader.ask)
+    // Kept with the draft: this chat may be gone when the reply is lost.
+    return { ...own, send: (id, content) => own.send(id, content).catch((e: unknown) => {
+      if (e instanceof HttpError && e.message === MAYBE_SENT) warnDraft(persona, id, e.message)
+      throw e
+    }) }
+  }, [persona, folder.ask, stored.onStored, reader.ask])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
@@ -168,6 +175,7 @@ function ConversationChat({ client, persona, personas, labels, work, reread, slo
   const [files, setFiles] = useState<File[]>([])
   const images = usePreparedImages()
   const draft = useDraftKey(persona, id, fresh)
+  const warning = useDraftWarning(draft)
   const [image, setImage] = useState<ShownImage | null>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [sheet, setSheet] = useState<SheetSide>(null)
@@ -387,9 +395,10 @@ function ConversationChat({ client, persona, personas, labels, work, reread, slo
                 drafts={composerDrafts}
                 prepareFiles={images.prepare}
                 onAttachments={setFiles}
+                // A lost message is said by its draft only: `chat.error` follows the owner to other conversations.
                 error={toSize !== null && chat.error?.includes(`« ${toSize} »`)
                   ? <>{chat.error} <a href={modelHref(toSize)}>Indiquer cette taille</a></>
-                  : chat.error}
+                  : (chat.error !== MAYBE_SENT && chat.error) || warning}
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={() => {}}
                 onSend={async (content, carried = []) => {

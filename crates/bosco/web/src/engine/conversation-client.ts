@@ -56,11 +56,17 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   const response = await answered(method, path, body, signal)
   if (response.status === 204) return undefined as T
   const text = await response.text().catch((error: unknown) => { throw method === "GET" ? error : lost(response.status) })
-  try { return (text ? JSON.parse(text) : undefined) as T } catch { return undefined as T }
+  try { return (text ? JSON.parse(text) : undefined) as T } catch {
+    if (method !== "GET") throw lost(response.status)
+    return undefined as T
+  }
 }
 
 /** A change whose reply was lost; its status stays what the request got. */
 const lost = (status: number, message = MAYBE_DONE) => new HttpError(status, message, "lost_reply")
+
+/** What is said of a message whose reply was lost. */
+export const MAYBE_SENT = "La réponse de Bosco s’est perdue : votre message est peut-être parti. Regardez la conversation avant de le renvoyer."
 
 /** `request`'s response, for a body that is not JSON. */
 async function answered(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
@@ -80,7 +86,8 @@ async function answered(method: string, path: string, body?: unknown, signal?: A
     throw new HttpError(401, "This browser is no longer paired.", "unauthenticated")
   }
   if (!response.ok) {
-    const text = await response.text()
+    // Cut while it is read: the status still says what answered.
+    const text = await response.text().catch(() => "")
     let parsed: unknown
     try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
     if (method !== "GET" && lostAtGateway(response, parsed)) throw lost(response.status)
@@ -371,7 +378,7 @@ export function boscoSessionClient(persona: string, confirmFolder: (folder: stri
     // Said of the message itself: the composer keeps it, and he must not send it twice without knowing.
     send: (id, content) => call<{ accepted: boolean; actor_state: string }>("POST", `${one(id)}/messages`, { mode: "next-turn", content }).catch((e: unknown) => {
       if (!(e instanceof HttpError) || e.reason !== "lost_reply") throw e
-      throw lost(e.status, "La réponse de Bosco s’est perdue : votre message est peut-être parti. Regardez la conversation avant de le renvoyer.")
+      throw lost(e.status, MAYBE_SENT)
     }),
     answerQuestion: (id, { question_call_id, ...choice }) => reply(id, question_call_id, { kind: "choice", ...choice }),
     ignoreQuestion: (id, question) => reply(id, question, { kind: "ignore" }),

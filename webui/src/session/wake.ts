@@ -1,6 +1,5 @@
 // Parses a Nav wake (a `message.received` whose source is `nav` or legacy `navigator`)
-// into the parts the transcript shows. Same rules as the VS Code chat
-// (`vscode-withnav/src/webview/wake.ts`), which is the reference.
+// into the parts the transcript shows.
 //
 // Structured shape:
 //   Navigator noticed: <reason> (<score>) in <path>:<line>

@@ -544,17 +544,21 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = BoscoDirs::under(root.path()).unwrap();
         std::fs::create_dir_all(&home.config_dir).unwrap();
+        let mut refused_paths = vec![
+            service.clone(),
+            service.parent().unwrap().to_path_buf(),
+            service.join("credentials/mine"),
+        ];
         // A backup follows a folder that is itself a link.
-        let linked = root.path().join("linked");
-        let users = directories::BaseDirs::new().unwrap();
-        std::os::unix::fs::symlink(users.home_dir(), &linked).unwrap();
+        #[cfg(unix)]
+        {
+            let linked = root.path().join("linked");
+            let users = directories::BaseDirs::new().unwrap();
+            std::os::unix::fs::symlink(users.home_dir(), &linked).unwrap();
+            refused_paths.push(linked);
+        }
         for field in ["personas_dir", "persona_roots"] {
-            for path in [
-                linked.clone(),
-                service.clone(),
-                service.parent().unwrap().to_path_buf(),
-                service.join("credentials/mine"),
-            ] {
+            for path in &refused_paths {
                 let settings = json!({field: path}).to_string();
                 std::fs::write(home.config_dir.join(SETTINGS_FILE), settings).unwrap();
                 let refused = home.clone().configured().unwrap_err().to_string();

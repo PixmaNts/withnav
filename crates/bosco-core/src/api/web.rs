@@ -575,8 +575,8 @@ pub struct DefinitionChange {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn_rights: Vec<WithdrawnRight>,
     /// The other workflows whose behaviour the change can alter, by id, as they stand when the
-    /// question is read: those not retired whose active version calls the workflow, or starts on the
-    /// source's event. Absent when they could not be read.
+    /// question is read: those not retired whose active version calls the workflow. Absent when they
+    /// could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_readers: Option<Vec<String>>,
     /// The proposed definition in one sentence: `starts`, then `does`.

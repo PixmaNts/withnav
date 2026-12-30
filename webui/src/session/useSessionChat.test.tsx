@@ -23,8 +23,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot> | null = null;
 afterEach(() => { if (root) act(() => root!.unmount()); root = null; });
 
+/** The controller as it was last rendered. */
+let chat: SessionChat;
 function mount(client: SessionClient, alreadyStarted?: string): SessionChat {
-  let chat!: SessionChat;
   function Harness() { chat = useSessionChat(client, "s1", () => {}); return null; }
   root = createRoot(document.createElement("div"));
   const tree = <QueryClientProvider client={new QueryClient()}><Harness /></QueryClientProvider>;
@@ -48,4 +49,11 @@ it("says it in the product's words", async () => {
   const { client } = started();
   const chat = mount(client, "Déjà lancé par la relecture automatique.");
   await expect(chat.answerCard("r1", "hold")).rejects.toThrow("Déjà lancé par la relecture automatique.");
+});
+
+it("names the image the server refuses", async () => {
+  const upload = vi.fn(async () => { throw new HttpError(415, "unsupported image type"); });
+  mount({ scope: "s", bypass: true, upload, send: vi.fn() } as unknown as SessionClient);
+  await act(async () => void (await chat.send([], [new File(["x"], "photo.png", { type: "image/png" })])));
+  expect(chat.error).toBe("photo.png: unsupported image type");
 });

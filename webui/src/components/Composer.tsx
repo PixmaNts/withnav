@@ -173,18 +173,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const [dragging, setDragging] = useState(false);
   const { onAttachments } = props;
   useEffect(() => onAttachments?.(files), [files, onAttachments]);
-  const taken = (list: Iterable<File>) => (caps.files ? [...list] : pictures(list));
   const asImage = (f: File) => !caps.files || isRasterImage(f);
   const add = (to: string, incoming: File[]) => {
     // Refused before the upload: the server would answer 413 only once the message is sent.
     const names = (list: File[]) => list.map((f) => f.name || "image").join(", ");
+    const notImages = caps.files ? [] : incoming.filter((f) => !pictures([f]).length);
+    const empty = incoming.filter((f) => f.size === 0 && !notImages.includes(f));
     const tooLarge = incoming.filter((f) => asImage(f) && f.size > MAX_IMAGE_BYTES);
     const tooLong = incoming.filter((f) => !asImage(f) && f.size > MAX_FILE_BYTES);
-    const empty = incoming.filter((f) => caps.files && f.size === 0);
-    const refused = new Set([...tooLarge, ...tooLong, ...empty]);
+    const refused = new Set([...notImages, ...tooLarge, ...tooLong, ...empty]);
     const accepted = incoming.filter((f) => !refused.has(f));
     // The updater stays pure (StrictMode runs it twice): the notice is raised here, once.
     const notices: string[] = [];
+    if (notImages.length) notices.push(words.notImage(names(notImages)));
     if (tooLarge.length) notices.push(words.imageTooLarge(names(tooLarge)));
     if (tooLong.length) notices.push(words.fileTooLarge(names(tooLong)));
     if (empty.length) notices.push(words.emptyFile(names(empty)));
@@ -233,6 +234,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   }, [text, serverCommands, slashDismissed, caps.themes, caps.agents, said]);
   useEffect(() => setSlashIndex(0), [slash.length]);
 
+  /** Takes what was sent out of the message; what was written meanwhile stays. */
+  const consume = (sent: string) => {
+    const rest = (now: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
+    if (store) store.write(scope, (d) => ({ ...d, text: rest(d.text) }));
+    else setOwnText(rest);
+  };
+
   const submit = async (line = text) => {
     if ((!line.trim() && !files.length) || sending || disabled || props.blocked) return;
     props.onError(null);
@@ -260,9 +268,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         // An empty text block is dropped, unless it carries the delegation line.
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
         if (await props.onSend(content, files)) {
-          setText("");
-          // Kept drafts outlive the send: a file added while it was on its way stays. Nav web empties the list.
-          change(scope, (now) => (store ? now.filter((f) => !files.includes(f)) : []));
+          consume(line);
+          change(scope, (now) => now.filter((f) => !files.includes(f)));
           setDelegate(false);
         }
       }
@@ -358,7 +365,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             props.onError(words.textOnly);
             return;
           }
-          addFiles(taken(e.dataTransfer.files));
+          addFiles([...e.dataTransfer.files]);
         }}
       >
         {files.length > 0 && (
@@ -391,9 +398,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           onKeyDown={onKey}
           onPaste={(e) => {
             if (!caps.images) return;
-            const pasted = taken(e.clipboardData.files);
+            const pasted = [...e.clipboardData.files];
             if (!pasted.length) return;
-            e.preventDefault();
+            // Without a picture to attach, the text that came along is still pasted.
+            if (caps.files || pictures(pasted).length) e.preventDefault();
             addFiles(pasted);
           }}
         />
@@ -404,7 +412,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           multiple
           hidden
           onChange={(e) => {
-            addFiles(taken(e.target.files ?? []));
+            addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />}
@@ -415,7 +423,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           capture="environment"
           hidden
           onChange={(e) => {
-            addFiles(taken(e.target.files ?? []));
+            addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />}
@@ -425,7 +433,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           multiple
           hidden
           onChange={(e) => {
-            addFiles(taken(e.target.files ?? []));
+            addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />}

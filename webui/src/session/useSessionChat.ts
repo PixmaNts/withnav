@@ -38,6 +38,12 @@ function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
   return content.map((block, i) => (i === at && block.type === "text" ? { ...block, text: `${block.text}\n\n${joined}` } : block));
 }
 
+/** A refused upload says nothing of which image it was: name it. */
+const named = (file: File) => (error: unknown): never => {
+  if (error instanceof HttpError) error.message = `${file.name || "image"}: ${error.message}`;
+  throw error;
+};
+
 export function useSessionChat(
   client: SessionClient,
   sessionId: string | null,
@@ -159,7 +165,7 @@ export function useSessionChat(
         // A retry after a failed send reuses the uploads that succeeded instead of filling the quota.
         // The files go first and one at a time: storing one may ask the owner a question.
         const lines = attachFile ? await uploadImages(id, documents, async (session, file) => ({ attachment_id: await attachFile(session, file) }), 1) : [];
-        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, upload)).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
+        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, (session, file) => upload(session, file).catch(named(file)))).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
         await client.send(id, [...withLines(content, lines), ...images]);
         void qc.invalidateQueries({ queryKey: keys.sessions(scope) });
         return true;

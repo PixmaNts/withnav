@@ -21,6 +21,7 @@ export const ATTACHMENTS_FR: AttachmentLabels = {
   imageTooLarge: (names) => `${names} : image de plus de 3,9 Mo, non jointe.`,
   fileTooLarge: (names) => `${names} : fichier de plus de 20 Mo, non joint.`,
   emptyFile: (names) => `${names} : fichier vide, non joint.`,
+  notImage: (names) => `${names} : ce n’est pas une image, non joint.`,
   tooMany: (max) => `Un message porte au plus ${max} pièces jointes.`,
   textOnly: "Cette conversation n’accepte que du texte.",
   notWithCommand: "Les pièces jointes partent avec un message, pas avec une commande.",

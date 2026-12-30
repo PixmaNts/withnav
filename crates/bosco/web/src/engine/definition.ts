@@ -21,7 +21,7 @@ export type Step = {
   ask?: { context: string; options?: string[]; choose?: { from: string }; on_refused: unknown[] }
   tool?: {
     native?: string; server?: string; name?: string; access?: "read" | "write"; arguments: Expressions
-    result?: Record<string, Schema>; text?: { max_bytes: number; too_long: string }
+    takes?: Record<string, string | string[]>; result?: Record<string, Schema>; text?: { max_bytes: number; too_long: string }
   }
   agent?: { goal: string; arguments: Expressions; tools: string[]; max_turns: number; max_output_tokens: number; timeout_s: number; result?: Schema }
   transform?: { program: string; arguments: Expressions; result: Record<string, Schema>; limits?: Partial<TransformAsk["limits"]> }
@@ -29,7 +29,7 @@ export type Step = {
   find_tasks?: ObjectValue
   seen?: { set: string; key: string; mode: "check" | "add" }
   output?: Expressions
-  call?: { workflow: string }
+  call?: { workflow: string; arguments: Expressions }
   schedule?: { in_minutes?: number; at?: string }
 }
 type Creation = ObjectValue & { assignee: string; waiting_for?: Expressions; start?: "auto"; send_result?: "telegram" }
@@ -136,17 +136,21 @@ export function ownerDoneBinding(definition: Definition) {
 }
 
 /** One MCP or app call a workflow's `tool` step makes: what it sends and the fields it keeps. */
-export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][]; access?: string }
+export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; takes: Record<string, string>; result: [string, string][]; access?: string }
 
 /** The app a step's `server` names, when it names one rather than an MCP server. */
 export const appInServer = (server: string) => /^app:([a-z0-9_-]+)$/.exec(server)?.[1]
+
+/** What an app declares of a value given to it: its type, or the choices it may be. */
+const takenWords = (taken: string | string[]) => Array.isArray(taken) ? taken.join(", ") : taken.replace(/\?$/, ", facultatif")
 
 /** A `tool` step that keeps fields of the answer; null for any other, one that keeps a text included. */
 export function toolCall(step: Step | undefined): McpCall | null {
   const tool = step?.tool
   if (!tool?.result) return null
   return { step: step!.id, server: tool.server!, name: tool.name!, access: tool.access,
-    arguments: Object.entries(tool.arguments), result: resultTexts(tool.result) }
+    arguments: Object.entries(tool.arguments),
+    takes: Object.fromEntries(Object.entries(tool.takes ?? {}).map(([name, taken]) => [name, takenWords(taken)])), result: resultTexts(tool.result) }
 }
 
 export const mcpCalls = (definition: Definition) => each(definition, toolCall)
@@ -195,9 +199,9 @@ export type TransformAsk = { step: string; program: string; arguments: [string, 
 export function transformAsk(step: Step | undefined): TransformAsk | null {
   const transform = step?.transform
   if (!transform) return null
-  const { cpu_ms = 1000, memory_bytes = 67_108_864, output_bytes = 1_048_576 } = transform.limits ?? {}
   return { step: step!.id, program: transform.program, arguments: Object.entries(transform.arguments), result: resultTexts(transform.result),
-    limits: { cpu_ms, memory_bytes, output_bytes } }
+    // A limit written `null` takes the engine's default, as an absent one.
+    limits: { cpu_ms: transform.limits?.cpu_ms ?? 1000, memory_bytes: transform.limits?.memory_bytes ?? 67_108_864, output_bytes: transform.limits?.output_bytes ?? 1_048_576 } }
 }
 
 export const transformAsks = (definition: Definition) => each(definition, transformAsk)

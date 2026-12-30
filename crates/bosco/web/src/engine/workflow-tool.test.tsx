@@ -272,6 +272,13 @@ describe("a step on an app", () => {
     expect(document.body.textContent).toContain("Écrit dans l’app watch (action add).")
   })
 
+
+  it("says what each sent value means, as the app declares it", () => {
+    const meant = { ...step, tool: { ...step.tool, arguments: { title: "found.title", day: "found.day", shelf: "'a'" }, takes: { title: "string", day: "date?", shelf: ["a", "b"] } } }
+    render(<ProposedDefinition offered={proposalWith(["mcp:app:watch/add"], { definition: { ...definition, steps: [meant] } })} />)
+    const section = document.querySelector("[data-section=proposal-mcp-calls]")!
+    expect(section.textContent).toContain("title = found.title (attend string)day = found.day (attend date, facultatif)shelf = 'a' (attend a, b)")
+  })
 })
 
 describe("a workflow whose app no longer fits", () => {

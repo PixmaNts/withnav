@@ -92,7 +92,7 @@ export function McpCallFacts({ call }: { call: McpCall }) {
           <dt className="text-muted-foreground">Action</dt><dd className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{call.name}</code> : {call.access === "read" ? "lit ses données" : "écrit dans ses données"}</dd></>}
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
       <dt className="text-muted-foreground">Envoie</dt>
-      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code>{call.takes[name] && ` (attend ${call.takes[name]})`}</span>) : "aucun argument"}</dd>
       <dt className="text-muted-foreground">Garde</dt>
       <dd className="m-0 [overflow-wrap:anywhere]">{call.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{call.step}.{name}</code> ({type})</span>)}</dd>
     </dl>

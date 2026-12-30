@@ -33,6 +33,12 @@ describe("transformations N1", () => {
     for (const words of ["sans fichier", "réseau", "horloge", "variable d’environnement"]) expect(section.textContent).toContain(words)
   })
 
+  it("affiche le plafond appliqué quand la définition écrit null", () => {
+    const unset = { ...transform, transform: { ...transform.transform, limits: { cpu_ms: null, memory_bytes: null, output_bytes: null } } }
+    render(<ProposedDefinition offered={proposal({ ...definition, steps: [unset] } as unknown as typeof definition)} />)
+    expect(document.querySelector("[data-transform-limits]")!.textContent).toBe("1 s de calcul, 64 Mio de mémoire, 1 Mio de résultat")
+  })
+
   it("décrit les listes, les objets et les champs facultatifs dans la sortie attendue", () => {
     const shaped = { ...transform, transform: { ...transform.transform, result: {
       tags: { type: "array", items: { type: "string" } },

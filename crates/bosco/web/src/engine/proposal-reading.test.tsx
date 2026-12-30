@@ -167,6 +167,13 @@ describe("an approval proposal", () => {
     })
   })
 
+  it("says what it sends to each workflow it starts", () => {
+    show(proposal([{ id: "a", call: { workflow: "autre", arguments: { to: "'x@y.test'" } } }, { id: "b", call: { workflow: "autre", arguments: { to: "item.mail" } } }]))
+    for (const words of ["Lance le workflow autre avec to = 'x@y.test'.", "Lance le workflow autre avec to = item.mail."]) {
+      expect(screen.getByText((_, element) => element?.tagName === "SPAN" && element.textContent!.replace(/\u00a0|\u202f/g, " ") === words)).toBeTruthy()
+    }
+  })
+
   it("keeps in sight what weighs on the decision", () => {
     const shown = proposal([water], { retired: true, affected_readers: ["appelant"], base_version: 1,
       base_definition: JSON.stringify({ lang: 1, kind: "workflow", id: "jardin", persona: "shopper", subscribe: [], steps: [lookup], outputs: {} }),

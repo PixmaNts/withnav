@@ -75,7 +75,7 @@ const several = { id: "many", find_tasks: { category: "'c'", none: [], one: [], 
 const loop = { id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [tool] } }
 const condition = { id: "match", if: "true", then: [], else: [] }
 const schedule = { id: "wait", schedule: { in_minutes: 90 } }
-const call = { id: "go", call: { workflow: "autre" } }
+const call = { id: "go", call: { workflow: "autre", arguments: {} } }
 const output = { id: "out", output: { x: "True" } }
 
 const WELL_FORMED: [string, unknown, string[]?][] = [

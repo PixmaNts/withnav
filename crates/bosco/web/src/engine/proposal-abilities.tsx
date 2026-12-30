@@ -87,7 +87,10 @@ function abilities(reading: Reading): Ability[] {
     const { schedule, loop, call } = step
     if (schedule) add(`schedule:${id}`, HourglassIcon, wait(schedule))
     if (loop) add(`loop:${id}`, RepeatIcon, `Recommence pour chaque élément : ${loopTotals(loop.do, loop.max).replace(/^Au/, "au")}`)
-    if (call) add(`call:${call.workflow}`, LightningIcon, <>Lance le workflow <B>{call.workflow}</B>.</>)
+    if (call) {
+      const sent = Object.entries(call.arguments).map(([name, expression]) => `${name} = ${expression}`).join(", ")
+      add(`call:${call.workflow}:${sent}`, LightningIcon, <>Lance le workflow <B>{call.workflow}</B>{sent && ` avec ${sent}`}.</>)
+    }
   }
   for (const { persona: alone } of waits.autoStarts) add(`auto:${alone}`, RobotIcon, `${nameOf(alone)} commencera sa tâche sans attendre votre accord, si ses tâches automatiques sont activées.`)
   if (waits.resultRequests.length) add("telegram", LightningIcon, "Vous envoie le résultat sur Telegram.")

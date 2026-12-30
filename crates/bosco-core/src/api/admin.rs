@@ -558,15 +558,14 @@ pub struct AdminDevice {
     /// Made from the browser's own description; `null` when unknown.
     pub name: Option<String>,
     pub paired_at: String,
-    /// To about five minutes; `null` when never recorded.
-    pub last_used_at: Option<String>,
+    /// To about five minutes.
+    pub last_used_at: String,
     pub expires_at: String,
     pub current: bool,
-    /// `terminal_link`, `browser_link` or `password`; `null` for a session opened by a release that
-    /// did not keep it.
-    pub opened_with: Option<String>,
+    /// `terminal_link`, `browser_link`, `password` or `oidc`.
+    pub opened_with: String,
     /// The IP address the browser was opened from and the one last seen, the latter written with
-    /// `last_used_at`; `null` for a session opened by a release that did not keep them.
+    /// `last_used_at`; `null` where no address was known.
     pub opened_from: Option<String>,
     pub last_from: Option<String>,
 }

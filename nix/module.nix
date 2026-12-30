@@ -92,9 +92,9 @@ let
   start = pkgs.writeShellScript "bosco-start" ''
     set -eu
     ${optionalString (cfg.vaultKeyFile != null) ''
-      # systemd leaves a credential to root and opens it to the service with an access rule. The
-      # vault takes only a key that belongs to its user, so it is given a copy, in memory, gone when
-      # the service stops.
+      # systemd leaves a credential to root and opens it to the service with an access rule, which
+      # the mode shows as 0440. The vault takes only an owner-only key, so it is given a copy, in
+      # memory, gone when the service stops.
       install -m 0400 "$CREDENTIALS_DIRECTORY/vault-key-file" ${vaultKeyCopy}
       export BOSCO_VAULT_KEY_FILE=${vaultKeyCopy}
     ''}

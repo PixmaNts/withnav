@@ -246,13 +246,8 @@ impl BoscoDirs {
                     )));
                 }
                 // A backup copies these folders whole.
-                let resolved = resolve(&value)?;
                 for secret in service_secrets() {
-                    let real = resolve(&secret)?;
-                    if [(&value, &secret), (&resolved, &real)]
-                        .iter()
-                        .any(|(ours, secret)| secret.starts_with(ours) || ours.starts_with(secret))
-                    {
+                    if lies_in(&secret, &value)? || lies_in(&value, &secret)? {
                         return Err(invalid(format!(
                             "{field} must not hold the service's secrets, such as {}",
                             secret.display()
@@ -439,6 +434,12 @@ pub(crate) fn create_private(path: &Path) -> Result<(), DirsError> {
     })
 }
 
+/// Whether `path` lies in `folder` once both are resolved: a backup follows a folder that is
+/// itself a link, and a path may be written through one.
+pub(crate) fn lies_in(path: &Path, folder: &Path) -> Result<bool, DirsError> {
+    Ok(resolve(path)?.starts_with(resolve(folder)?))
+}
+
 /// `path` with its longest existing ancestor canonicalized and the missing components appended.
 /// Refuses a relative path, a `..` component, and an existing part that cannot be resolved
 /// (permission denied, a dangling or looping symlink): none of them can be compared safely.
@@ -533,7 +534,8 @@ mod tests {
     }
 
     // Given the folder that holds the service's token, credentials and vault key
-    // When the personas' folders are set to it, around it or among them, or a home is put there
+    // When the personas' folders are set to it, around it or among them, to a link that leads
+    //   around it, or a home is put there
     // Then the setting is refused, since a backup copies those folders whole; and no persona of
     //   such a home may touch those files
     #[test]
@@ -542,12 +544,21 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = BoscoDirs::under(root.path()).unwrap();
         std::fs::create_dir_all(&home.config_dir).unwrap();
+        let mut refused_paths = vec![
+            service.clone(),
+            service.parent().unwrap().to_path_buf(),
+            service.join("credentials/mine"),
+        ];
+        // A backup follows a folder that is itself a link.
+        #[cfg(unix)]
+        {
+            let linked = root.path().join("linked");
+            let users = directories::BaseDirs::new().unwrap();
+            std::os::unix::fs::symlink(users.home_dir(), &linked).unwrap();
+            refused_paths.push(linked);
+        }
         for field in ["personas_dir", "persona_roots"] {
-            for path in [
-                service.clone(),
-                service.parent().unwrap().to_path_buf(),
-                service.join("credentials/mine"),
-            ] {
+            for path in &refused_paths {
                 let settings = json!({field: path}).to_string();
                 std::fs::write(home.config_dir.join(SETTINGS_FILE), settings).unwrap();
                 let refused = home.clone().configured().unwrap_err().to_string();

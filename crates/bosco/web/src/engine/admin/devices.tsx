@@ -284,7 +284,7 @@ function DeviceRow({ device, busy, asked, ask, disconnect }: { device: AdminDevi
         </p>
         <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
           {device.opened_with === "password" ? "Connecté avec le mot de passe" : device.opened_with === "oidc" ? "Connecté par le fournisseur d’identité" : "Appairé"} le {momentFr(device.paired_at)}{device.opened_from && ` depuis ${device.opened_from}`}.{" "}
-          {device.last_used_at ? `Dernière utilisation : ${momentFr(device.last_used_at)}, à quelques minutes près${device.last_from ? `, depuis ${device.last_from}` : ""}.` : "Dernière utilisation inconnue."}{" "}
+          Dernière utilisation : {momentFr(device.last_used_at)}, à quelques minutes près{device.last_from && `, depuis ${device.last_from}`}.{" "}
           Expire le {momentFr(device.expires_at)}.
         </p>
       </div>

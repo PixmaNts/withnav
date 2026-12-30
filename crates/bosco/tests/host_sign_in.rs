@@ -611,7 +611,7 @@ async fn the_terminals_right_serves_once_and_ends_after_ten_minutes() {
         let changed = Connection::open(home.dir.path().join("browser.db"))
             .unwrap()
             .execute(
-                "UPDATE browser_sessions SET created_at = ?1 WHERE hash = ?2",
+                "UPDATE sessions SET created_at = ?1 WHERE hash = ?2",
                 params![now_ms() - minutes * 60_000, hash],
             )
             .unwrap();

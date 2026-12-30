@@ -469,7 +469,7 @@ export const createBackup = () => ask<void>("POST", "/api/v1/admin/backups")
 export const deleteBackup = (name: string) => ask<void>("DELETE", `/api/v1/admin/backups/${encodeURIComponent(name)}`)
 
 /** One paired browser; `name` is `null` when the service does not know it. */
-export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string | null; expires_at: string; current: boolean; opened_with?: string | null; opened_from?: string | null; last_from?: string | null }
+export type AdminDevice = { id: string; name: string | null; paired_at: string; last_used_at: string; expires_at: string; current: boolean; opened_with: string; opened_from?: string | null; last_from?: string | null }
 export type AdminDevices = { devices: AdminDevice[]; pending_links: { id: string; expires_in_seconds: number }[] }
 /** The one answer that holds a pairing link's code. */
 export type PairingLink = { id: string; code: string; expires_in_seconds: number }

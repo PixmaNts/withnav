@@ -34,16 +34,15 @@ outside the backed-up home as the fallback), never stored beside the vault.
 - **Key delivery.** The key is 32 raw random bytes. It is read from
   `$CREDENTIALS_DIRECTORY/vault-key` when that systemd credential exists, otherwise from the
   file named by `BOSCO_VAULT_KEY_FILE`, otherwise from
-  `~/.config/bosco/vault.key`. A key file must be a regular file owned by the
-  service's user in an owner-only mode (0400 or 0600; systemd delivers credentials as 0400) and
-  outside the assistant home that backups copy; any other permissions, owner, length or location
-  is refused, naming the path and never the bytes.
+  `~/.config/bosco/vault.key`. A key file must be a regular file in an owner-only mode (0400 or
+  0600; systemd delivers credentials as 0400) and outside the assistant home that backups copy;
+  any other permissions, length or location is refused, naming the path and never the bytes.
 - **Service credentials.** The host bearer token, the Telegram bot token and the provider keys
   are delivered to the service as systemd encrypted credentials (`LoadCredentialEncrypted=`) in
   `$CREDENTIALS_DIRECTORY`, named `host-token`, `telegram-bot-token` and each provider's
   `api_key_env`; the vault key is the `vault-key` credential above. A credential file must be a
-  regular file (never a symlink), owned by the service's user, owner-only (0400 or 0600), and
-  reads with one trailing newline trimmed; any other shape, permission or owner is refused,
+  regular file (never a symlink), owner-only (0400 or 0600) or, in a system service, root's file
+  in mode 0440, and reads with one trailing newline trimmed; any other shape or permission is refused,
   naming the path and never the value, and no value is logged. A credential wins over the
   environment variable of the same name, which stays as a fallback: `serve` reads `host-token`
   before `BOSCO_TOKEN` (still validated), `telegram-bot-token` before

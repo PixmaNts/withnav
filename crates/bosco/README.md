@@ -1184,8 +1184,8 @@ Administration › Réglages also holds:
   (`locked:key_wrong`). The key is read from `$CREDENTIALS_DIRECTORY/vault-key` when present
   (systemd encrypted credential), else the file named by `BOSCO_VAULT_KEY_FILE`, else
   `~/.config/bosco/vault.key`; it must be a regular 32-byte file in an owner-only mode
-  (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside
-  Bosco home backups copy (any other permission, owner or an in-home path is refused, naming
+  (0400 or 0600; systemd delivers credentials 0400) and outside
+  Bosco home backups copy (any other permission or an in-home path is refused, naming
   the path, never the bytes). `bosco vault init` creates
   that key (never overwriting) and an empty vault.
   `bosco vault status` prints the state and key path. While the vault is locked the host
@@ -1198,8 +1198,8 @@ Administration › Réglages also holds:
   unreadable secret refuses what names it, naming the secret and (while locked) the vault, never
   a value. Service credentials delivered by systemd (`$CREDENTIALS_DIRECTORY`: the vault key,
   `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
-  owned by the service's user in an owner-only mode (0400 or 0600); one trailing newline is
-  trimmed and values are never logged. A credential wins over the environment variable of the
+  in an owner-only mode (0400 or 0600), or root's in mode 0440 as a system service gets them; one
+  trailing newline is trimmed and values are never logged. A credential wins over the environment variable of the
   same name. Bosco never takes a secret from a message: it asks on a field (`request_secret`) or points to
   this screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
   yet; the plaintext `vault.key` stays until its owner seals it and deletes it.

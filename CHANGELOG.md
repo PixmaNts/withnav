@@ -18,6 +18,7 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: connect your browsers again once. The password and the identity provider are kept.
 - Bosco: `models.json` and `config.json` are now the model settings themselves; `engine.db` holds no
   copy. What only the database held is not carried over: the display labels, what was switched off,
   the proxy marks and the workflow decision model. Set them again in Administration.
@@ -81,6 +82,9 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: a warning or an error whose cause lasts is now written to the log at each attempt.
+- Bosco no longer checks who owns the vault key or a service credential: their mode says who
+  reads them.
 - Bosco asks no permission for what stays with it: reading its own data, drawing an answer and
   proposing. A new home with no decision model asks you one thing for a new persona: the proposal.
   A written rule still asks or denies.

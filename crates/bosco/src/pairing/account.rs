@@ -167,7 +167,7 @@ pub(super) fn accepted(
         return Ok(false);
     }
     tx.execute(
-        "UPDATE browser_openings SET used = 1 WHERE hash = ?1",
+        "UPDATE sessions SET right_used = 1 WHERE hash = ?1",
         [session_hash],
     )?;
     Ok(true)
@@ -178,8 +178,8 @@ pub(super) fn accepted(
 fn replace_left(db: &Connection, session_hash: &str, now: i64) -> rusqlite::Result<Option<i64>> {
     let opened: Option<i64> = db
         .query_row(
-            "SELECT s.created_at FROM browser_sessions s JOIN browser_openings o ON o.hash = s.hash
-             WHERE s.hash = ?1 AND o.way = ?2 AND o.used = 0",
+            "SELECT created_at FROM sessions
+             WHERE hash = ?1 AND opened_with = ?2 AND right_used = 0",
             params![session_hash, Opening::TerminalLink.as_str()],
             |row| row.get(0),
         )

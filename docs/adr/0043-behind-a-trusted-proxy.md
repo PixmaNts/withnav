@@ -43,8 +43,6 @@ bare `403 origin`. With Nginx's defaults, a conversation stream did not even beg
   answers anyone.
 - **Event streams** carry `X-Accel-Buffering: no` and `Cache-Control: no-store, no-transform`. The
   comment sent every 15 seconds is well under the 60 seconds after which Nginx cuts a silent answer.
-- **The webhook route stays closed** when a public address is set, from the file as from the command
-  line. The page says so beside the address.
 
 ## Considered options
 

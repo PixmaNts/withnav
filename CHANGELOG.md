@@ -68,14 +68,13 @@ requests land in `develop`.
 - Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
   refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
   does not send again a call whose answer never came.
-- Bosco: `bosco app check`, `bosco app propose` and `bosco webhook provision` are removed. Bosco
-  writes and proposes apps itself (`app_write`, `app_propose`), and the webhook source is created
-  from the page (Administration › Réglages).
+- Bosco: `bosco app check` and `bosco app propose` are removed. Bosco writes and proposes apps
+  itself (`app_write`, `app_propose`).
 - Bosco: a waiting change of a workflow no longer offers « Prévisualiser sur les derniers
   événements », which stopped before the first tool, model or persona. Bosco's test cases run the
   whole workflow with simulated answers.
-- Bosco: the webhook source is removed, with `POST /api/v1/events` and the `webhook.wake@1`
-  trigger. A workflow starts on a schedule, a date, a finished task, an HTTP source, a note or a
+- Bosco: the webhook source is removed, with `bosco webhook provision`, `POST /api/v1/events` and
+  the `webhook.wake@1` trigger. A workflow starts on a schedule, a date, a finished task, an HTTP source, a note or a
   call.
 - Bosco: the « Relancer les cas » button of a proposed workflow is removed, with its route. The
   report of the cases Bosco ran stays on the proposal; ask Bosco to run them again.

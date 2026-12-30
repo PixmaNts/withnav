@@ -51,22 +51,6 @@ pub(super) fn site(url: &str) -> &str {
         .map_or(url, |(_, host)| host)
 }
 
-/// Whether an app may reach `address` unasked: what `fetch` may, less the 6to4 relay anycast and
-/// every IPv6 spelling of an IPv4 address (mapped, NAT64, 6to4).
-fn open_to_apps(address: IpAddr) -> bool {
-    is_public(address)
-        && match address {
-            IpAddr::V4(v4) => !matches!(v4.octets(), [192, 88, 99, _]),
-            IpAddr::V6(v6) => {
-                v6.to_ipv4_mapped().is_none()
-                    && !matches!(
-                        v6.segments(),
-                        [0x64, 0xff9b, 0, 0, 0, 0, _, _] | [0x2002, ..]
-                    )
-            }
-        }
-}
-
 /// The public addresses of `url`'s host, so that the request goes to one that was looked at.
 async fn public_addresses(url: &reqwest::Url) -> Result<Vec<SocketAddr>, Failed> {
     let host = url.host_str().unwrap_or_default();
@@ -81,7 +65,7 @@ async fn public_addresses(url: &reqwest::Url) -> Result<Vec<SocketAddr>, Failed>
     };
     let public: Vec<SocketAddr> = found
         .into_iter()
-        .filter(|address| open_to_apps(address.ip()))
+        .filter(|address| is_public(address.ip()))
         .collect();
     if public.is_empty() {
         return Err(Failed::Home(url.origin().ascii_serialization()));
@@ -397,31 +381,6 @@ mod tests {
     use axum::routing::get as route;
 
     use super::*;
-
-    // Given the address forms `fetch` takes and an app never did: the 6to4 relay anycast, and an
-    //   IPv4 address spelled as mapped, NAT64 or 6to4
-    // When an app asks for one, directly or through a redirection
-    // Then it is refused as outside the public web, with nothing sent
-    #[tokio::test]
-    async fn an_app_refuses_the_address_forms_fetch_takes() {
-        for form in [
-            "192.88.99.1",
-            "[::ffff:8.8.8.8]",
-            "[64:ff9b::808:808]",
-            "[2002:808:808::1]",
-        ] {
-            let url = format!("http://{form}/");
-            let refused = get(&url, &[], &Door::Public(&[])).await.unwrap_err();
-            assert!(matches!(refused, Failed::Home(_)), "{form}: {refused:?}");
-
-            let server =
-                Router::new().route("/", route(move || async move { Redirect::temporary(&url) }));
-            let home = format!("http://{}", serve_loopback(server).await);
-            let agreed = [home.clone()];
-            let refused = get(&home, &[], &Door::Public(&agreed)).await.unwrap_err();
-            assert!(matches!(refused, Failed::Home(_)), "{form}: {refused:?}");
-        }
-    }
 
     // Given an RSS feed and an Atom one, as sites write them
     // When each is decoded

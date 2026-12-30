@@ -351,6 +351,61 @@ impl Host {
     }
 
     /// The task detail at `/api/v1/tasks/{id}`.
+    /// An attempt the owner stops, after one call (`read_only` or not) or before any.
+    async fn stopped_attempt(
+        &self,
+        id: &str,
+        claim: bosco_engine::OwnerClaim,
+        revision: u64,
+        call: Option<bool>,
+    ) {
+        let key = format!("{id}-{revision}");
+        let lease = Duration::from_secs(60);
+        let (lock, started) = self
+            .engine
+            .claim_for_owner(claim, id, revision, "bosco", &key, lease)
+            .await
+            .unwrap()
+            .unwrap();
+        let generation = started.generation;
+        assert!(
+            self.engine
+                .open_delegation_attempt(id, generation, &lock, &key)
+                .await
+                .unwrap()
+        );
+        if let Some(read_only) = call {
+            assert!(
+                self.engine
+                    .record_attempt_call_dispatched(id, generation, "call-1", "order", read_only)
+                    .await
+                    .unwrap()
+            );
+        }
+        let end = bosco_engine::DelegationEnd::Cancelled {
+            reason: "The owner requested a stop.".into(),
+            evidence: Vec::new(),
+        };
+        self.engine
+            .close_delegated_task(id, &lock, generation, end)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    async fn patch_task(&self, id: &str, revision: u64, edit: Value) -> Response {
+        let revision = format!("\"{revision}\"");
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("origin", ORIGIN),
+            ("x-bosco-request", "1"),
+            ("content-type", "application/json"),
+            ("if-match", revision.as_str()),
+        ];
+        let path = format!("/api/v1/tasks/{id}");
+        self.send("PATCH", &path, &edit.to_string(), &headers).await
+    }
+
     async fn task_detail(&self, id: &str) -> Value {
         json_body(self.read(&format!("/api/v1/tasks/{id}")).await).await
     }
@@ -691,42 +746,8 @@ async fn a_stopped_task_that_may_have_sent_waits_for_the_owner_to_relaunch_it() 
     let host = Host::with_provider(provider, &base).await;
     let stopped = async |title: &str, read_only: bool| {
         let id = host.new_task(title, "", "persona:bosco").await;
-        let lease = Duration::from_secs(60);
-        let (lock, started) = host
-            .engine
-            .claim_for_owner(
-                bosco_engine::OwnerClaim::Start,
-                &id,
-                0,
-                "bosco",
-                title,
-                lease,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        let generation = started.generation;
-        assert!(
-            host.engine
-                .open_delegation_attempt(&id, generation, &lock, title)
-                .await
-                .unwrap()
-        );
-        assert!(
-            host.engine
-                .record_attempt_call_dispatched(&id, generation, "call-1", "order", read_only)
-                .await
-                .unwrap()
-        );
-        let end = bosco_engine::DelegationEnd::Cancelled {
-            reason: "The owner requested a stop.".into(),
-            evidence: Vec::new(),
-        };
-        host.engine
-            .close_delegated_task(&id, &lock, generation, end)
-            .await
-            .unwrap()
-            .unwrap();
+        host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(read_only))
+            .await;
         id
     };
     let read = stopped("Read the order", true).await;
@@ -783,6 +804,53 @@ async fn a_stopped_task_that_may_have_sent_waits_for_the_owner_to_relaunch_it() 
     .unwrap();
     assert_eq!(task["state"], "done", "{task}");
     assert_eq!(task.get("may_have_sent"), None, "{task}");
+    host.personas.close().await;
+}
+
+// Given a persona task stopped after it may have sent something, relaunched with the owner's
+//   confirmation, and stopped again before anything left
+// When the owner puts it back to do, with automatic tasks on
+// Then it is refused: the first attempt may still be redone
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_that_sent_nothing_does_not_reopen_the_task() {
+    let host = Host::new().await;
+    let id = host.new_task("Send the order", "", "persona:bosco").await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(false))
+        .await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Relaunch, 2, None)
+        .await;
+    let task = host.task_detail(&id).await;
+    assert_eq!(task["may_have_sent"], true, "{task}");
+    let reopened = host.patch_task(&id, 4, json!({"state":"todo"})).await;
+    assert_eq!(reopened.status(), StatusCode::CONFLICT);
+    host.set_auto_tasks("bosco", true).await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given a persona task stopped after it may have sent something
+// When the owner takes it, reopens it as his own, and gives it back to the persona
+// Then automatic tasks leave it to do, and its detail says it is his to launch
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_may_have_sent_is_never_started_by_itself_after_reassignment() {
+    let host = Host::new().await;
+    let id = host.new_task("Send the order", "", "persona:bosco").await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(false))
+        .await;
+    let edits = [
+        json!({"assignee":"owner"}),
+        json!({"state":"todo"}),
+        json!({"assignee":"persona:bosco"}),
+    ];
+    for (revision, edit) in (2..).zip(edits) {
+        let edited = host.patch_task(&id, revision, edit).await;
+        assert_eq!(edited.status(), StatusCode::OK);
+    }
+    host.set_auto_tasks("bosco", true).await;
+    assert!(!host.state.start_auto_task().await);
+    let task = host.task_detail(&id).await;
+    assert_eq!(task["state"], "todo", "{task}");
+    assert_eq!(task["auto_hold"], "may_have_sent", "{task}");
     host.personas.close().await;
 }
 

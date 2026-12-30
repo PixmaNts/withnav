@@ -59,7 +59,9 @@ pub(crate) use delegation::{
     AGENT_LOCK, AgentRecord, AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart,
     OWNER_TASK_LOCK, SCHEDULED_TASK_LOCK, auto_task_usage_bucket, started_by,
 };
-pub(in crate::store) use delegation::{block_auto_tasks, start_locked, task_interruption};
+pub(in crate::store) use delegation::{
+    block_auto_tasks, may_have_sent, start_locked, task_interruption,
+};
 
 impl Store {
     /// The ids of the ordinary tasks a find step's literal fields select, in id order, at most

@@ -33,7 +33,8 @@ requests land in `develop`.
   counts as not sent.
 - **Bosco**: a persona's task stopped after it may have sent or changed something outside no longer
   starts again by itself once reopened. Like a failed task, it offers « Relancer », which asks for your
-  confirmation, and no « Rouvrir ».
+  confirmation, and no « Rouvrir ». Automatic tasks never start such a task, even after a second
+  stop, or once you took it over and gave it back to a persona: you launch it, warned.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
 

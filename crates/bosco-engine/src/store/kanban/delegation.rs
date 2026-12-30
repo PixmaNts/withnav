@@ -411,14 +411,36 @@ fn start_from_locked(
     Ok((changed == 1).then_some(generation))
 }
 
+/// Whether an attempt of task `$task` that did not run to its end had made a call that may act
+/// outside, such as a send, with no attempt run to its end since. Every attempt counts, not the
+/// last alone: one stopped before any call leaves the earlier send just as open to a second time.
+macro_rules! may_have_sent {
+    ($task:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM delegation_attempt a
+             JOIN delegation_attempt_call c ON c.task_id=a.task_id AND c.generation=a.generation
+             WHERE a.task_id=",
+            $task,
+            " AND a.outcome<>'completed' AND c.read_only=0 AND c.outcome IS NOT 'not_started'
+             AND NOT EXISTS(SELECT 1 FROM delegation_attempt l WHERE l.task_id=a.task_id
+                 AND l.generation>a.generation AND l.outcome='completed'))"
+        )
+    };
+}
+pub(in crate::store) use may_have_sent;
+
 /// A task `t` the automatic loop may start by itself, its persona, its predecessors and the bounds
 /// aside.
-const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
+const STARTS_ALONE: &str = concat!(
+    "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
     AND t.assignee_kind='persona'
     AND NOT EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=t.id)
     AND (t.creator_kind IN ('owner','persona')
          OR (t.creator_kind='workflow'
-             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))";
+             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
+    AND NOT ",
+    may_have_sent!("t.id")
+);
 
 /// Blocks, for `reason`, the tasks to do that the automatic loop would start for `personas`, now
 /// or once their predecessors are done: the owner puts back to do those he still wants. Their

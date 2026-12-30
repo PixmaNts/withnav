@@ -130,6 +130,7 @@ export const startedByWords = (t: EngineTask) => (t.state === "running" && t.sta
 /** Why an ordinary todo task assigned to a persona waits, as the server's code reads in French. */
 const AUTO_HOLD_FR: Record<string, string> = {
   workflow_task: "créée par un workflow : à lancer à la main",
+  may_have_sent: "a peut-être déjà envoyé quelque chose : à lancer à la main",
   waiting_dependency: "attend qu’une tâche précédente soit terminée",
   not_served: "persona non servi par cette instance",
   switched_off: "désactivé pour ce persona",

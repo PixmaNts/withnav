@@ -75,6 +75,9 @@ fn auto_hold(
     if item.creator.kind == "workflow" && !item.auto_start {
         return Some("workflow_task");
     }
+    if item.may_have_sent {
+        return Some("may_have_sent");
+    }
     if item.after.iter().any(|before| before.state != "done") {
         return Some("waiting_dependency");
     }

@@ -507,11 +507,12 @@ per persona per UTC hour; a committed start counts even if its conversation then
 
 A failed persona task is never retried automatically, and neither is one stopped after a call
 that may act outside (any call that is not read-only and did leave, whatever it answered): both are
-relaunched, not reopened. The board and its detail offer « Relancer »
+relaunched, not reopened. Every attempt cut short since the last one that ran to its end counts.
+The board never starts such a task by itself, however it came back to `todo` (the hold reason
+`may_have_sent`): the owner launches it, warned. The board and its detail offer « Relancer »
 only when it is an ordinary persona task with no required rights, its persona is served, and every
 predecessor is `done`; otherwise they say why (incidents are not relaunched here). It is never put
-back to `todo`, where automatic tasks could start it without a warning, not even when the owner gives
-it to another persona. A failed or stopped task of the owner's own keeps « Rouvrir ».
+back to `todo` by the same edit that gives it to a persona. A failed or stopped task of the owner's own keeps « Rouvrir ».
 « Relancer » opens the same confirmation dialog as « Lancer »: cancelling writes nothing and leaves
 the task, its result/reason and revision unchanged. Confirming makes one owner request
 (`POST /api/v1/tasks/{id}/relaunch`) that atomically checks identity, state, revision,

@@ -27,7 +27,7 @@ Your tasks also appear in « Aujourd’hui », with **« Terminer »** (finish).
 1. Open « Personas » and choose the persona.
 2. Turn on **« Tâches automatiques activées »** (automatic tasks enabled), then save.
 
-Each task is a call to the model, which may be billed. At the start: one task at a time per persona, four in total, six per hour per persona. These limits are changed in « Administration », « Réglages », « Tâches automatiques ».
+Each task is a call to the model, which may be billed. At the start: one task at a time per persona, four in total, six per hour per persona. A task stopped or failed after it may have sent or changed something outside never starts by itself, even taken back by you and given to the persona again: launch it yourself. These limits are changed in « Administration », « Réglages », « Tâches automatiques ».
 
 ## Read the states
 

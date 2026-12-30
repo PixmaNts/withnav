@@ -27,7 +27,7 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted }: 
   const current = latest ?? task
   // A relaunch after an unknown outcome, or after a send, may repeat what already happened outside.
   const doubt = latest && relaunches(latest) ? interruptionWords(latest) : null
-  const warns = doubt?.unknown || (latest && relaunches(latest) && latest.may_have_sent)
+  const warns = doubt?.unknown || latest?.may_have_sent
   const ready = latest && (canLaunch(latest, personas) || canRelaunch(latest, personas)) && !submitted.current
 
   useEffect(() => {

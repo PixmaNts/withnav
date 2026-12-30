@@ -210,8 +210,9 @@ pub struct TaskItem {
     /// The outside agent this task was entrusted to; absent for every other task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<TaskAgent>,
-    /// The last attempt did not complete and had made a call that may act outside, such as a
-    /// send; absent unless set.
+    /// An attempt that did not run to its end had made a call that may act outside, such as a
+    /// send, and none has run to its end since; the board never starts such a task by itself.
+    /// Absent unless set.
     #[serde(default, skip_serializing_if = "is_false")]
     pub may_have_sent: bool,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.

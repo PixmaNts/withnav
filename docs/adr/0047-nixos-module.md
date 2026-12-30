@@ -30,6 +30,8 @@ and what is written in it ends in a store everyone on the machine can read.
   symlink, of 32 bytes, that its owner alone reads, outside what backups copy (paths compared resolved).
   Nobody checks whose file it is, which user the service runs as, or the access rules systemd sets. So a
   file of root in mode 0440 given as another credential is accepted even where a whole group may read it.
+  That exception is for the other credentials only: the key passes on its mode alone, readable with no
+  group or other bit, which a root:0440 file is not.
   The first version read the access rule; on a machine of one owner the case it guarded against does not
   happen.
 - **`bosco` in the system's path is a wrapper.** Run by root, it becomes the user `bosco`, with none of the

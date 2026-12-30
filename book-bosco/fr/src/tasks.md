@@ -27,7 +27,7 @@ Vos tâches apparaissent aussi dans « Aujourd’hui », avec « Terminer »
 1. Ouvrez « Personas » et choisissez le persona.
 2. Activez « Tâches automatiques activées », puis enregistrez.
 
-Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une tâche à la fois par persona, quatre en tout, six par heure et par persona. Ces limites se changent dans « Administration », « Réglages », « Tâches automatiques ».
+Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une tâche à la fois par persona, quatre en tout, six par heure et par persona. Une tâche arrêtée ou échouée après avoir peut-être envoyé ou modifié quelque chose au-dehors ne part jamais toute seule, même reprise par vous puis rendue au persona : lancez-la vous-même. Ces limites se changent dans « Administration », « Réglages », « Tâches automatiques ».
 
 ## Lire les états
 

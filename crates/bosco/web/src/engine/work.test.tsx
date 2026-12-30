@@ -1017,6 +1017,14 @@ describe("Explicit task launch", () => {
       expect(task.state).toBe("running")
     })
 
+    it("warns before launching a task to do that may have sent", async () => {
+      interrupted(undefined, { state: "todo", may_have_sent: true, evidence: [] })
+      await open("taches/t-mine")
+      fireEvent.click(await screen.findByRole("button", { name: "Lancer" }))
+      await settle()
+      expect(launchBox().getByRole("note").textContent).toMatch(/a peut-être déjà envoyé/)
+    })
+
     it("leaves a failure that was not an interruption unchanged", async () => {
       interrupted(undefined, { evidence: [] })
       await open("taches/t-mine")

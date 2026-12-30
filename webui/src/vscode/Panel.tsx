@@ -2,7 +2,7 @@
 
 import { X } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keys as queryKeys } from "../api/keys";
 import { useSessions } from "../api/queries";
 import { CommandPalette } from "../components/CommandPalette";
@@ -136,6 +136,12 @@ export function Panel() {
   useEffect(() => {
     if (focus) document.querySelector<HTMLElement>(focus.selector)?.focus();
   }, [focus]);
+  // The strip scrolls: the tab on screen stays in it, also once its title has arrived and widened it.
+  const titleOf = (id: string | null) => (id ? sessionTitle(rows.find((r) => r.id === id)?.title) : "New session");
+  const strip = panel?.tabs.map((t) => titleOf(t.id)).join("\n");
+  useLayoutEffect(() => {
+    document.querySelector(".vsc-tabitem[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [panel?.active, strip]);
 
   if (!panel) return null;
   const shown = panel.tabs[panel.active]!;
@@ -145,7 +151,7 @@ export function Panel() {
       <div className="vsc-strip">
         <div className="vsc-tabs">
           {panel.tabs.map((tab) => {
-            const title = tab.id ? sessionTitle(rows.find((r) => r.id === tab.id)?.title) : "New session";
+            const title = titleOf(tab.id);
             const drop = () => close((t) => t.key === tab.key);
             return (
               <div key={tab.key} className="vsc-tabitem" data-active={tab === shown || undefined}>

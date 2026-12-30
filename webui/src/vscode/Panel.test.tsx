@@ -691,3 +691,17 @@ it("names the model of a subagent's row", async () => {
   await listed();
   expect(list().querySelector(".sess.child")!.textContent).toContain("m-one");
 });
+
+it("brings the tab on screen into the strip's view", async () => {
+  const seen: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    if (this.classList.contains("vsc-tabitem")) seen.push(this.textContent!);
+  };
+  for (const id of ["A", "B"]) nav.conversation(id, id);
+  await open({ sessions: ["A", "B"], active: 1 });
+  expect(seen.at(-1)).toBe("Title B");
+  await click(tab("Title A"));
+  expect(seen.at(-1)).toBe("Title A");
+  await fromHost({ type: "newSession" });
+  expect(seen.at(-1)).toBe("New session");
+});

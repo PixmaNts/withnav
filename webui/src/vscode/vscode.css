@@ -22,6 +22,7 @@ html body { padding: 0; font-size: var(--vscode-font-size); }
 .vsc-panel { position: relative; display: flex; flex-direction: column; height: 100vh; min-width: 0; }
 .vsc-strip { display: flex; align-items: center; gap: 6px; padding-right: 6px; border-bottom: 1px solid var(--bd); }
 .vsc-tabs { flex: 1; min-width: 0; display: flex; overflow-x: auto; }
+.vsc-tabs::-webkit-scrollbar { height: 3px; }
 .vsc-tabitem { display: flex; flex: none; align-items: center; padding-right: 4px; border-right: 1px solid var(--bd); }
 .vsc-tabitem [data-tab] { display: flex; align-items: center; gap: 6px; max-width: 160px; padding: 6px 4px 6px 10px; background: transparent; border: 0; color: var(--mu); }
 .vsc-tabitem [data-tab] span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

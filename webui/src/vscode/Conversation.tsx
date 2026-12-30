@@ -1,7 +1,6 @@
 // One conversation: nav web's transcript, composer, model picker and cards, and what links it to the
 // editor. The rules of a screen around a conversation are shared with nav web (`useChatScreen`).
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { HttpError } from "../api/errors";
@@ -17,6 +16,7 @@ import { SessionClientContext } from "../session/client";
 import { useChat } from "../session/useChat";
 import { useChatScreen } from "../session/useChatScreen";
 import { vscode } from "./bridge";
+import { statusOf, type Status } from "./status";
 
 interface Props {
   workspace: string | null;
@@ -31,10 +31,13 @@ interface Props {
   aside: HTMLElement | null;
   onSession: (id: string) => void;
   onNew: (agent?: string) => void;
+  /** Nothing to mark on a tab whose conversation does not exist yet. */
+  onStatus: (status: Status | null) => void;
+  /** Nav has answered about this tab's conversation since its `restarts`th restart. */
+  onAnswered: (restarts: number) => void;
 }
 
-export function Conversation({ workspace, session, restarts, agent, shown, onSession, onNew }: Props) {
-  const qc = useQueryClient();
+export function Conversation({ workspace, session, restarts, agent, shown, onSession, onNew, onStatus, onAnswered }: Props) {
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
   const created = useCallback((id: string) => {
@@ -58,7 +61,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, onSes
 
   // A conversation on screen is a live one, after a reload of the window or a restart of nav too.
   // Reading its events again would not do: nav web only resumes a stopped one on the next send, and
-  // what it holds of the conversation dates from before.
+  // what it holds of the conversation dates from before. What the whole page asks for is the panel's.
   const [reopened, setReopened] = useState(0);
   useEffect(() => {
     const fresh = born.current === session;
@@ -72,9 +75,9 @@ export function Conversation({ workspace, session, restarts, agent, shown, onSes
         try {
           const summary = await api.session(session);
           if (!summary.read_only && !summary.resume_disabled_reason) await chat.client.resume(session);
-          // What failed while nav was away is asked again.
-          await qc.invalidateQueries();
+          await chat.refreshSummary();
           if (left) return;
+          onAnswered(restarts);
           chat.setError(null);
           chat.stream.reload();
           setReopened((n) => n + 1);
@@ -82,13 +85,17 @@ export function Conversation({ workspace, session, restarts, agent, shown, onSes
         } catch (e) {
           if (left) return;
           chat.setError(e instanceof Error ? e.message : String(e));
-          if (e instanceof HttpError && e.status >= 400 && e.status < 500) return;
+          if (e instanceof HttpError && e.status >= 400 && e.status < 500) return onAnswered(restarts);
           await new Promise((resolve) => setTimeout(resolve, wait));
         }
       }
     })();
     return () => { left = true; };
   }, [session, restarts]);
+
+  const failed = !!chat.error || chat.stream.status === "error";
+  const status = session || chat.busy || failed ? statusOf(chat.view, { busy: chat.busy, failed }) : null;
+  useEffect(() => onStatus(status), [status]);
 
   // Nav opens files and holds the intent for the conversation the editor says it shows.
   const incarnation = chat.summary?.incarnation;

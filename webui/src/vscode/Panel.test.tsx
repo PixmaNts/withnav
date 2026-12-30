@@ -359,3 +359,105 @@ it("shows how many messages the conversation on screen has", async () => {
   await open({ sessions: ["A"], active: 0 });
   expect(page.querySelector(".vsc-strip")!.textContent).toContain("12 msgs");
 });
+
+const count = (path: string) => nav.calls.filter((c) => c.method === "GET" && c.path === path).length;
+/** What the page asks for whatever the number of tabs. The commands are not among them: each stream that goes live reads them, for the MCP prompts. */
+const PAGE_READS = ["/v1/models", "/v1/sessions"];
+
+it("after a restart takes each tab up once and asks the page's reads again once", async () => {
+  for (const id of ["A", "B", "C"]) nav.conversation(id, `words of ${id}`);
+  await open({ sessions: ["A", "B", "C"], active: 0 });
+  const before = PAGE_READS.map(count);
+  nav.kill();
+  await fromHost({ type: "restarted" });
+  expect(creations().map((c) => c.resume)).toEqual(["A", "B", "C", "A", "B", "C"]);
+  expect(PAGE_READS.map(count)).toEqual(before.map((n) => n + 1));
+  for (const id of ["A", "B", "C"]) {
+    await click(tab(`Title ${id}`));
+    await write(`again in ${id}`);
+    expect([times(`words of ${id}`), times(`Nav answers: again in ${id}`)]).toEqual([1, 1]);
+  }
+});
+
+it("after two restarts close together every tab can still be written in, with nothing doubled", async () => {
+  for (const id of ["A", "B"]) nav.conversation(id, `words of ${id}`);
+  await open({ sessions: ["A", "B"], active: 0 });
+  for (let i = 0; i < 2; i++) {
+    nav.kill();
+    act(() => void window.dispatchEvent(new MessageEvent("message", { data: { type: "restarted" } })));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+  }
+  await settle();
+  expect(titles()).toEqual(["Title A", "Title B"]);
+  for (const id of ["A", "B"]) {
+    await click(tab(`Title ${id}`));
+    await write(`again in ${id}`);
+    expect([times(`words of ${id}`), times(`Nav answers: again in ${id}`)]).toEqual([1, 1]);
+    expect(shown().querySelector(".composer-error")?.textContent ?? "").toBe("");
+  }
+});
+
+/** The mark of a hidden tab, in words. */
+const mark = (title: string) => tab(title).querySelector('[role="img"]')?.getAttribute("aria-label") ?? "none";
+const emit = async (kind: string, payload: unknown) => {
+  await act(async () => nav.emit("B", kind, payload));
+  await settle();
+};
+async function hiddenTab() {
+  nav.conversation("A", "a");
+  nav.conversation("B", "b");
+  await open({ sessions: ["A", "B"], active: 0 });
+  expect(mark("Title B")).toBe("Done");
+  await emit("turn.start", { turn_id: "T", agent: "build" });
+}
+
+it("marks a hidden tab running, then done", async () => {
+  await hiddenTab();
+  expect(mark("Title B")).toBe("Running");
+  await emit("turn.end", { turn_id: "T", outcome: "completed" });
+  expect(mark("Title B")).toBe("Done");
+});
+
+it("marks a hidden tab in error until the next turn", async () => {
+  await hiddenTab();
+  await emit("turn.end", { turn_id: "T", outcome: "error", error: { message: "no model" } });
+  expect(mark("Title B")).toBe("Error");
+  await emit("message.received", { source: "user:http", content: "again" });
+  await emit("turn.start", { turn_id: "U", agent: "build" });
+  expect(mark("Title B")).toBe("Running");
+});
+
+it("marks a hidden tab waiting for an authorisation, though the turn counts as running", async () => {
+  await hiddenTab();
+  await emit("permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } });
+  expect(mark("Title B")).toBe("Waiting for you");
+  await emit("permission.resolved", { request_id: "R", resolution: "allow_once", approved_by: "captain" });
+  expect(mark("Title B")).toBe("Running");
+});
+
+it("marks a hidden tab waiting for an answer to a question", async () => {
+  await hiddenTab();
+  await emit("agent.yield", { turn_id: "T", question: "Which one?", question_call_id: "q", choices: { multiple: false, options: [{ id: "a", label: "A" }] } });
+  await emit("turn.end", { turn_id: "T", outcome: "yielded" });
+  expect(mark("Title B")).toBe("Waiting for you");
+  await emit("message.received", { source: "user:http", content: "A" });
+  await emit("turn.start", { turn_id: "U", agent: "build" });
+  await emit("turn.end", { turn_id: "U", outcome: "completed" });
+  expect(mark("Title B")).toBe("Done");
+});
+
+it("marks a hidden tab waiting for a secret", async () => {
+  await hiddenTab();
+  await emit("agent.yield", { turn_id: "T", question: "A key?", question_call_id: "s", kind: "secret", details: { name: "KEY", label: "Key", reason: "to call" } });
+  await emit("turn.end", { turn_id: "T", outcome: "yielded" });
+  expect(mark("Title B")).toBe("Waiting for you");
+});
+
+it("marks a hidden tab waiting on a paused turn", async () => {
+  await hiddenTab();
+  await emit("agent.yield", { turn_id: "T", question: "step budget exhausted", kind: "budget", details: { limit: 3 } });
+  await emit("turn.end", { turn_id: "T", outcome: "yielded" });
+  expect(mark("Title B")).toBe("Waiting for you");
+  await emit("turn.start", { turn_id: "U", agent: "build" });
+  expect(mark("Title B")).toBe("Running");
+});

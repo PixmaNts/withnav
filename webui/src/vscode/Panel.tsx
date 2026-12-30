@@ -8,6 +8,7 @@ import { sessionTitle } from "../lib/compose";
 import { plural } from "../lib/format";
 import { vscode } from "./bridge";
 import { Conversation } from "./Conversation";
+import { Dot, type Status } from "./status";
 
 /** One conversation of the strip. A tab started anew is another one: what its predecessor still awaits does not reach it. */
 interface Tab {
@@ -40,7 +41,16 @@ export function Panel() {
   const [aside, setAside] = useState<HTMLElement | null>(null);
   const keys = useRef(0);
   const make = (id: string | null, agent?: string): Tab => ({ key: ++keys.current, id, agent });
+  /** By tab key: what each tab says of its conversation. */
+  const [marks, setMarks] = useState<Record<number, Status | null>>({});
   const rows = useSessions(panel?.workspace ?? null).data ?? [];
+  // Once nav is back, what the page asks for is asked again once, whatever the number of tabs.
+  const asked = useRef(-1);
+  const askAgain = (restart: number) => {
+    if (asked.current === restart) return;
+    asked.current = restart;
+    void qc.invalidateQueries();
+  };
   const toPrompt = () => setFocus({ selector: ".vsc-tab[data-shown] textarea" });
 
   const activate = (key: number) => {
@@ -72,7 +82,8 @@ export function Panel() {
       setPanel({ workspace: data.workspace, tabs, active: saved && tabs[saved.active] ? saved.active : 0 });
     } else if (data?.type === "newSession") add(null);
     else if (data?.type === "restarted") {
-      void qc.invalidateQueries();
+      // A tab with a conversation says when nav answers again; without one, ask at once.
+      if (!panel?.tabs.some((t) => t.id)) askAgain(restarts + 1);
       setRestarts((n) => n + 1);
     }
   };
@@ -113,6 +124,7 @@ export function Panel() {
                   onAuxClick={(e) => e.button === 1 && drop()}
                   onKeyDown={(e) => e.key === "Delete" && drop()}
                 >
+                  {marks[tab.key] && <Dot mark={marks[tab.key]!} />}
                   <span>{title}</span>
                 </button>
                 <button type="button" className="icon-btn" aria-label={`Close ${title}`} title="Close" onClick={drop}>
@@ -138,6 +150,8 @@ export function Panel() {
                 aside={aside}
                 restarts={restarts}
                 onSession={(id) => change(tab.key, (t) => ({ ...t, id }))}
+                onStatus={(status) => setMarks((m) => ({ ...m, [tab.key]: status }))}
+                onAnswered={askAgain}
                 onNew={(agent) => {
                   change(tab.key, () => make(null, agent));
                   toPrompt();

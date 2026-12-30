@@ -58,7 +58,9 @@ impl Service {
             let waiting = self.history().waiting().await;
             let waiting = waiting.map_err(ServerError::History)?;
             if waiting.iter().any(|one| one.session == id) {
-                self.answering_handle(id).await?;
+                // Boxed: inline, a resume makes every stop's future so large that a debug build
+                // overflowed a 2 MiB thread stack (Windows CI, 2026-12-30).
+                Box::pin(self.answering_handle(id)).await?;
             }
         }
         self.close_session_waking(id, true).await

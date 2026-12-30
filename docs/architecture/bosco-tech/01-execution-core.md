@@ -46,6 +46,15 @@ One database transaction:
 | invalid, or its persona is paused | `held` |
 | retired | no run; the event is not kept for it |
 
+A caller of this admission follows these rules:
+
+- the identity (source, id) is looked up **before** the kind and the shape are checked, so a retry is still
+  recognised after the kind changed;
+- the same content returns the first admission; other content is refused as a conflict. The comparison is
+  made on the canonical JSON of the sender's fields only;
+- the answer is sent **after the commit**. A `202` means "stored with its run", not "done";
+- a sender in doubt sends the same event again.
+
 The promise is **one run per (event, workflow)**. It is not "a tool is called exactly once": section 6
 covers calls.
 

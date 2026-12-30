@@ -11,7 +11,6 @@ use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 pub const PUBLIC: &str = "https://bosco.example";
 pub const ACCESS: &str = "/api/v1/admin/public-access";
 /// Requests to public routes one client may make in a minute.
@@ -42,8 +41,7 @@ pub fn command(home: &Path) -> Command {
         .env_remove("BOSCO_HOME")
         .env_remove(bosco::vault::KEY_FILE_ENV)
         .env_remove(bosco::vault::CREDENTIALS_ENV)
-        .env("XDG_CONFIG_HOME", home.parent().unwrap().join("xdg"))
-        .env("BOSCO_TOKEN", TOKEN);
+        .env("XDG_CONFIG_HOME", home.parent().unwrap().join("xdg"));
     command
 }
 

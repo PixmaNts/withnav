@@ -96,13 +96,13 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 3. Reprenez l’installation à l’étape 3, sans la première commande, qui crée `~/bosco-home`.
-4. À l’étape 6, au lieu de créer un coffre, remettez votre copie de la clé :
+4. À l’étape 5, au lieu de créer un coffre, remettez votre copie de la clé :
 
    ```sh
    install -m 600 CHEMIN_DE_LA_CLE ~/.config/bosco/vault.key
    ```
 
-5. Avant l’étape 7, qui démarre Bosco, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
+5. Avant l’étape 6, qui démarre Bosco, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
 6. Finissez l’installation, puis [appairez votre navigateur](first-start.md#1-ouvrir-la-page) : la restauration a déconnecté tous les appareils.
 7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 6 et 7 ci-dessus.
 

@@ -104,10 +104,9 @@ on a local MCP program. Grant them as you would give access to the account.
 ## 4. Owner identity and answers
 
 - **Only the owner answers a question or a proposal**: in a paired browser, or with a Telegram button pressed by the owner's
-  account in a configured chat. The API's bearer token only reads.
+  account in a configured chat.
 - **Only an authenticated owner speaks as the owner.** A message becomes the owner's words (`OwnerText`) after
-  a paired browser's request with its header and origin, or a Telegram message of the configured owner. The
-  bearer token is a machine credential: a script that holds it must not speak as the owner.
+  a paired browser's request with its header and origin, or a Telegram message of the configured owner.
 - **Expiry is judged when the answer is processed.** An answer counts only for a pending question, bound to exactly
   what it showed, and applies once.
 - Telegram answers questions, never a proposal.

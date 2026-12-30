@@ -88,7 +88,6 @@ pub(super) async fn session(
 ) -> impl IntoResponse {
     let zone = || state.engine.owner_zone().0.to_owned();
     Json(match caller {
-        Caller::Bearer => Session::Bearer,
         Caller::Anyone => Session::NoAuthentication { timezone: zone() },
         Caller::Cookie { expires_at } => Session::Cookie {
             expires_at: instant::text_or_empty(expires_at),

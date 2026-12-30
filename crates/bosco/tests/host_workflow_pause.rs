@@ -21,7 +21,6 @@ use tower::ServiceExt;
 mod clock;
 use clock::HandClock;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -121,13 +120,8 @@ impl Host {
 
     async fn on_with_clock(dir: tempfile::TempDir, clock: Arc<HandClock>) -> Self {
         let engine = open_engine(&dir.path().join("engine.db"), clock.clone()).await;
-        let state = HostState::new(
-            engine.clone(),
-            dir.path().join("browser.db"),
-            TOKEN.into(),
-            &loopback(),
-        )
-        .unwrap();
+        let state =
+            HostState::new(engine.clone(), dir.path().join("browser.db"), &loopback()).unwrap();
         let mut host = Self {
             dir,
             app: router(state),
@@ -233,7 +227,7 @@ async fn code(response: Response, status: StatusCode) -> String {
 }
 
 // Given an approved workflow
-// When the pause routes are called without the owner's cookie, with the bearer, without the CSRF
+// When the pause routes are called without the owner's cookie, without the CSRF
 //   header, from another origin, with a body or for an unknown workflow
 // Then each is refused and the workflow is not paused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -241,21 +235,10 @@ async fn only_the_owner_pauses_a_workflow() {
     let host = Host::new().await;
     approve_relance(&host.engine).await;
     let pause = "/api/v1/workflows/relance/pause";
-    let bearer = format!("Bearer {TOKEN}");
     let cookie = ("cookie", host.cookie.as_str());
     let csrf = ("x-bosco-request", "1");
     for (method, headers, status) in [
         ("GET", vec![], StatusCode::UNAUTHORIZED),
-        (
-            "GET",
-            vec![("authorization", bearer.as_str())],
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            "POST",
-            vec![("authorization", bearer.as_str()), csrf, ("origin", ORIGIN)],
-            StatusCode::FORBIDDEN,
-        ),
         (
             "POST",
             vec![cookie, ("origin", ORIGIN)],
@@ -440,11 +423,7 @@ async fn only_the_owner_with_a_strict_body_retires_a_workflow() {
     approve_relance(&host.engine).await;
     let good = r#"{"state":"enabled","active_version":1}"#;
     let path = "/api/v1/workflows/relance/retire";
-    let bearer = format!("Bearer {TOKEN}");
-    for headers in [
-        vec![("authorization", bearer.as_str())],
-        vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)],
-    ] {
+    for headers in [vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)]] {
         let response = host.send("POST", path, good, &headers).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
@@ -463,7 +442,7 @@ async fn only_the_owner_with_a_strict_body_retires_a_workflow() {
 }
 
 // Given a run queued behind the host, none driving it
-// When its cancellation is read and asked for by the bearer, without the CSRF header, with a
+// When its cancellation is read and asked for without the CSRF header, with a
 //   body, for an unknown run, then by the owner, then again
 // Then only the owner's bodiless request cancels it, the reading says so in French, and a
 //   finished run is refused with its own code
@@ -481,13 +460,6 @@ async fn the_owner_alone_cancels_a_run() {
     let encoded = run.replace(':', "%3A");
     let cancel = format!("/api/v1/runs/{encoded}/cancel");
     let reading = format!("/api/v1/runs/{encoded}/cancellation");
-    let bearer = format!("Bearer {TOKEN}");
-    for (method, path) in [("GET", &reading), ("POST", &cancel)] {
-        let refused = host
-            .send(method, path, "", &[("authorization", &bearer)])
-            .await;
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{method}");
-    }
     let cookie = [("cookie", host.cookie.as_str()), ("origin", ORIGIN)];
     let refused = host.send("POST", &cancel, "", &cookie).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);

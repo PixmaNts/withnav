@@ -4,7 +4,7 @@ With a bot of your own, you talk to Bosco from your phone and receive what you a
 
 ## Set it up
 
-The secrets vault must exist: [step 6 of the installation](install.md#6-create-the-secrets-vault).
+The secrets vault must exist: [step 5 of the installation](install.md#5-create-the-secrets-vault).
 
 1. In Telegram, write to `@BotFather`, send `/newbot` and choose a name: it gives you a token. Keep this bot for Bosco alone.
 2. In the page, open « Administration », « Réglages », « Telegram ».

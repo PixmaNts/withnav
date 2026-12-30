@@ -20,7 +20,6 @@ use tower::ServiceExt;
 mod clock;
 use clock::HandClock;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 
 /// 2026-12-09 10:00 in Paris.
@@ -54,8 +53,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state =
-            HostState::new(engine, dir.path().join("browser.db"), TOKEN.into(), &config).unwrap();
+        let state = HostState::new(engine, dir.path().join("browser.db"), &config).unwrap();
         let mut host = Self {
             dir,
             app: router(state),
@@ -156,7 +154,7 @@ async fn json_body(response: Response) -> Value {
 }
 
 // Given a paired browser and the host's reminder worker
-// When the owner sets a one-shot and a 15-minute reminder, a bearer and a request without CSRF try
+// When the owner sets a one-shot and a 15-minute reminder, a request without CSRF tries
 //   to set one, time passes, the host restarts after missed intervals, the owner acknowledges a
 //   firing and cancels the recurring reminder
 // Then only the paired owner sets reminders; the worker fires each at its deadline with no request
@@ -168,21 +166,7 @@ async fn the_worker_fires_the_owners_reminders_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(HandClock::new(morning()));
     let host = Host::new(dir, clock).await;
-    let bearer = format!("Bearer {TOKEN}");
     let once = json!({"label": "Sortir le linge", "in_minutes": 240});
-    let refused = host
-        .send(
-            "POST",
-            "/api/v1/reminders",
-            &once.to_string(),
-            &[
-                ("authorization", &bearer),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let refused = host
         .send(
             "POST",
@@ -224,16 +208,8 @@ async fn the_worker_fires_the_owners_reminders_across_a_restart() {
         (every["kind"].as_str(), every["every_minutes"].as_u64()),
         (Some("every"), Some(15))
     );
-    let bearer_list = host
-        .send(
-            "GET",
-            "/api/v1/reminders",
-            "",
-            &[("authorization", &bearer)],
-        )
-        .await;
     assert_eq!(
-        json_body(bearer_list).await["reminders"]
+        host.read("/api/v1/reminders").await["reminders"]
             .as_array()
             .unwrap()
             .len(),

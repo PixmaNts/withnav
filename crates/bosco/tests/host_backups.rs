@@ -16,7 +16,6 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PATH: &str = "/api/v1/admin/backups";
 
@@ -38,7 +37,7 @@ impl Home {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_bosco_dirs(&dirs);
         let app = router(state);
@@ -174,9 +173,6 @@ async fn only_a_backup_of_the_page_can_be_deleted_and_only_by_the_owner() {
     }
     assert!(home.backups().join("mine").exists());
     assert!(home.root.path().join("config").exists());
-    let bearer = format!("Bearer {TOKEN}");
-    let response = home.send("POST", PATH, &[("authorization", &bearer)]).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let response = home
         .send(
             "POST",

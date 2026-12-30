@@ -49,9 +49,7 @@ async fn the_owner_restarts_bosco_and_it_comes_back_as_the_same_process() {
         ("x-bosco-request", "1"),
         ("origin", origin.as_str()),
     ];
-    let bearer = format!("Bearer {TOKEN}");
     for headers in [
-        vec![("authorization", bearer.as_str()), ("x-bosco-request", "1")],
         vec![("cookie", cookie.as_str()), ("origin", origin.as_str())],
         vec![
             ("cookie", cookie.as_str()),

@@ -25,7 +25,7 @@ mod provider;
 #[path = "support/vault.rs"]
 mod vault_support;
 
-use host::{DEVICES, HERE, Home, TOKEN, assert_code, config, json_of, loopback, now_ms, text};
+use host::{DEVICES, HERE, Home, assert_code, config, json_of, loopback, now_ms, text};
 use provider::{CLIENT, Discovery, Provider, SECRET, Token, query};
 
 const WAYS: &str = "/api/v1/sign-in";
@@ -198,11 +198,11 @@ impl Home {
         json_of(checked).await
     }
 
+    /// The health detail, read by a browser paired for it.
     async fn health(&self) -> Value {
-        let bearer = format!("Bearer {TOKEN}");
-        let headers = [("authorization", bearer.as_str())];
+        let reader = self.pair().await;
         let path = "/api/v1/health/detail";
-        json_of(self.send(HERE, "GET", path, "", &headers).await).await
+        json_of(self.page(&reader, "GET", path, Value::Null).await).await
     }
 
     async fn password_on(&self, browser: &Browser) {
@@ -936,7 +936,7 @@ async fn it_exists_only_where_a_password_may_travel() {
     assert_eq!(off.status(), StatusCode::OK);
 }
 
-// Given a page of another site, a script, the read-only bearer, or no credential
+// Given a page of another site, a script, or no credential
 // When they reach these routes
 // Then each is refused
 #[tokio::test]
@@ -947,7 +947,6 @@ async fn only_the_page_starts_and_only_a_connected_browser_manages() {
         let start = home.send(HERE, "POST", START, "", &headers).await;
         assert_code(start, StatusCode::FORBIDDEN, "origin").await;
     }
-    let bearer = format!("Bearer {TOKEN}");
     let session = owner.session.clone().unwrap();
     for (method, path) in [
         ("PUT", PROVIDER),
@@ -957,9 +956,6 @@ async fn only_the_page_starts_and_only_a_connected_browser_manages() {
     ] {
         let nobody = home.send(HERE, method, path, "{}", &[]).await;
         assert_code(nobody, StatusCode::UNAUTHORIZED, "unauthenticated").await;
-        let read = [("authorization", bearer.as_str())];
-        let read = home.send(HERE, method, path, "{}", &read).await;
-        assert_code(read, StatusCode::FORBIDDEN, "owner_only").await;
         let foreign = [
             ("cookie", session.as_str()),
             ("x-bosco-request", "1"),

@@ -17,7 +17,6 @@ mod vault_support;
 use vault_support as vs;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 #[cfg(unix)]
 fn mode(path: &Path) -> u32 {
@@ -518,7 +517,6 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
         .arg("serve")
         .arg("--listen")
         .arg("127.0.0.1:0")
-        .env("BOSCO_TOKEN", TOKEN)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -564,7 +562,6 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
         .arg("serve")
         .arg("--listen")
         .arg("127.0.0.1:0")
-        .env("BOSCO_TOKEN", TOKEN)
         .env(bosco::vault::KEY_FILE_ENV, root.path().join("missing-key"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

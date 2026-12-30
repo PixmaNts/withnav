@@ -26,7 +26,6 @@ use wiremock::{Mock, MockServer};
 #[path = "support/personas.rs"]
 mod support;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const NOTES: &str = "---\ndescription: Keeps notes\n---\nYou keep the owner's notes.\n";
 
@@ -119,7 +118,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas));
         Self {
@@ -358,7 +357,7 @@ async fn slow_model() -> MockServer {
 // When the owner pauses it, writes to it, reads it, restarts, then resumes it
 // Then the list says it is paused, a new message or conversation is refused with the reason and
 //   reaches no model, its conversations stay readable, the pause outlives the restart, and the
-//   resume delivers again; a bearer cannot pause, and an unknown persona is not found
+//   resume delivers again; an unknown persona is not found
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_persona_refuses_new_messages_and_stays_readable() {
     let host = Host::new().await;
@@ -366,16 +365,6 @@ async fn a_paused_persona_refuses_new_messages_and_stays_readable() {
     assert_eq!(host.say("notes", &id, "Bonjour").await.0, StatusCode::OK);
     host.ended("notes", &id, 1).await;
     assert_eq!(host.entry("notes").await.unwrap(), json!({"id": "notes"}));
-    let bearer = [("authorization", &*format!("Bearer {TOKEN}"))];
-    let ((status, _), _) = host
-        .send(
-            "POST",
-            "/api/v1/personas/notes/pause",
-            &Value::Null,
-            &bearer,
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         host.post("/api/v1/personas/nobody/pause", Value::Null)
             .await

@@ -96,13 +96,13 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 3. Resume the installation at step 3, without the first command, which creates `~/bosco-home`.
-4. At step 6, instead of creating a vault, put back your copy of the key:
+4. At step 5, instead of creating a vault, put back your copy of the key:
 
    ```sh
    install -m 600 KEY_PATH ~/.config/bosco/vault.key
    ```
 
-5. Before step 7, which starts Bosco, unplug the MCP servers as in step 4 [above](#restore-on-the-same-machine).
+5. Before step 6, which starts Bosco, unplug the MCP servers as in step 4 [above](#restore-on-the-same-machine).
 6. Finish the installation, then [pair your browser](first-start.md#1-open-the-page): the restore disconnected all devices.
 7. Check the rights, then plug the MCP servers back in, as in steps 6 and 7 above.
 

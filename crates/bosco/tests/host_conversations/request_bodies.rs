@@ -412,14 +412,9 @@ async fn a_host_without_conversations_says_so_the_same_way_everywhere() {
         public_origin: None,
     };
     let host = &reading.host;
-    let state = HostState::new(
-        host.engine.clone(),
-        host.dirs.browser_db(),
-        TOKEN.into(),
-        &config,
-    )
-    .unwrap()
-    .with_bosco_dirs(&host.dirs);
+    let state = HostState::new(host.engine.clone(), host.dirs.browser_db(), &config)
+        .unwrap()
+        .with_bosco_dirs(&host.dirs);
     let without = Reading {
         app: router(state),
         ..reading

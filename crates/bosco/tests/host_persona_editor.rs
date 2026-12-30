@@ -23,7 +23,6 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
@@ -444,7 +443,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_bosco_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
@@ -859,7 +858,7 @@ async fn assert_invalid(host: &Host, edit: &Value, status: StatusCode, code: &st
 // Then it is the file's, self-describing: role as contract, model layers, rights by group with
 //   fetch and bash available but not granted, the engine's groups unavailable with their
 //   reason, the default root,
-//   no MCP server; a bearer and an unknown persona are refused
+//   no MCP server; an unknown persona is refused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_a_persona_definition_from_its_file() {
     let host = Host::new().await;
@@ -976,11 +975,6 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
     assert_eq!(view["pending_restart"], json!([]));
     assert!(view.get("applied").is_none());
 
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send("GET", BUDGET, "", &[("authorization", &bearer)])
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         host.read("/api/v1/personas/mail-extraction/definition")
             .await
@@ -1977,11 +1971,11 @@ async fn who_can_call_follows_the_running_services() {
 }
 
 // Given Budget's definition file with other header fields and a body
-// When the owner reads it, turns automatic tasks on and off, and a bearer tries to change it
+// When the owner reads it, turns automatic tasks on and off
 // Then the view carries the switch (off) and its note; the save reports the field applied to
 //   new conversations at once; the file gains auto_tasks: true keeping every other byte of the
 //   header and body, the next view shows it on; turning it off removes the line and restores
-//   the original bytes; an absent field keeps it on; the bearer is refused and writes nothing
+//   the original bytes; an absent field keeps it on; a refused change writes nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_switches_automatic_tasks_on_and_off() {
     let provider = support::scripted_model().await;
@@ -2006,22 +2000,6 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
 
     let mut edit = edit_of(&view);
     edit["auto_tasks"] = json!(true);
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "PUT",
-            BUDGET,
-            &edit.to_string(),
-            &[
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert_eq!(json_body(refused).await["code"], "owner_only");
-    assert_eq!(std::fs::read(&file).unwrap(), baseline);
 
     let saved = host.save("budget", &edit).await;
     assert_eq!(saved["auto_tasks"], true, "{saved}");
@@ -2502,20 +2480,6 @@ async fn the_bosco_proposes_personas_and_only_the_owner_accepts_them() {
     );
 
     // Only the owner answers, on the version he was shown.
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "POST",
-            &format!("/api/v1/proposals/{change}/answer"),
-            &json!({"shown": edit["shown"], "choice": "accept"}).to_string(),
-            &[
-                ("authorization", &bearer),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let other = host.answer(&change, &new["shown"], "accept").await;
     assert_eq!(other.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(other).await["code"], "proposal_changed");
@@ -2902,19 +2866,22 @@ async fn a_shell_command_never_sees_the_hosts_credentials() {
                 "--nocapture",
             ])
             .env(CREDENTIAL_CHILD, "1")
-            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TELEGRAM_BOT_TOKEN", SENTINEL_TOKEN)
             .env("BOSCO_OMNIROUTE_KEY", SENTINEL_KEY)
             .status()
             .unwrap();
         assert!(status.success(), "the child test failed");
         return;
     }
-    assert_eq!(std::env::var("BOSCO_TOKEN").as_deref(), Ok(SENTINEL_TOKEN));
+    assert_eq!(
+        std::env::var("BOSCO_TELEGRAM_BOT_TOKEN").as_deref(),
+        Ok(SENTINEL_TOKEN)
+    );
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     host.grant_outside().await;
     let id = host.create("budget").await;
-    let python = r#"call bash python3 -c 'import os; print(os.environ.get("BOSCO_TOKEN", "absent"), os.environ.get("BOSCO_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
+    let python = r#"call bash python3 -c 'import os; print(os.environ.get("BOSCO_TELEGRAM_BOT_TOKEN", "absent"), os.environ.get("BOSCO_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
     let requests = host.turn_all("budget", &id, python).await;
     let result = tool_result(requests.last().unwrap());
     assert!(result.contains("absent absent True"), "{result}");
@@ -2952,7 +2919,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
                 "--nocapture",
             ])
             .env(CREDENTIAL_CHILD, "1")
-            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TELEGRAM_BOT_TOKEN", SENTINEL_TOKEN)
             .env("UNKNOWN_TO_THE_ASSISTANT", SENTINEL_KEY)
             .status()
             .unwrap();
@@ -2999,7 +2966,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
         "{printed}"
     );
     for name in [
-        "BOSCO_TOKEN",
+        "BOSCO_TELEGRAM_BOT_TOKEN",
         "UNKNOWN_TO_THE_ASSISTANT",
         CREDENTIAL_CHILD,
         "CARGO_MANIFEST_DIR",
@@ -4363,7 +4330,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
                 "--nocapture",
             ])
             .env(MCP_CHILD, "1")
-            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TELEGRAM_BOT_TOKEN", SENTINEL_TOKEN)
             .env("BOSCO_TEST_MCP_TOKEN", MCP_TOKEN)
             .env("BOSCO_TEST_MCP_TOOLS", r#"["echo","environ"]"#)
             .status()
@@ -4424,7 +4391,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
         .turn_all(
             "shopper",
             &id,
-            r#"call mcp__tbird__environ {"text": "BOSCO_TOKEN"}"#,
+            r#"call mcp__tbird__environ {"text": "BOSCO_TELEGRAM_BOT_TOKEN"}"#,
         )
         .await;
     let mut mcp: Vec<String> = support::offered(&requests[0])

@@ -4,7 +4,7 @@ Avec un bot à vous, vous parlez à Bosco depuis votre téléphone et recevez ce
 
 ## Configurer
 
-Le coffre des secrets doit exister : [étape 6 de l’installation](install.md#6-créer-le-coffre-des-secrets).
+Le coffre des secrets doit exister : [étape 5 de l’installation](install.md#5-créer-le-coffre-des-secrets).
 
 1. Dans Telegram, écrivez à `@BotFather`, envoyez `/newbot` et choisissez un nom : il vous donne un jeton. Gardez ce bot pour Bosco seul.
 2. Dans la page, ouvrez « Administration », « Réglages », « Telegram ».

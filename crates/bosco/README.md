@@ -5,7 +5,7 @@ with its own executable, `bosco`, configuration, data and session composition.
 
 `bosco serve` is the engine host: it serves the web app and the owner's API over
 `data/engine.db` (tasks, questions, workflows, runs), owned by `bosco-engine`. Browsers pair from
-the command line; scripts read with a bearer token. The proof-of-concept loop (daily mail digest,
+the command line. The proof-of-concept loop (daily mail digest,
 invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the engine replaces it.
 
 **How to use it** is in the user guide, [in French](../../book-bosco/fr/src/SUMMARY.md) and
@@ -57,9 +57,7 @@ bosco --home <dir> install-service [--listen 127.0.0.1:8711] [--public-origin ht
 bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
-- `serve` requires the read-only bearer token (at least 32 visible ASCII characters) from the
-  systemd credential `host-token` or, when that credential is absent, from `BOSCO_TOKEN`;
-  the credential wins. It serves the web app and the engine API on `data/engine.db`, creating it
+- `serve` serves the web app and the engine API on `data/engine.db`, creating it
   in a new home, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
@@ -81,7 +79,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   key configuration is reported with a message naming its path), never a secret value or key
   material. `authentication` is `off` when the file turns it off or a running host has it off; the
   warning is then printed too, on stderr. It exits non-zero on a failed check. The same facts, counts
-  only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
+  only, are at `GET /api/v1/health/detail` (owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`BOSCO_VAULT_KEY_FILE`, or the user's
   `~/.config/bosco/vault.key`; parent directory 0700, file 0600, never overwriting)
@@ -169,11 +167,11 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ## Signing in
 
 ```sh
-BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-try serve
+bosco --home ~/bosco-try serve
 bosco --home ~/bosco-try pair --url http://127.0.0.1:8711
 ```
 
-The single-use link signs a browser in without giving it `BOSCO_TOKEN`; the page removes the code
+The single-use link signs a browser in; the page removes the code
 from the address bar. It gives full access to whoever opens it first.
 
 Two optional ways in are set in Administration › Connexion, both off by default, and the link keeps
@@ -235,8 +233,7 @@ Every start prints a warning of several lines that names the address, and `healt
 it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
 only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
 otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
-pass on the public name, or the address it connects to, as `Host`. The read-only bearer
-keeps its rules.
+pass on the public name, or the address it connects to, as `Host`.
 
 **The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
 listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
@@ -1102,7 +1099,7 @@ Administration › Réglages also holds:
   then `BOSCO_TELEGRAM_BOT_TOKEN`, then the vault secret `telegram_bot_token`; a missing or
   unreadable secret refuses what names it, naming the secret and (while locked) the vault, never
   a value. Service credentials delivered by systemd (`$CREDENTIALS_DIRECTORY`: the vault key,
-  `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
+  `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
   in an owner-only mode (0400 or 0600), or root's in mode 0440 as a system service gets them; one
   trailing newline is trimmed and values are never logged. A credential wins over the environment variable of the
   same name. Bosco never takes a secret from a message: it asks on a field (`request_secret`) or points to

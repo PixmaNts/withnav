@@ -4,7 +4,7 @@
 //! - [`acp`]: drive a declared outside agent over the Agent Client Protocol.
 //! - [`dirs`]: where it keeps its configuration and data, apart from WithNav's.
 //! - [`web`]: the engine host: the embedded web app and the owner's `/api/v1/` routes over
-//!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
+//!   `engine.db`, with browser [`pairing`] and its cookies ([`auth`]).
 //! - [`public_access`]: the address browsers open, the proxies in front of the host and the client
 //!   they name.
 //! - `bar`: the owner's bar of pages, kept for all his devices.

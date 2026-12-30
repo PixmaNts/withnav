@@ -10,7 +10,6 @@ use serde_json::json;
 mod vault_support;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 fn bosco(home: &Path) -> Command {
     let mut command = Command::new(BIN);
@@ -43,7 +42,6 @@ fn seed(home: &Path) {
 fn serve(home: &Path) -> (Child, String) {
     let mut child = bosco(home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -89,13 +87,6 @@ fn serve_creates_engine_db_without_the_prototype_store_and_pair_prints_a_link() 
     assert!(data.join("browser.db").is_file());
     assert!(!data.join("work.db").exists());
     assert!(!data.join("bosco.db").exists());
-    let token = bosco(&home)
-        .arg("serve")
-        .env_remove("BOSCO_TOKEN")
-        .output()
-        .unwrap();
-    assert!(!token.status.success());
-    assert!(String::from_utf8_lossy(&token.stderr).contains("BOSCO_TOKEN"));
 }
 
 /// Run `command`, expected to fail quickly; a command still running after ten seconds is
@@ -125,11 +116,7 @@ fn a_second_server_on_a_served_home_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let (mut child, _) = serve(&home);
-    let second = refused_within(
-        bosco(&home)
-            .args(["serve", "--listen", "127.0.0.1:0"])
-            .env("BOSCO_TOKEN", TOKEN),
-    );
+    let second = refused_within(bosco(&home).args(["serve", "--listen", "127.0.0.1:0"]));
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(
@@ -168,7 +155,6 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     }
     let mut child = bosco(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -284,7 +270,6 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
 
     let mut child = bosco(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("BOSCO_TOKEN", TOKEN)
         .env("BOSCO_TELEGRAM_API", format!("http://{bot}"))
         .env(bosco::vault::KEY_FILE_ENV, &key)
         .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")

@@ -28,8 +28,7 @@ fn bosco(home: &Path) -> Command {
         .env_remove("BOSCO_LOG")
         .env_remove(bosco::vault::KEY_FILE_ENV)
         .env_remove(bosco::vault::CREDENTIALS_ENV)
-        .env("XDG_CONFIG_HOME", home.join("xdg-config"))
-        .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef");
+        .env("XDG_CONFIG_HOME", home.join("xdg-config"));
     command
 }
 

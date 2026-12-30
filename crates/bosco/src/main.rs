@@ -26,9 +26,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Serve the web app and the owner's API on engine.db, until interrupted. The read-only
-    /// bearer token comes from the systemd credential `host-token` or `BOSCO_TOKEN`; browsers
-    /// pair with `bosco pair`.
+    /// Serve the web app and the owner's API on engine.db, until interrupted. Browsers pair with
+    /// `bosco pair`.
     Serve {
         /// Address to listen on. Use a private interface for remote access.
         #[arg(long, default_value = "127.0.0.1:8711")]
@@ -272,7 +271,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
             }
             println!("next:");
-            println!("  export BOSCO_TOKEN=<bearer token, at least 32 visible ASCII characters>");
             println!(
                 "  set the provider API key or keep config/auth.json restored from the backup"
             );

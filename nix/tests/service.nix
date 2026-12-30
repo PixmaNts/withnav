@@ -16,7 +16,7 @@
         enable = true;
         vaultKeyFile = "/var/lib/secrets/vault.key";
         environmentFile = "/var/lib/secrets/bosco.env";
-        credentials.host-token = "/var/lib/secrets/host-token";
+        credentials.OPENROUTER_API_KEY = "/var/lib/secrets/model-key";
         backupDir = "/srv/backups/bosco";
         readWritePaths = [ "/home/alice/some notes" ];
         extraPackages = [
@@ -44,7 +44,7 @@
           cd /var/lib/secrets
           [ -e vault.key ] || head -c 32 /dev/urandom > vault.key
           echo ACCEPTANCE_KEY=synthetic-acceptance-provider-key > bosco.env
-          echo a-token-of-the-tests-0123456789abcdef > host-token
+          echo synthetic-acceptance-model-key > model-key
           chmod 0755 /home/alice
           chown alice:bosco "/home/alice/some notes"
           chmod 0770 "/home/alice/some notes"
@@ -73,8 +73,8 @@
         echo "user_namespace=$(unshare --user --map-root-user id -u)"
         echo "letters=$(printf 'é' | wc -m)"
         echo "browser=$(chromium --headless --disable-gpu --dump-dom 'data:text/html,<p>drawn</p>' 2>/tmp/chromium | grep -o drawn || tail -n 3 /tmp/chromium)"
-        echo "credential=$(stat -c '%U %a' /run/credentials/bosco.service/host-token)"
-        echo "credential_rules=$(getfacl -cpE /run/credentials/bosco.service/host-token | tr '\n' ' ')"
+        echo "credential=$(stat -c '%U %a' /run/credentials/bosco.service/OPENROUTER_API_KEY)"
+        echo "credential_rules=$(getfacl -cpE /run/credentials/bosco.service/OPENROUTER_API_KEY | tr '\n' ' ')"
         echo "credential_folder=$(stat -f -c %T /run/credentials/bosco.service)"
       '';
     };
@@ -90,7 +90,6 @@
 
       URL = "http://127.0.0.1:8711"
       HOME = "/var/lib/bosco"
-      TOKEN = "a-token-of-the-tests-0123456789abcdef"
 
 
       def listening():
@@ -99,9 +98,7 @@
 
 
       def health():
-          return json.loads(machine.succeed(
-              f"curl -sf -H 'Authorization: Bearer {TOKEN}' {URL}/api/v1/health/detail"
-          ))
+          return json.loads(machine.succeed(f"curl -sf -b /root/jar {URL}/api/v1/health/detail"))
 
 
       def call(method, route, body=None):
@@ -242,9 +239,9 @@
           )
           listening()
           t.assertEqual(with_curl("-b /root/jar", "admin/devices"), "401")
-          t.assertEqual(health()["vault"]["state"], "unlocked")
           machine.wait_until_succeeds("bosco pair", timeout=30)
           machine.succeed(f"bosco-client pair {URL} $(bosco pair | sed -n 's/^open //p')")
+          t.assertEqual(call("GET", "health/detail")["vault"]["state"], "unlocked")
           t.assertEqual(call("GET", "admin/timezone")["timezone"], "Asia/Tokyo")
           t.assertEqual(len(call("GET", "admin/backups")["backups"]), 1)
     '';

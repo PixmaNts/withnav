@@ -1,6 +1,6 @@
 //! The owner's pause, deletion and restore of a whole persona, over
 //! [`crate::persona_lifecycle`]. All are Owner routes: they name folders of this machine, and
-//! what depends on a persona, which the read-only bearer has no use for.
+//! what depends on a persona.
 
 use std::path::PathBuf;
 use std::sync::Arc;

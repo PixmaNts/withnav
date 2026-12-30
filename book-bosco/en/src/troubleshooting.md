@@ -16,11 +16,10 @@ journalctl --user -u bosco -n 50
 
 | Message | What to do |
 |---|---|
-| `BOSCO_TOKEN must be set before serving` | Create the token: [step 5](install.md#5-create-the-server-token) |
 | `must contain at least 32 visible ASCII characters` | Token too short: do the same step again and delete the old line |
 | `run serve first` | Add `--home ~/bosco-home`, or start Bosco once |
 | `is in use by another process` | Bosco already runs on this folder: stop it |
-| `secrets vault: locked:key_missing` | [Create the vault](install.md#6-create-the-secrets-vault) or put its key back |
+| `secrets vault: locked:key_missing` | [Create the vault](install.md#5-create-the-secrets-vault) or put its key back |
 | `already exists; pass --force` | The service is already written: add `--force` |
 
 ## In the page

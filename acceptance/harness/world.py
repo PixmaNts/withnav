@@ -12,8 +12,6 @@ import urllib.request
 
 from .report import wait_for
 
-BEARER = "acceptance-bearer-0123456789abcdef0123456789"
-
 
 class World:
     def __init__(self, binary, folder):
@@ -106,7 +104,7 @@ class Bosco:
     def __init__(self, world, home, env=None):
         self.world = world
         self.home = world.folder / home
-        self.env = {"BOSCO_TOKEN": BEARER, **(env or {})}
+        self.env = dict(env or {})
         self.log = world.folder / f"{home}.log"
         self.child = None
         self.url = None

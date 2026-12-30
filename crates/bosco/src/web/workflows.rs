@@ -1,8 +1,7 @@
 //! Workflows and their runs: reading them, and the owner's acts on one: pause, cancel a run,
 //! retire, restore, start by hand, go back to an earlier version.
 //!
-//! A version's definition stays behind the Owner-only `/definition` route: the history, open to
-//! the bearer, lists metadata only.
+//! A version's definition is read at its own `/definition` route: the history lists metadata only.
 
 use axum::Json;
 use axum::extract::State;

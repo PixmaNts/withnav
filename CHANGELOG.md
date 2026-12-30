@@ -17,6 +17,11 @@ requests land in `develop`.
 - Bosco: « quand je termine cette tâche » is no longer a workflow start. A workflow that had it stays
   readable and never starts again; a run it had already admitted still finishes. A task's « Attend »
   fields, and the workflows that look tasks up by them, do not change. The data of 0.16.1 is read as it is.
+- Bosco: `BOSCO_TOKEN` and the `host-token` credential are gone: `serve` starts without them, and no
+  script reads the API with a token any more, its health included (`GET /api/v1/health` stays public,
+  and `bosco health` reads the home). Delete the line from your `env` file when you like: it is ignored.
+  A unit written by `install-service` that loads a `host-token` credential is not replaced by `--force`
+  until you move it aside. On NixOS, remove `services.bosco.credentials.host-token` if you set it.
 
 ### Fixed
 

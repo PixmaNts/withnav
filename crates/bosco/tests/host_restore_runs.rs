@@ -817,7 +817,6 @@ async fn the_server_settles_a_restored_home_before_its_workers() {
         .arg("--home")
         .arg(copy.home())
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef")
         .env("XDG_CONFIG_HOME", copy.root.path().join("xdg"))
         .env_remove("BOSCO_HOME")
         .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")

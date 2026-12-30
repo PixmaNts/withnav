@@ -146,7 +146,7 @@ If Authelia has no client yet, it first needs a key and an `hmac_secret`: see [i
 ### Set it up in Bosco
 
 1. In « Connexion », type Authelia’s address, for example `https://auth.example.com`, without a slash at the end. Click **« Vérifier »** (check).
-2. Type the client identifier, `bosco`, and the « Random Password ». It goes to the [secrets vault](install.md#6-create-the-secrets-vault) and is never shown again. Paste it alone, without a space: if your terminal showed it followed by a `%`, that sign is not part of it.
+2. Type the client identifier, `bosco`, and the « Random Password ». It goes to the [secrets vault](install.md#5-create-the-secrets-vault) and is never shown again. Paste it alone, without a space: if your terminal showed it followed by a `%`, that sign is not part of it.
 3. Give a name for the button, for example « Authelia », then click « Enregistrer ».
 4. Click **« Lier mon identité »** (link my identity). Sign in at Authelia and accept.
 

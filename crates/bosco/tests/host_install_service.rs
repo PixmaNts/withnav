@@ -134,10 +134,7 @@ fn install_service_writes_the_unit_and_the_private_env_template() {
     );
 
     let env = std::fs::read_to_string(&env_path).unwrap();
-    assert_eq!(
-        env,
-        "# BOSCO_TOKEN=\n# BOSCO_OMNIROUTE_KEY=\n# BOSCO_TELEGRAM_BOT_TOKEN=\n"
-    );
+    assert_eq!(env, "# BOSCO_OMNIROUTE_KEY=\n# BOSCO_TELEGRAM_BOT_TOKEN=\n");
     for line in env.lines() {
         assert!(line.starts_with("# "), "{line}");
         assert!(line.ends_with('='), "{line}");
@@ -179,7 +176,11 @@ fn install_service_loads_only_existing_credential_files() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
     let credentials = config_home.join("bosco/credentials");
-    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    write_file(
+        &credentials.join("telegram-bot-token.cred"),
+        b"sealed",
+        0o600,
+    );
     write_file(
         &credentials.join("BOSCO_OMNIROUTE_KEY.cred"),
         b"sealed",
@@ -196,8 +197,8 @@ fn install_service_loads_only_existing_credential_files() {
     );
     let unit = std::fs::read_to_string(config_home.join("systemd/user/bosco.service")).unwrap();
     let host = format!(
-        "LoadCredentialEncrypted=host-token:{}",
-        credentials.join("host-token.cred").display()
+        "LoadCredentialEncrypted=telegram-bot-token:{}",
+        credentials.join("telegram-bot-token.cred").display()
     );
     let provider = format!(
         "LoadCredentialEncrypted=BOSCO_OMNIROUTE_KEY:{}",
@@ -205,7 +206,7 @@ fn install_service_loads_only_existing_credential_files() {
     );
     assert!(unit.contains(&host), "{unit}");
     assert!(unit.contains(&provider), "{unit}");
-    for absent in ["vault-key", "telegram-bot-token", "unrelated"] {
+    for absent in ["vault-key", "unrelated"] {
         assert!(
             !unit.contains(&format!("LoadCredentialEncrypted={absent}:")),
             "{absent} must not be loaded: {unit}"
@@ -218,16 +219,20 @@ fn install_service_loads_only_existing_credential_files() {
     assert_eq!(lines.len(), 2, "{lines:?}");
 }
 
-// Given a credentials folder that already holds host-token.cred and nothing else
+// Given a credentials folder that already holds telegram-bot-token.cred and nothing else
 // When `install-service` runs
 // Then the next steps print the exact sealing command for each missing credential (and the vault
-//   key's plaintext deletion after checking `vault status`), and none for host-token
+//   key's plaintext deletion after checking `vault status`), and none for telegram-bot-token
 #[test]
 fn install_service_prints_a_sealing_command_per_missing_credential() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
     let credentials = config_home.join("bosco/credentials");
-    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    write_file(
+        &credentials.join("telegram-bot-token.cred"),
+        b"sealed",
+        0o600,
+    );
     let home = home_with_provider(root.path(), "bosco-home");
 
     let output = install(&home, &config_home, &[]);
@@ -252,32 +257,31 @@ fn install_service_prints_a_sealing_command_per_missing_credential() {
         stdout.contains(&format!("rm {}", vault_key.display())),
         "the plaintext vault key deletion is explained: {stdout}"
     );
-    for name in ["BOSCO_OMNIROUTE_KEY", "telegram-bot-token"] {
-        let path = credentials.join(format!("{name}.cred"));
-        let expected = format!(
-            "umask 077; read -rs v; printf '%s' \"$v\" | systemd-creds encrypt --user --name={name} - {}; unset v",
-            path.display()
-        );
-        assert!(stdout.contains(&expected), "{expected}\n{stdout}");
-    }
+    let name = "BOSCO_OMNIROUTE_KEY";
+    let path = credentials.join(format!("{name}.cred"));
+    let expected = format!(
+        "umask 077; read -rs v; printf '%s' \"$v\" | systemd-creds encrypt --user --name={name} - {}; unset v",
+        path.display()
+    );
+    assert!(stdout.contains(&expected), "{expected}\n{stdout}");
     assert!(
-        !stdout.contains("--name=host-token"),
+        !stdout.contains("--name=telegram-bot-token"),
         "an existing credential is not asked again: {stdout}"
     );
 }
 
-// Given an env file holding an uncommented BOSCO_TOKEN line
+// Given an env file holding an uncommented BOSCO_TELEGRAM_BOT_TOKEN line
 // When `install-service` runs
 // Then it warns naming the variable and never prints its value
 #[test]
 fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
-    const VALUE: &str = "super-secret-bearer-value-0123456789";
+    const VALUE: &str = "super-secret-bot-value-0123456789";
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
     let env_path = config_home.join("bosco/env");
     write_file(
         &env_path,
-        format!("# BOSCO_TELEGRAM_BOT_TOKEN=\nBOSCO_TOKEN={VALUE}\n").as_bytes(),
+        format!("# BOSCO_OMNIROUTE_KEY=\nBOSCO_TELEGRAM_BOT_TOKEN={VALUE}\n").as_bytes(),
         0o600,
     );
     let home = home_with_provider(root.path(), "bosco-home");
@@ -293,7 +297,7 @@ fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(combined.contains("BOSCO_TOKEN"), "{combined}");
+    assert!(combined.contains("BOSCO_TELEGRAM_BOT_TOKEN"), "{combined}");
     assert!(
         combined.to_lowercase().contains("uncommented"),
         "{combined}"
@@ -309,7 +313,7 @@ fn install_service_leaves_an_existing_env_file_untouched() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
     let env_path = config_home.join("bosco/env");
-    write_file(&env_path, b"BOSCO_TOKEN=already-set\n", 0o640);
+    write_file(&env_path, b"BOSCO_TELEGRAM_BOT_TOKEN=already-set\n", 0o640);
     let home = home_with_provider(root.path(), "bosco-home");
 
     let output = install(&home, &config_home, &[]);
@@ -320,7 +324,7 @@ fn install_service_leaves_an_existing_env_file_untouched() {
     );
     assert_eq!(
         std::fs::read(&env_path).unwrap(),
-        b"BOSCO_TOKEN=already-set\n"
+        b"BOSCO_TELEGRAM_BOT_TOKEN=already-set\n"
     );
     #[cfg(unix)]
     {
@@ -392,7 +396,7 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
 
     let env_path = config_home.join("bosco/env");
     let env = std::fs::read_to_string(&env_path).unwrap();
-    assert!(env.starts_with("# BOSCO_TOKEN=\n"), "{env}");
+    assert!(env.starts_with("# BOSCO_OMNIROUTE_KEY=\n"), "{env}");
 }
 
 // Given a home without a launch pointer
@@ -552,7 +556,7 @@ fn reinstall_keeps_a_unit_the_owner_changed() {
     let public = ["--public-origin", "https://bosco.example"];
     assert!(install(&home, &config_home, &public).status.success());
     write_file(
-        &config_home.join("bosco/credentials/host-token.cred"),
+        &config_home.join("bosco/credentials/telegram-bot-token.cred"),
         b"sealed",
         0o600,
     );
@@ -616,7 +620,11 @@ fn reinstall_keeps_a_credential_added_to_bosco_s_folder() {
     let home = home_with_provider(root.path(), "bosco-home");
     let unit = config_home.join("systemd/user/bosco.service");
     let credentials = config_home.join("bosco/credentials");
-    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    write_file(
+        &credentials.join("telegram-bot-token.cred"),
+        b"sealed",
+        0o600,
+    );
     assert!(install(&home, &config_home, &[]).status.success());
     let written = std::fs::read_to_string(&unit).unwrap();
 
@@ -632,7 +640,7 @@ fn reinstall_keeps_a_credential_added_to_bosco_s_folder() {
     assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
 
     write_file(&unit, written.as_bytes(), 0o644);
-    std::fs::remove_file(credentials.join("host-token.cred")).unwrap();
+    std::fs::remove_file(credentials.join("telegram-bot-token.cred")).unwrap();
     assert!(install(&home, &config_home, &["--force"]).status.success());
     let unit = std::fs::read_to_string(&unit).unwrap();
     assert!(!unit.contains("LoadCredentialEncrypted="), "{unit}");

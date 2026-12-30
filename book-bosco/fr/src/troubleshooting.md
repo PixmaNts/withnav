@@ -16,11 +16,10 @@ journalctl --user -u bosco -n 50
 
 | Message | Que faire |
 |---|---|
-| `BOSCO_TOKEN must be set before serving` | Créez le jeton : [étape 5](install.md#5-créer-le-jeton-du-serveur) |
 | `must contain at least 32 visible ASCII characters` | Jeton trop court : refaites la même étape et effacez l’ancienne ligne |
 | `run serve first` | Ajoutez `--home ~/bosco-home`, ou démarrez Bosco une première fois |
 | `is in use by another process` | Bosco tourne déjà sur ce dossier : arrêtez-le |
-| `secrets vault: locked:key_missing` | [Créez le coffre](install.md#6-créer-le-coffre-des-secrets) ou remettez sa clé |
+| `secrets vault: locked:key_missing` | [Créez le coffre](install.md#5-créer-le-coffre-des-secrets) ou remettez sa clé |
 | `already exists; pass --force` | Le service est déjà écrit : ajoutez `--force` |
 
 ## Dans la page

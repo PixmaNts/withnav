@@ -1380,8 +1380,6 @@ pub enum Session {
         expires_at: String,
         timezone: String,
     },
-    /// The service's read-only bearer token.
-    Bearer,
     /// Authentication is off: whoever reaches the host is the owner.
     NoAuthentication { timezone: String },
 }
@@ -1608,10 +1606,6 @@ mod tests {
     fn queries_refuse_unknown_fields_and_sessions_name_their_credential() {
         assert!(serde_json::from_value::<TaskQuery>(json!({"colour": "red"})).is_err());
         assert!(serde_json::from_value::<PairExchange>(json!({"code": "c", "x": 1})).is_err());
-        assert_eq!(
-            serde_json::to_value(Session::Bearer).unwrap(),
-            json!({"via": "bearer"})
-        );
     }
 
     #[test]

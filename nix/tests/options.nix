@@ -37,9 +37,9 @@ let
     "no key given as a path literal" = !accepted { vaultKeyFile = ./options.nix; };
     "no variables in the store" = !accepted { environmentFile = secret; };
     "no variables given as a path literal" = !accepted { environmentFile = ./options.nix; };
-    "a credential outside the store" = accepted { credentials.host-token = "/run/secrets/token"; };
-    "no credential in the store" = !accepted { credentials.host-token = secret; };
-    "no credential systemd cannot load" = !accepted { credentials.host-token = "/run/the token"; };
+    "a credential outside the store" = accepted { credentials.OPENROUTER_API_KEY = "/run/secrets/token"; };
+    "no credential in the store" = !accepted { credentials.OPENROUTER_API_KEY = secret; };
+    "no credential systemd cannot load" = !accepted { credentials.OPENROUTER_API_KEY = "/run/the token"; };
     "the vault's key only by its own option" =
       !accepted { credentials.vault-key = "/run/secrets/key"; };
     "the name of the vault's credential is taken" =
@@ -51,7 +51,7 @@ let
     "no credential among the backups" =
       !accepted {
         backupDir = "/srv/backups";
-        credentials.host-token = "/srv/backups/token";
+        credentials.OPENROUTER_API_KEY = "/srv/backups/token";
       };
     "backups on another disk" = accepted { backupDir = "/srv/backups/bosco"; };
     "no backups inside what they copy" = !accepted { backupDir = "/var/lib/bosco/data/copies"; };

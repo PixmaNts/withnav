@@ -22,7 +22,6 @@ use tower::ServiceExt;
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PROBLEM: &str = "application/problem+json";
 
@@ -76,14 +75,9 @@ impl Host {
         sample::seed(&path, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&path).unwrap();
         engine.set_personas(["bosco", "budget", "ops", "shopper"]);
-        let state = HostState::new(
-            engine.clone(),
-            dir.path().join("browser.db"),
-            TOKEN.into(),
-            &config,
-        )
-        .unwrap()
-        .with_bosco_dirs(&host_dirs(dir.path()));
+        let state = HostState::new(engine.clone(), dir.path().join("browser.db"), &config)
+            .unwrap()
+            .with_bosco_dirs(&host_dirs(dir.path()));
         let mut state = state;
         let personas = proposing.then(|| {
             // Their own directories: a persona's folder may not sit in Bosco's data.
@@ -347,15 +341,6 @@ async fn mcp_command_confirmation_and_exact_argv() {
         serde_json::from_slice::<Value>(&saved).unwrap()["local"]["withnav"]["command"],
         argv
     );
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert!(
-        !json_body(refused)
-            .await
-            .to_string()
-            .contains("NOT_EXPANDED")
-    );
     let path = format!("{MCP_ADMIN}/local");
     let mut enable = json!({"revision": created["revision"],
         "server": program(json!({"command": argv}))});
@@ -377,10 +362,6 @@ async fn mcp_admin_owner_and_revision() {
         state.with_config_dir(config_dir.path().to_owned())
     })
     .await;
-    let bearer = format!("Bearer {TOKEN}");
-    let response = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(!file.exists());
     let cookie = host.pair().await;
     let headers = [
         ("cookie", cookie.as_str()),
@@ -953,18 +934,18 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/", Class::Public),
         ("GET", "/assets/{*path}", Class::Public),
         ("GET", "/api/v1/health", Class::Public),
-        ("GET", "/api/v1/health/detail", Class::Read),
+        ("GET", "/api/v1/health/detail", Class::Owner),
         ("POST", "/api/v1/pair/exchange", Class::Public),
         ("GET", "/api/v1/sign-in", Class::Public),
         ("POST", "/api/v1/sign-in/password", Class::Public),
         ("POST", "/api/v1/sign-in/oidc", Class::Public),
         ("GET", "/api/v1/sign-in/oidc/callback", Class::Public),
-        ("GET", "/api/v1/session", Class::Read),
+        ("GET", "/api/v1/session", Class::Owner),
         ("POST", "/api/v1/logout", Class::Owner),
-        ("GET", "/api/v1/tasks", Class::Read),
+        ("GET", "/api/v1/tasks", Class::Owner),
         ("POST", "/api/v1/tasks", Class::Owner),
-        ("GET", "/api/v1/tasks/{id}", Class::Read),
-        ("GET", "/api/v1/auto-tasks", Class::Read),
+        ("GET", "/api/v1/tasks/{id}", Class::Owner),
+        ("GET", "/api/v1/auto-tasks", Class::Owner),
         ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/start", Class::Owner),
@@ -972,15 +953,15 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
         ("GET", "/api/v1/questions", Class::Owner),
         ("POST", "/api/v1/questions/{id}", Class::Owner),
-        ("GET", "/api/v1/reminders", Class::Read),
+        ("GET", "/api/v1/reminders", Class::Owner),
         ("POST", "/api/v1/reminders", Class::Owner),
         ("POST", "/api/v1/reminders/{id}/cancel", Class::Owner),
-        ("GET", "/api/v1/reminder-firings", Class::Read),
+        ("GET", "/api/v1/reminder-firings", Class::Owner),
         ("POST", "/api/v1/reminder-firings/{id}/ack", Class::Owner),
-        ("GET", "/api/v1/scheduled-tasks", Class::Read),
+        ("GET", "/api/v1/scheduled-tasks", Class::Owner),
         ("POST", "/api/v1/scheduled-tasks", Class::Owner),
         ("POST", "/api/v1/scheduled-tasks/{id}/stop", Class::Owner),
-        ("GET", "/api/v1/displays", Class::Read),
+        ("GET", "/api/v1/displays", Class::Owner),
         ("POST", "/api/v1/displays", Class::Owner),
         ("GET", "/api/v1/displays/offer", Class::Owner),
         ("PATCH", "/api/v1/displays/{id}", Class::Owner),
@@ -990,8 +971,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/proposals/{id}", Class::Owner),
         ("POST", "/api/v1/proposals/{id}/answer", Class::Owner),
         ("PUT", "/api/v1/proposals/{id}/secret", Class::Owner),
-        ("GET", "/api/v1/workflows", Class::Read),
-        ("GET", "/api/v1/workflows/{id}", Class::Read),
+        ("GET", "/api/v1/workflows", Class::Owner),
+        ("GET", "/api/v1/workflows/{id}", Class::Owner),
         ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
         ("GET", "/api/v1/workflows/{id}/pause", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/pause", Class::Owner),
@@ -1000,8 +981,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/workflows/{id}/retire", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/restore", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/run", Class::Owner),
-        ("GET", "/api/v1/workflows/{id}/versions", Class::Read),
-        ("GET", "/api/v1/admin", Class::Read),
+        ("GET", "/api/v1/workflows/{id}/versions", Class::Owner),
+        ("GET", "/api/v1/admin", Class::Owner),
         ("POST", "/api/v1/admin/catalogue", Class::Owner),
         ("POST", "/api/v1/admin/assignments", Class::Owner),
         ("POST", "/api/v1/admin/providers/{id}/key", Class::Owner),
@@ -1091,7 +1072,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             Class::Owner,
         ),
         ("POST", "/api/v1/admin/providers/{id}/test", Class::Owner),
-        ("GET", "/api/v1/admin/models/usage", Class::Read),
+        ("GET", "/api/v1/admin/models/usage", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),
         ("GET", "/api/v1/admin/rights", Class::Owner),
         ("DELETE", "/api/v1/admin/rights/rules/{id}", Class::Owner),
@@ -1101,11 +1082,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/admin/rights/workflows/{id}/withdraw",
             Class::Owner,
         ),
-        ("GET", "/api/v1/runs", Class::Read),
-        ("GET", "/api/v1/runs/{id}", Class::Read),
+        ("GET", "/api/v1/runs", Class::Owner),
+        ("GET", "/api/v1/runs/{id}", Class::Owner),
         ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
         ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
-        ("GET", "/api/v1/outages", Class::Read),
+        ("GET", "/api/v1/outages", Class::Owner),
         ("GET", "/api/v1/bar", Class::Owner),
         ("PUT", "/api/v1/bar", Class::Owner),
         ("GET", "/api/v1/bar/badges", Class::Owner),
@@ -1134,14 +1115,14 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/app-media/{key}", Class::Owner),
         ("POST", "/api/v1/apps/{id}/page", Class::Owner),
         ("GET", "/api/v1/app-page/{token}", Class::Owner),
-        ("GET", "/api/v1/personas", Class::Read),
-        ("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+        ("GET", "/api/v1/personas", Class::Owner),
+        ("GET", "/api/v1/personas/{persona}/tools", Class::Owner),
         (
             "GET",
             "/api/v1/personas/{persona}/workflow-tools",
             Class::Owner,
         ),
-        ("GET", "/api/v1/personas/{persona}/models", Class::Read),
+        ("GET", "/api/v1/personas/{persona}/models", Class::Owner),
         (
             "GET",
             "/api/v1/personas/{persona}/definition",
@@ -1161,7 +1142,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         (
             "GET",
             "/api/v1/personas/{persona}/conversations",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "POST",
@@ -1171,7 +1152,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "DELETE",
@@ -1221,17 +1202,17 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}/events",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}/skills",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}/context",
-            Class::Read,
+            Class::Owner,
         ),
     ]
     .map(|(method, path, class)| Route {
@@ -1302,14 +1283,13 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
     }
     // GET routes declare GET only: HEAD is an unclassified method on a known path, before any
-    // credential check, for Public and Read routes alike, with or without a credential.
-    let bearer = format!("Bearer {TOKEN}");
+    // credential check, for Public and Owner routes alike, with or without a credential.
     for (path, credential) in [
         ("/", None),
         ("/api/v1/health", None),
         ("/api/v1/tasks", None),
         ("/api/v1/tasks", Some(("cookie", cookie.as_str()))),
-        ("/api/v1/session", Some(("authorization", bearer.as_str()))),
+        ("/api/v1/session", Some(("cookie", cookie.as_str()))),
         ("/api/v1/questions", Some(("cookie", cookie.as_str()))),
     ] {
         let headers: Vec<(&str, &str)> = credential.into_iter().collect();
@@ -1332,14 +1312,12 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
 }
 
 // Given every route of the table that asks for a credential
-// When it is asked with none, with the bearer, then by the owner's browser from a page that is not
-// this one
+// When it is asked with none, then by the owner's browser from a page that is not this one
 // Then each class refuses what it must
 #[tokio::test]
 async fn every_route_refuses_what_its_class_refuses() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let bearer = format!("Bearer {TOKEN}");
     let guarded = routes()
         .into_iter()
         .filter(|route| route.class != Class::Public);
@@ -1350,11 +1328,6 @@ async fn every_route_refuses_what_its_class_refuses() {
             assert_eq!(json_body(response).await["code"], code, "{route:?}");
         };
         ask(&[], StatusCode::UNAUTHORIZED, "unauthenticated").await;
-        if route.class == Class::Read {
-            continue;
-        }
-        let authorization = [("authorization", bearer.as_str())];
-        ask(&authorization, StatusCode::FORBIDDEN, "owner_only").await;
         if route.method != "GET" || route.class == Class::OwnerAct {
             let no_header = [("cookie", cookie.as_str()), ("origin", ORIGIN)];
             ask(&no_header, StatusCode::FORBIDDEN, "csrf").await;
@@ -1532,38 +1505,6 @@ async fn a_paired_browser_reads_tasks_and_proposals() {
 }
 
 #[tokio::test]
-async fn the_bearer_reads_but_never_acts_as_the_owner() {
-    let host = Host::new().await;
-    let bearer = format!("Bearer {TOKEN}");
-    let with = [("authorization", bearer.as_str())];
-    let tasks = host.get("/api/v1/tasks", &with).await;
-    assert_eq!(tasks.status(), StatusCode::OK);
-    assert_eq!(json_body(tasks).await["items"].as_array().unwrap().len(), 3);
-    let session = json_body(host.get("/api/v1/session", &with).await).await;
-    assert_eq!(session, json!({"via": "bearer"}));
-    let logout = host
-        .send(
-            "POST",
-            "/api/v1/logout",
-            "",
-            &[
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_problem(logout, StatusCode::FORBIDDEN, "owner_only").await;
-    let wrong = host
-        .get(
-            "/api/v1/tasks",
-            &[("authorization", "Bearer 0123456789abcdef0123456789abcdeX")],
-        )
-        .await;
-    assert_problem(wrong, StatusCode::UNAUTHORIZED, "unauthenticated").await;
-}
-
-#[tokio::test]
 async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_session() {
     let host = Host::new().await;
     let cookie = host.pair().await;
@@ -1625,6 +1566,11 @@ async fn public_routes_are_rate_limited() {
         state.with_public_budget(2, Duration::from_secs(60))
     })
     .await;
+    // Paired beside the routes: an exchange would spend the links' budget.
+    let mut pairing = PairingStore::open(&host.dir.path().join("browser.db")).unwrap();
+    let code = pairing.mint_code(now_ms()).unwrap();
+    let (secret, _) = pairing.exchange(&code, now_ms()).unwrap().unwrap();
+    let cookie = format!("bosco_session={secret}");
     assert_eq!(
         host.get("/api/v1/health", &[]).await.status(),
         StatusCode::OK
@@ -1646,10 +1592,7 @@ async fn public_routes_are_rate_limited() {
         assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
     }
     // Authenticated reads have no public budget.
-    let bearer = format!("Bearer {TOKEN}");
-    let tasks = host
-        .get("/api/v1/tasks", &[("authorization", &bearer)])
-        .await;
+    let tasks = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
     assert_eq!(tasks.status(), StatusCode::OK);
 }
 
@@ -1690,18 +1633,15 @@ const WORKFLOW_ROUTES: [&str; 4] = [
 ];
 
 #[tokio::test]
-async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer() {
+async fn workflows_and_runs_are_read_by_a_paired_browser() {
     let host = Host::new().await;
     for path in WORKFLOW_ROUTES {
         let unpaired = host.get(path, &[]).await;
         assert_problem(unpaired, StatusCode::UNAUTHORIZED, "unauthenticated").await;
     }
-    let bearer = format!("Bearer {TOKEN}");
     let cookie = host.pair().await;
-    for credential in [
-        ("authorization", bearer.as_str()),
-        ("cookie", cookie.as_str()),
-    ] {
+    {
+        let credential = ("cookie", cookie.as_str());
         let mut bodies = Vec::new();
         for path in WORKFLOW_ROUTES {
             let response = host.get(path, &[credential]).await;
@@ -1781,10 +1721,10 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
 }
 
 // Given the seeded demo workflows and one the owner approved from its question
-// When the owner, the bearer and an unpaired caller read a workflow's stored definition, and
+// When the owner and an unpaired caller read a workflow's stored definition, and
 //   the list and detail are read
 // Then the owner gets the stored JSON object, its persona and active version for both; the
-//   bearer gets 403 owner_only and the unpaired caller 401; an unknown workflow is 404; the list
+//   unpaired caller 401; an unknown workflow is 404; the list
 //   and detail carry the persona but never the definition
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_a_workflows_stored_definition() {
@@ -1814,13 +1754,6 @@ async fn the_owner_reads_a_workflows_stored_definition() {
             (&read["persona"], &read["version"]),
             (&json!("budget"), &json!(1))
         );
-        let bearer = format!("Bearer {TOKEN}");
-        assert_problem(
-            host.get(&path, &[("authorization", bearer.as_str())]).await,
-            StatusCode::FORBIDDEN,
-            "owner_only",
-        )
-        .await;
         assert_problem(
             host.get(&path, &[]).await,
             StatusCode::UNAUTHORIZED,
@@ -1964,8 +1897,8 @@ async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
 }
 
 // Given a workflow approved at version 1 and modified to version 2
-// When the history is read with the cookie, the bearer and no credential
-// Then the owner and the bearer get the versions newest first with the active one, hash, base and
+// When the history is read with the cookie and with no credential
+// Then the owner gets the versions newest first with the active one, hash, base and
 //   proposal state and never a definition; an unpaired caller gets 401 and an unknown workflow 404
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
@@ -1981,11 +1914,8 @@ async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
         approve(&host, &owner, &proposed).await;
     }
     let path = "/api/v1/workflows/matin/versions";
-    let bearer = format!("Bearer {TOKEN}");
-    for headers in [
-        vec![("cookie", cookie.as_str())],
-        vec![("authorization", bearer.as_str())],
-    ] {
+    {
+        let headers = [("cookie", cookie.as_str())];
         let response = host.get(path, &headers).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -2053,7 +1983,7 @@ async fn approve(host: &Host, owner: &[(&str, &str)], id: &str) {
 // When the owner asks to return to versions that do not exist, to the active one, with malformed
 //   bodies, without the owner's credentials, and then to version 1
 // Then 404 (workflow or version), 409 already_active and 400 malformed change nothing, the
-//   bearer, a missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
+//   missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
 //   the proposal of version 3 based on 2, which activates nothing until accepted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_proposes_a_return_to_an_earlier_version() {
@@ -2114,15 +2044,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version() {
         )
         .await;
     }
-    let bearer = format!("Bearer {TOKEN}");
     let body = r#"{"version":1}"#;
-    assert_problem(
-        host.send("POST", path, body, &[("authorization", bearer.as_str())])
-            .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     assert_problem(
         host.send("POST", path, body, &[]).await,
         StatusCode::UNAUTHORIZED,
@@ -2264,7 +2186,6 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
     let host = Host::new().await;
     let cookie = host.pair().await;
     let path = "/api/v1/tasks/demo-task-edf/done";
-    let bearer = format!("Bearer {TOKEN}");
     let owner = |extra: &'static [(&'static str, &'static str)]| {
         let mut headers = vec![
             ("cookie", cookie.as_str()),
@@ -2283,17 +2204,6 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
             "",
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
-        ),
-        (
-            vec![
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-                ("if-match", "\"0\""),
-            ],
-            "",
-            StatusCode::FORBIDDEN,
-            "owner_only",
         ),
         (
             vec![
@@ -2413,24 +2323,12 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
     .unwrap();
     drop(db);
     let path = "/api/v1/tasks/relaunch-failed/relaunch";
-    let bearer = format!("Bearer {TOKEN}");
     for (headers, body, status, code) in [
         (
             vec![("if-match", "\"2\"")],
             "",
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
-        ),
-        (
-            vec![
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-                ("if-match", "\"2\""),
-            ],
-            "",
-            StatusCode::FORBIDDEN,
-            "owner_only",
         ),
         (
             vec![
@@ -2601,19 +2499,6 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     let path = format!("/api/v1/tasks/{id}");
     let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
     let enter = r#"{"state":"waiting","waiting_for":"  Delivery confirmation  "}"#;
-    let bearer = format!("Bearer {TOKEN}");
-    assert_problem(
-        host.send(
-            "PATCH",
-            &path,
-            enter,
-            &[("authorization", &bearer), ("if-match", "\"0\"")],
-        )
-        .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     for body in [
         r#"{"state":"waiting","waiting_for":"   "}"#,
         r#"{"state":"waiting"}"#,
@@ -2673,14 +2558,9 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     drop(app);
     engine.close();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-    let state = HostState::new(
-        engine.clone(),
-        dir.path().join("browser.db"),
-        TOKEN.into(),
-        &config(None),
-    )
-    .unwrap()
-    .with_bosco_dirs(&host_dirs(dir.path()));
+    let state = HostState::new(engine.clone(), dir.path().join("browser.db"), &config(None))
+        .unwrap()
+        .with_bosco_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state),
         dir,
@@ -2911,8 +2791,7 @@ async fn the_owner_finishes_a_workflow_wait_by_post_done() {
 }
 
 // Given a paired browser
-// When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
-//   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old
+// When the owner creates a task (with a creator, a state or an unknown persona, without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old
 //   revision, to running, and a demo task that is not ordinary-editable
 // Then only the paired owner creates, a task to do with the owner as creator; a forged creator
 //   or state is malformed; each edit bumps the ETag once; a stale edit is 412, running is 422,
@@ -2942,23 +2821,6 @@ async fn the_owner_creates_and_edits_a_task() {
         };
     let new = json!({"title": "Acheter du lait", "category": "courses",
                      "assignee": "persona:shopper", "due_at": "2099-01-02"});
-    let bearer = format!("Bearer {TOKEN}");
-    assert_problem(
-        send(
-            "POST",
-            "/api/v1/tasks".into(),
-            new.clone(),
-            vec![
-                ("authorization", bearer.clone()),
-                ("x-bosco-request", "1".into()),
-                ("origin", ORIGIN.into()),
-            ],
-        )
-        .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     assert_problem(
         send(
             "POST",
@@ -3020,7 +2882,7 @@ async fn the_owner_creates_and_edits_a_task() {
             "GET",
             &format!("/api/v1/tasks/{id}"),
             "",
-            &[("authorization", &bearer)],
+            &[("cookie", cookie.as_str())],
         )
         .await;
     assert_eq!(read.status(), StatusCode::OK);
@@ -3155,8 +3017,7 @@ fn pending() -> (String, Option<String>, Option<String>) {
 }
 
 // Given an open proposal and a paired browser
-// When the owner answers without the owner's credentials (a bearer beside a valid cookie
-//   included), the CSRF header or one allowed Origin, with a malformed, unknown-field or
+// When the owner answers without the owner's credentials, the CSRF header or one allowed Origin, with a malformed, unknown-field or
 //   duplicate-field body, a choice the proposal does not offer, or another version than the one
 //   shown, then accepts, then accepts again
 // Then only the paired owner's answer on the shown version accepts it, once, with the workflow
@@ -3168,7 +3029,6 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     let cookie = host.pair().await;
     let id = host.propose("matin", "dates.hour(now) < 12").await;
     let path = format!("/api/v1/proposals/{id}/answer");
-    let bearer = format!("Bearer {TOKEN}");
     let owner = vec![
         ("cookie", cookie.as_str()),
         ("x-bosco-request", "1"),
@@ -3179,12 +3039,6 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
         .unwrap()
         .to_owned();
     let accept = json!({"shown": shown, "choice": "accept"}).to_string();
-    let with_bearer = vec![
-        ("authorization", bearer.as_str()),
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-bosco-request", "1")];
     let unknown_field =
@@ -3195,7 +3049,6 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
     let refusals: Vec<Refusal> = vec![
         (vec![], &accept, StatusCode::UNAUTHORIZED, "unauthenticated"),
-        (with_bearer, &accept, StatusCode::FORBIDDEN, "owner_only"),
         (no_csrf, &accept, StatusCode::FORBIDDEN, "csrf"),
         (no_origin, &accept, StatusCode::FORBIDDEN, "origin"),
         (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),

@@ -12,7 +12,8 @@ requests land in `develop`.
   HTTP » in Workflows and `/api/v1/sources`. A home of 0.16.1 is read as it is: a persona that still
   lists `source_propose` starts without it; no source is read any more; a workflow that waited for one
   stays readable and never starts again, a run it had already admitted still finishes; a source still
-  waiting for your answer can only be refused. Bosco offers its new role on his persona page.
+  waiting for your answer can only be refused. Bosco's role changes: his page
+  in Personas offers you the new one.
 - Bosco: « quand je termine cette tâche » is no longer a workflow start. A workflow that had it stays
   readable and never starts again; a run it had already admitted still finishes. A task's « Attend »
   fields, and the workflows that look tasks up by them, do not change. The data of 0.16.1 is read as it is.
@@ -23,6 +24,8 @@ requests land in `develop`.
   persona reads that it may have been done; if it makes the same call again in that conversation, Bosco
   asks you, even under « Toujours autoriser ». Until Bosco restarts. A call its server refuses for an
   expired or missing token (HTTP 401/403) ran nothing and counts as not sent.
+- **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
+  rejected it: it says that no answer came.
 
 ## [0.16.1] - 2026-12-30
 

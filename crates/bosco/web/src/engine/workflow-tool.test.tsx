@@ -221,6 +221,30 @@ describe("an MCP tool step on the canvas and in a run", () => {
   })
 })
 
+describe("a read that got no answer, in the history of runs", () => {
+  it("says no answer came, not that the server rejected the call", async () => {
+    Element.prototype.getAnimations ??= () => []
+    window.location.hash = "#workflows/fixture-note"
+    const run: RunDetail = { ...runOf("failed", [], "failed"), failure_cause: "outside_service_unavailable" }
+    run.effects = [{ ...run.effects[0], class: "read", attempt: 2 }]
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.startsWith("/api/v1/workflows?")) return jsonReply({ items: [workflow], watermark: 0 })
+      if (path === "/api/v1/workflows/fixture-note") return jsonReply(workflow)
+      if (path === "/api/v1/workflows/fixture-note/definition") return jsonReply({ definition, persona: "bosco", version: 1 })
+      if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [run], watermark: 0 })
+      if (path === "/api/v1/runs/run") return jsonReply(run)
+      return new Response(null, { status: 404 })
+    }))
+    render(<EngineWorkflows proposals={[]} />)
+    await settle()
+    fireEvent.click(screen.getByRole("tab", { name: "Exécutions" }))
+    await settle()
+    fireEvent.click(document.querySelector('[data-action="run-open"]')!)
+    await waitFor(() => expect(document.querySelector("li[data-effect-state]")?.textContent).toBe("lookup · appel échoué : aucune réponse n’est venue (tentative 2)"))
+  })
+})
+
 describe("the workflow inspector of a tool step", () => {
   it("describes a list of objects rather than printing its raw type", async () => {
     window.location.hash = "#workflows/fixture-note"

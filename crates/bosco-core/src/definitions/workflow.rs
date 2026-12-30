@@ -660,8 +660,26 @@ impl Workflow {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::Workflow;
+    use super::*;
+    use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
+
+    /// The fields, or the variants, `T` takes, as its refusal of an unknown one lists them.
+    pub(crate) fn taken<T: DeserializeOwned>() -> String {
+        let refused = serde_json::from_value::<T>(json!({ "?": 0 }))
+            .err()
+            .unwrap();
+        let listed = refused
+            .to_string()
+            .split_once("expected ")
+            .unwrap()
+            .1
+            .to_owned();
+        listed
+            .replace("one of ", "")
+            .replace("` or `", " ")
+            .replace(['`', ','], "")
+    }
 
     /// A readable workflow definition holding `steps`.
     pub(crate) fn document(steps: Value) -> Value {
@@ -682,5 +700,56 @@ pub(crate) mod tests {
         }}]));
         let error = Workflow::read(&definition).unwrap_err();
         assert!(error.message.contains("timeout_s"), "{error:?}");
+    }
+
+    /// The proposal sheet (`crates/bosco/web/src/engine/proposed-definition.tsx`) puts each of these
+    /// into words and quotes nothing else: give a new one its words there, then add it here.
+    #[test]
+    fn a_workflow_takes_only_what_the_proposal_sheet_says() {
+        for (taken, said) in [
+            (
+                taken::<Workflow>(),
+                "lang kind id persona mode sensitivity ask_on_telegram inputs callable subscribe limits outputs steps",
+            ),
+            (taken::<Callable>(), "description input allow pin"),
+            (
+                taken::<Subscription>(),
+                "event at task_id revision expression timezone catch_up",
+            ),
+            (
+                taken::<StepKind>(),
+                "decide loop ask tool agent transform task find_tasks seen output call schedule",
+            ),
+            (taken::<Branch>(), "if then else"),
+            (taken::<Decide>(), "question arguments answers"),
+            (taken::<Loop>(), "over max as do"),
+            (
+                taken::<Ask>(),
+                "context options choose on_answer on_refused",
+            ),
+            (
+                taken::<Tool>(),
+                "native server name access takes arguments result text",
+            ),
+            (
+                taken::<Agent>(),
+                "goal arguments tools max_turns max_output_tokens timeout_s result",
+            ),
+            (taken::<Transform>(), "program arguments result limits"),
+            (
+                taken::<WrittenTask>(),
+                "create find update state revision result",
+            ),
+            (
+                taken::<Create>(),
+                "assignee title category data waiting_for after start send_result",
+            ),
+            (taken::<Criteria>(), "state assignee category waiting_for"),
+            (taken::<Seen>(), "set key mode"),
+            (taken::<Call>(), "workflow arguments"),
+            (taken::<Schedule>(), "in_minutes at"),
+        ] {
+            assert_eq!(taken, said);
+        }
     }
 }

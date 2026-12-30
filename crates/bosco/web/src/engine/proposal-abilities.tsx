@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, callableContract, decisions, proposedSource, taskWaits, undescribed, type AgentAsk, type Reading, type Step } from "./definition"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, callableContract, decisions, proposedSource, taskWaits, type AgentAsk, type Reading, type Step } from "./definition"
 import { typo, words } from "../display/values"
 import { plural } from "../ui"
 import { loopTotals } from "./loop-words"
@@ -99,8 +99,7 @@ function abilities(reading: Reading): Ability[] {
   if (steps.some(({ tool }) => tool?.server && !appInServer(tool.server))) add("unknown", PlugIcon, "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.")
   if (asks.size) add("replay", RobotIcon, "Une étape de persona interrompue avant d’enregistrer sa réponse peut être refaite, et facturée de nouveau.")
   if (asks.size || models.size) add("cost", GaugeIcon, "Ses appels à un modèle peuvent être facturés.")
-  // Nothing is claimed absent when a part of the definition is one this page cannot read.
-  const acts = steps.some((step) => step.tool || step.agent || step.decide || step.call) || waits.autoStarts.length > 0 || undescribed(definition).length > 0
+  const acts = steps.some((step) => step.tool || step.agent || step.decide || step.call) || waits.autoStarts.length > 0
   if (!acts && steps.length) add("none", ProhibitIcon, "N’appelle aucun outil et n’interroge aucun modèle.")
   const contract = callableContract(definition), before = change.base_definition ? callableContract(reading.base) : undefined
   if (contract) add("callable", LightningIcon, `Peut être lancé par ${list(contract.allow.map(nameOf), "ou")}${contract.pin.length ? ` ; ${list(contract.pin.map(nameOf))} ${contract.pin.length > 1 ? "l’ont" : "l’a"} comme outil direct` : ""}.`)

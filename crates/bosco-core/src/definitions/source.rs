@@ -201,3 +201,19 @@ pub fn validate(document: &Value) -> Vec<Diagnostic> {
     }
     errors
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::definitions::workflow::tests::taken;
+
+    /// As for a workflow: the proposal sheet puts each of these into words.
+    #[test]
+    fn a_source_takes_only_what_the_proposal_sheet_says() {
+        assert_eq!(
+            taken::<Source>(),
+            "lang kind id description schedule fetch program event"
+        );
+        assert_eq!(taken::<Fetch>(), "url");
+    }
+}

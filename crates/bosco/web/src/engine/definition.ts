@@ -5,7 +5,6 @@
 import type { ProposedChange } from "./api"
 import { armsOf, type ObjectValue } from "./workflow-graph"
 import { textCall } from "./workflow-tool-text"
-import { objectValue } from "../json"
 
 export type Expressions = Record<string, string>
 /** The JSON Schema subset of a declared result. */
@@ -68,38 +67,6 @@ export const readDefinitions = ({ change }: Pick<Offered, "change">): Reading =>
   change: change!, proposed: parseDefinition(change!.definition),
   base: change!.base_definition ? parseDefinition(change!.base_definition) : null,
 })
-
-/** The parts of a definition this page puts into words, by where they stand. */
-const DESCRIBED: Record<string, string> = {
-  workflow: "lang kind id persona mode sensitivity ask_on_telegram inputs callable subscribe limits outputs steps",
-  source: "lang kind id description schedule fetch program event", fetch: "url",
-  subscribe: "event at task_id revision expression timezone catch_up", callable: "description input allow pin",
-  step: "id model if then else decide loop ask tool agent transform task find_tasks seen output call schedule",
-  decide: "question arguments answers", loop: "over max as do", ask: "context options choose on_answer on_refused",
-  tool: "native server name access takes arguments result text", agent: "goal arguments tools max_turns max_output_tokens timeout_s result",
-  transform: "program arguments result limits", task: "create find update state revision result",
-  create: "assignee title category data waiting_for after start send_result", find_tasks: "state assignee category waiting_for none one several",
-  seen: "set key mode", call: "workflow arguments", schedule: "in_minutes at",
-}
-
-/** What a definition holds that this page has no words for: where it stands, and as it is written. */
-export function undescribed({ root, steps }: Definition): [string, string][] {
-  const found: [string, string][] = []
-  const look = (where: string, value: unknown, part: string) => {
-    const known = DESCRIBED[part].split(" ")
-    for (const [key, inner] of Object.entries(objectValue(value) ?? {})) if (!known.includes(key)) found.push([where + key, JSON.stringify(inner)])
-  }
-  look("", root, root.kind === "source" ? "source" : "workflow")
-  look("fetch.", root.fetch, "fetch")
-  look("callable.", root.callable, "callable")
-  for (const subscription of root.subscribe ?? []) look("subscribe.", subscription, "subscribe")
-  for (const step of steps) {
-    look(`${step.id}.`, step, "step")
-    for (const [kind, inner] of Object.entries(step)) if (Object.hasOwn(DESCRIBED, kind)) look(`${step.id}.${kind}.`, inner, kind)
-    look(`${step.id}.task.create.`, step.task?.create, "create")
-  }
-  return found
-}
 
 const schemaFields = (schema: Schema): [string, string][] => Object.entries(schema.properties ?? {})
   .map(([name, field]) => [name, `${schemaText(field)}${schema.required?.includes(name) ? "" : ", facultatif"}`])

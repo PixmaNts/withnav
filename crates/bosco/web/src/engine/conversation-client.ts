@@ -307,11 +307,11 @@ export type PersonaUpdate = {
   rights: { tool: string; words: string }[]
   role: { edited: boolean; current: string; proposed: string; digest: string } | null
 }
-const updatesOf = (b: { updates?: PersonaUpdate[] }) => (Array.isArray(b?.updates) ? b.updates : [])
+const updatesOf = (b: { updates: PersonaUpdate[] }) => b.updates
 export const personaUpdates = (onUnauthorized: () => void) =>
-  ask<{ updates?: PersonaUpdate[] }>("GET", "/api/v1/persona-updates").then(updatesOf, signedOut(onUnauthorized))
+  ask<{ updates: PersonaUpdate[] }>("GET", "/api/v1/persona-updates").then(updatesOf, signedOut(onUnauthorized))
 export const answerPersonaUpdate = (persona: string, answer: { revision: string; take: boolean; tools?: string[]; role?: string }, onUnauthorized: () => void) =>
-  act<{ updates?: PersonaUpdate[] }>("POST", `${personaPath(persona)}/update`, answer).then(updatesOf, signedOut(onUnauthorized))
+  act<{ updates: PersonaUpdate[] }>("POST", `${personaPath(persona)}/update`, answer).then(updatesOf, signedOut(onUnauthorized))
 
 /** The models a conversation of `persona`, and so its definition, may name. */
 export const personaModels = (persona: string, onUnauthorized: () => void) =>

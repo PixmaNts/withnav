@@ -1028,9 +1028,6 @@ function agentsReadable(definition: Definition | null) {
 /** Whether the owner can finish `t` from this page: a task to do or blocked (the server refuses any other state). */
 export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "blocked"
 
-/** A terminal task state: done, failure or cancelled. */
-export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
-
 type KindRef = { kind: string; version: number }
 export type WorkflowItem = {
   id: string

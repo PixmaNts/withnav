@@ -42,7 +42,7 @@ type Entry =
   | { status: "ready"; view: DefinitionView; base: Draft; draft: Draft; notice: Notice | null; saving: boolean }
 
 type Notice =
-  | { kind: "saved"; at: Date; now: DraftField[]; next: DraftField[]; refused: NotInService[] }
+  | { kind: "saved"; at: Date; now: DraftField[]; next: DraftField[]; refused: NotInService[]; offers: string }
   | { kind: "changed" }
   | { kind: "unknown" }
   | { kind: "invalid"; field: string; message: string }
@@ -65,6 +65,8 @@ const store = {
 const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
 const has = (d: Draft, tool: string) => Object.values(d.groups).some((g) => g.granted.includes(tool))
 const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
+/** How an edit still on screen is named: after a lost answer the file may hold it. */
+const unsavedFr = (e: Entry | undefined) => (e?.status === "ready" && e.notice?.kind === "unknown" ? "Enregistrement à vérifier" : "Modifications non enregistrées")
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -83,7 +85,9 @@ async function load(id: string, onUnauthorized: () => void) {
     // An unsaved draft stays as it is, on the revision it was made on: reading again never overwrites the owner's work.
     if (kept?.status === "ready" && changed(kept.base, kept.draft).length > 0) return
     const base = draftOf(view)
-    store.set(id, { status: "ready", view, base, draft: base, notice: null, saving: false })
+    // A save's confirmation outlives the reading it sets off, as long as the file is the one it saved.
+    const notice = kept?.status === "ready" && kept.notice?.kind === "saved" && kept.view.revision === view.revision ? kept.notice : null
+    store.set(id, { status: "ready", view, base, draft: base, notice, saving: false })
   } catch (e) {
     if (entries.get(id)?.status !== "ready") store.set(id, { status: "error", error: readError(e) })
   }
@@ -229,7 +233,7 @@ function RosterItem({ id, current, paused }: { id: string; current: boolean; pau
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex items-center gap-1.5">
           <span className="font-semibold">{nameOf(id)}</span>
-          {dirty && <><span aria-hidden title="Modifications non enregistrées" className="size-1.5 rounded-full bg-warn" /><span className="sr-only">, modifications non enregistrées</span></>}
+          {dirty && <><span aria-hidden title={unsavedFr(e)} className="size-1.5 rounded-full bg-warn" /><span className="sr-only">, {unsavedFr(e).toLowerCase()}</span></>}
         </span>
         {view && (
           <span className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-muted-foreground">
@@ -381,14 +385,16 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       setName(persona, saved.name)
       onRenamed()
       // Saved after « Choisir »: what he left unticked is declined, not asked again.
+      let offers = ""
       if (chosen) {
         forgetChosen(persona)
         const left = chosen.tools.filter((n) => !saved.tools.some((g) => g.tools.some((t) => t.name === n && t.granted)))
-        if (left.length > 0) await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: left }, onUnauthorized).catch(() => {})
+        if (left.length > 0) await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: left }, onUnauthorized)
+          .catch(() => { offers = "Le refus des droits non cochés n’est pas confirmé : s’ils vous sont proposés de nouveau, répondez « Non merci »." })
         window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: persona }))
       }
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
-        notice: { kind: "saved", at: new Date(), now: saved.applied?.now ?? [], next: saved.applied?.next_message ?? [], refused: saved.not_in_service ?? [] } })
+        notice: { kind: "saved", at: new Date(), now: saved.applied?.now ?? [], next: saved.applied?.next_message ?? [], refused: saved.not_in_service ?? [], offers } })
     } catch (err) {
       const refused = err instanceof EngineError ? err : null
       const why = refused?.fields[0]?.message || message(err)
@@ -400,7 +406,12 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       store.update(persona, (x) => ({ ...x, saving: true, notice: n }))
     }
   }
-  const discard = () => { forgetChosen(persona); store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })) }
+  const discard = () => {
+    forgetChosen(persona)
+    store.update(persona, (x) => ({ ...x, draft: x.base, notice: null }))
+    // After a lost answer the file may hold the edit: what was read before it is not shown as current.
+    if (notice?.kind === "unknown") void load(persona, onUnauthorized)
+  }
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.
     store.update(persona, (x) => ({ ...x, draft: x.base }))
@@ -410,11 +421,11 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   return (
     <article aria-labelledby="pz-name" className="min-w-0 flex-1 px-7 pb-12 @max-[40rem]:px-4">
       {dirty.length > 0 && (
-        <div role="region" aria-label="Modifications non enregistrées"
+        <div role="region" aria-label={unsavedFr(e)}
           className="sticky top-0 z-10 -mx-3.5 flex flex-wrap items-center gap-x-3.5 gap-y-2 rounded-b-xl bg-foreground px-3.5 py-2.5 text-background @max-[40rem]:-mx-4">
           <span className="flex min-w-0 flex-[1_1_14rem] items-center gap-2.5">
             <InfoIcon aria-hidden className="size-4 shrink-0" />
-            <span><strong className="font-semibold">Modifications non enregistrées</strong><span className="opacity-75"> · {capital(fieldsFr(dirty))}</span></span>
+            <span><strong className="font-semibold">{unsavedFr(e)}</strong><span className="opacity-75"> · {capital(fieldsFr(dirty))}</span></span>
           </span>
           <span className="ml-auto flex flex-wrap gap-2 @max-[40rem]:w-full">
             <Button variant="outline" disabled={saving} onClick={discard} className="border-background/45 bg-transparent text-background hover:bg-background/10 hover:text-background @max-[40rem]:min-h-11 @max-[40rem]:flex-1">Abandonner</Button>
@@ -572,6 +583,7 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
       notice.now.length > 0 && `En vigueur : ${fieldsFr(notice.now)}.`,
       notice.next.length > 0 && `En vigueur dès le prochain message, dans les conversations en cours aussi : ${fieldsFr(notice.next)}.`,
       ...notice.refused.map((r) => `Non mis en service${r.server ? ` pour le serveur ${r.server}` : ""} : ${r.why}.${r.kept_former ? " L’ancienne connexion reste en service." : ""}`),
+      notice.offers,
     ].filter(Boolean)
     return (
       <p role="status" className="m-0 flex items-start gap-2 rounded-lg bg-tint px-3 py-2 text-meta text-accent-text">

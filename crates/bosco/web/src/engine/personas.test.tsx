@@ -631,6 +631,19 @@ describe("Personas", () => {
     expect(screen.getByText(/Enregistré à/)).toBeTruthy()
   })
 
+  it("says the unticked rights may not have been declined when that answer is lost after « Choisir »", async () => {
+    const rights = [{ tool: "ask", words: "poser une question" }, { tool: "task", words: "lancer un sous-agent" }]
+    host({ override: (c) => (c.path === "/api/v1/persona-updates" ? { status: 200, body: { updates: [{ persona: "shopper", revision: "sha256:shopper-1", maybe_removed: false, rights, role: null }] } }
+      : c.path === "/api/v1/personas/shopper/update" ? { status: 502 } : undefined) })
+    await open("personas/shopper")
+    fireEvent.click(await screen.findByRole("button", { name: "Choisir" }))
+    await settle()
+    fireEvent.click(box(group("Agentique"), "task"))
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(screen.getByText(/Enregistré à/).textContent).toMatch(/refus des droits non cochés n’est pas confirmé/)
+  })
+
   it.each([
     ["a gateway answers 502", () => ({ status: 502 })],
     ["the answer is cut", () => { throw new TypeError("Failed to fetch") }],
@@ -645,6 +658,13 @@ describe("Personas", () => {
     expect(said).not.toMatch(/Rien n’a été écrit/)
     expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Aide aux achats")
     expect(screen.getByRole("button", { name: /Relire le fichier/ })).toBeTruthy()
+    // Nothing on the screen calls the edit unsaved, and dropping it reads the file again: it may hold the edit.
+    expect(screen.queryByText(/non enregistrées/i)).toBeNull()
+    const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/v1/personas/shopper/definition").length
+    const before = reads()
+    fireEvent.click(within(screen.getByRole("region", { name: "Enregistrement à vérifier" })).getByRole("button", { name: "Abandonner" }))
+    await settle()
+    expect(reads()).toBe(before + 1)
   })
 
   it("names the refused field, marks its section and keeps the draft", async () => {

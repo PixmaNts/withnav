@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
 import type { AdminPassword } from "../admin-api"
 import { SignInScreen } from "./sign-in"
+import { disconnected } from "../api"
 
 type Call = { method: string; path: string; headers: Record<string, string>; body: unknown }
 type Reply = { status: number; body?: unknown; code?: string; errors?: unknown[] }
@@ -29,10 +30,11 @@ function serve(password: () => unknown, route: (call: Call) => Reply | undefined
   }))
 }
 const signedOut = vi.fn()
+disconnected.subscribe(signedOut)
 const writes = () => calls.filter((call) => call.method !== "GET")
 const open = async () => {
   location.hash = "#administration/connexion"
-  render(<Admin onSignedOut={signedOut} />)
+  render(<Admin />)
   await screen.findByRole("heading", { level: 1, name: "Connexion" })
   await screen.findByRole("heading", { level: 2, name: "E-mail et mot de passe" })
 }
@@ -82,7 +84,7 @@ describe("Administration › Connexion", () => {
 
   it("refuses plain http from its own address, even when the server allows it, and says what to do", async () => {
     serve(() => OFF)
-    render(<SignInScreen onSignedOut={signedOut} address={new URL("http://bosco.example/")} />)
+    render(<SignInScreen address={new URL("http://bosco.example/")} />)
     await screen.findAllByText("Désactivé")
     expect(document.body.textContent).toMatch(/http simple.*en clair.*https.*--public-origin.*Tailscale/)
     expect(document.querySelector("input")).toBeNull()

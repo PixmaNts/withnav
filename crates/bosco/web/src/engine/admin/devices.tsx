@@ -51,7 +51,7 @@ class LinkGone extends Error {}
 type Shown = { id: string; url: string; until: number }
 type Note = { bad: boolean; text: string }
 
-type Props = { onSignedOut: () => void; origin?: string }
+type Props = { origin?: string }
 const SUB = "Les navigateurs qui ont accès à Bosco."
 
 export function DevicesScreen(props: Props) {
@@ -67,7 +67,7 @@ export function DevicesScreen(props: Props) {
  * Administration › Appareils: the browsers paired with Bosco. A new link is shown once, here, until it is
  * used, cancelled or expired: its code is only in this component's memory, and is gone when the screen is left.
  */
-function Devices({ onSignedOut, origin = location.origin }: Props) {
+function Devices({ origin = location.origin }: Props) {
   const [state, setState] = useState<(AdminDevices & { at: number }) | null>(null)
   const [shown, setShown] = useState<Shown | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -82,9 +82,8 @@ function Devices({ onSignedOut, origin = location.origin }: Props) {
 
   /** `before` is what the owner must still read when the list, read after it, fails too. */
   const failed = useCallback((error: unknown, prefix: string, before?: string) => {
-    if (error instanceof EngineError && error.status === 401) onSignedOut()
-    else setNote({ bad: true, text: `${before ? `${before} ` : ""}${prefix} : ${describe(error)}` })
-  }, [onSignedOut])
+    setNote({ bad: true, text: `${before ? `${before} ` : ""}${prefix} : ${describe(error)}` })
+  }, [])
 
   const read = useCallback(async (before?: string) => {
     // A list asked for before the link existed does not say that it was used.

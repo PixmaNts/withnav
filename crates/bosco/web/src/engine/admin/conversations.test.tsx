@@ -32,7 +32,7 @@ function serve(state: unknown, route: (call: Call) => Reply | undefined = () => 
 
 const writes = () => calls.filter((call) => call.method !== "GET")
 const open = async () => {
-  render(<ConversationSettings onSignedOut={() => {}} onDirty={() => {}} />)
+  render(<ConversationSettings onDirty={() => {}} />)
   await screen.findByLabelText(/Relecture des autorisations/)
 }
 const field = (label: RegExp) => screen.getByLabelText(label) as HTMLSelectElement & HTMLInputElement

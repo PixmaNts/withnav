@@ -42,7 +42,7 @@ const writes = () => calls.filter((call) => call.method !== "GET")
 const dirty = vi.fn()
 const saved = vi.fn()
 const open = async () => {
-  render(<BackupList onSignedOut={() => {}} onDirty={dirty} onSaved={saved} />)
+  render(<BackupList onDirty={dirty} onSaved={saved} />)
   await screen.findByText(/\/home\/x\/backups$/)
 }
 const click = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }))

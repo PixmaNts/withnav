@@ -53,8 +53,7 @@ const CLEARED = "Autre forum : les sujets de l’ancien ont été retirés, leur
  * and the detection of who wrote to the bot. A detected sender becomes the owner only through the owner's click, and
  * even then nothing is written before « Enregistrer Telegram ».
  */
-export function TelegramSetup({ onSignedOut, onDirty }: {
-  onSignedOut: () => void
+export function TelegramSetup({ onDirty }: {
   onDirty: (dirty: boolean) => void
 }) {
   const [state, setState] = useState<AdminTelegramState | null>(null)
@@ -85,10 +84,9 @@ export function TelegramSetup({ onSignedOut, onDirty }: {
       setErrors({})
       setSaid(null)
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) return onSignedOut()
       setLoadError(describe(error))
     }
-  }, [onSignedOut])
+  }, [])
 
   useEffect(() => { void read() }, [read])
 
@@ -108,7 +106,6 @@ export function TelegramSetup({ onSignedOut, onDirty }: {
     try {
       await action()
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) return onSignedOut()
       if (error instanceof EngineError && error.code === "settings_changed") setConflict(true)
       else if (error instanceof EngineError && error.fields.length > 0) {
         const placed: Record<string, string> = {}

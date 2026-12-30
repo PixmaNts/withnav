@@ -97,7 +97,7 @@ it("décrit une liste de textes dans l’inspecteur de la transformation", async
     if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
     return new Response(null, { status: 404 })
   }))
-  render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+  render(<EngineWorkflows proposals={[]} />)
   await settle()
   await waitFor(() => expect(document.querySelector('[data-step-id="shape"]')).toBeTruthy())
   fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))

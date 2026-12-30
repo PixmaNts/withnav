@@ -36,7 +36,7 @@ const REVIEW_CONSEQUENCE: Record<string, string> = {
  * Conversations: the settings of `config.json` a conversation reads when it starts. A setting left
  * at its default is removed from the file. Turning the review on or off asks for a confirmation.
  */
-export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: () => void; onDirty: (dirty: boolean) => void }) {
+export function ConversationSettings({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   const [state, setState] = useState<ConversationSettingsState | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [confirmed, setConfirmed] = useState(false)
@@ -58,10 +58,9 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
     try {
       adopt(await getConversationSettings())
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` })
+      setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` })
     }
-  }, [adopt, onSignedOut])
+  }, [adopt])
 
   useEffect(() => { void read() }, [read])
 
@@ -104,10 +103,6 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
       }))
       setNote({ bad: false, text: "Enregistré. S’applique aux conversations ouvertes ou reprises à partir de maintenant." })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.unknown) {
         setMoved(true)
         setNote({ bad: true, text: "Issue inconnue : la réponse s’est perdue, l’enregistrement a peut-être eu lieu. Rechargez pour voir la valeur en place." })

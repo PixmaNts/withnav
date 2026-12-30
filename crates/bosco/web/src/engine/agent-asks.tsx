@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import { listQuestions, type OwnerQuestion } from "../apps/client"
 import { OutcomeLine, type Outcome } from "./proposed-definition"
 import { QuestionRow } from "./question"
-import { EngineError, reasonOf, type AgentDecision, type EngineTaskDetail } from "./api"
+import { reasonOf, type AgentDecision, type EngineTaskDetail } from "./api"
 
 /** A question appears on the page this soon after the agent asks it. */
 const POLL_MS = 4_000
@@ -20,7 +20,7 @@ function decisionsOf(task: EngineTaskDetail, live: AgentDecision[]): Omit<AgentD
 const decidedFr = (d: Omit<AgentDecision, "task_id">) => d.allowed ? "Vous avez autorisé" : d.by === "vous" ? "Refusé · vous" : `Sans accord · ${d.by}`
 
 /** The permission questions of an outside agent's work, on its task's page, and what was answered. */
-export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: EngineTaskDetail; onAnswered: () => void; onSignedOut: () => void }) {
+export function AgentAsksPanel({ task, onAnswered }: { task: EngineTaskDetail; onAnswered: () => void }) {
   const [read, setRead] = useState<{ asks: OwnerQuestion[]; decided: AgentDecision[] }>({ asks: [], decided: [] })
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const [unread, setUnread] = useState<string | null>(null)
@@ -33,10 +33,9 @@ export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: Engine
       setLoaded(true)
       setUnread(null)
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) onSignedOut()
-      else setUnread(reasonOf(e))
+      setUnread(reasonOf(e))
     }
-  }, [task.id, onSignedOut])
+  }, [task.id])
   useEffect(() => {
     if (!running) return
     void load()

@@ -54,7 +54,7 @@ const WITH_JEV = {
 
 async function open(state: unknown, route: (call: Call) => Reply | undefined = () => undefined) {
   serve((call) => route(call) ?? (call.path === "/api/v1/admin" ? { status: 200, body: state } : undefined))
-  render(<Admin onSignedOut={() => {}} />)
+  render(<Admin />)
   await screen.findByText("Passerelle")
   fireEvent.click(within(screen.getByRole("navigation", { name: "Administration" })).getByRole("button", { name: /^Rôles/ }))
 }

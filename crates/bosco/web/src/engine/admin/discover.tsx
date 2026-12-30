@@ -6,7 +6,6 @@ import { Seg } from "@/components/seg"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Loading, Pill, plural } from "../../ui"
-import { EngineError } from "../api"
 import { discoverModels, type AdminDiscoveredModel, type AdminDiscovery, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
 import { Banner, ConsumerLinks, EmptyState, SELECT, type Notify } from "./parts"
 import { lacksKey, API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands, tooManyModels, usedAs, usedBy, goneModels, namedBy } from "./shared"
@@ -28,7 +27,6 @@ export type DiscoverProps = {
   initialProvider: string
   replace: (next: ModelDraft[]) => void
   notify: Notify
-  onSignedOut: () => void
   goRoles: () => void
   goProviders: () => void
   /** Leaves this view for the list of the declared models of one connection. */
@@ -65,7 +63,7 @@ export function announcedLine(model: AdminDiscoveredModel | undefined) {
 }
 
 export function Discover(props: DiscoverProps) {
-  const { models, providers, state, busy, replace, notify, onSignedOut, goRoles, goProviders, seeSelection } = props
+  const { models, providers, state, busy, replace, notify, goRoles, goProviders, seeSelection } = props
   const choices = providers.filter((provider) => provider.id.trim())
   const [pid, setPid] = useState(() => (choices.some((provider) => provider.id.trim() === props.initialProvider) ? props.initialProvider : choices[0]?.id.trim() ?? ""))
   const [listings, setListings] = useState<Record<string, Listing>>({})
@@ -89,10 +87,6 @@ export function Discover(props: DiscoverProps) {
       setListings((current) => ({ ...current, [id]: { data, loading: false } }))
       if (refreshed) setDiff({ provider: id, added: data.models.length > 1 && data.new.length === data.models.length ? 0 : data.new.length, gone: data.gone.length })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       setListings((current) => ({ ...current, [id]: { data: current[id]?.data, failure: `Découverte impossible : ${explain(error).text}`, loading: false } }))
     }
   }

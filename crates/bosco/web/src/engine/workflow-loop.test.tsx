@@ -193,7 +193,7 @@ describe("the graph and the inspector of a loop body", () => {
       if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
       return new Response(null, { status: 404 })
     }))
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="each"]')).toBeTruthy())
     fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))

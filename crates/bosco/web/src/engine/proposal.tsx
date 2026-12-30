@@ -124,12 +124,12 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
 
 /** What its kind lets the owner correct, sent back with his acceptance. */
 function Correction({ view, answer }: { view: ProposalView; answer: (edited: unknown) => Promise<void> }) {
-  const personas = usePersonaIds(() => {})
+  const personas = usePersonaIds()
   return (
     <div className="@container -mx-4 min-w-0">
       {view.kind === "outside_agent" ? (
         <div className="px-4">
-          <AgentForm initial={view.edit as AcpDeclared} label={view.summary} busy={false} onUnauthorized={() => {}} onSave={(agent) => void answer(agent)} />
+          <AgentForm initial={view.edit as AcpDeclared} label={view.summary} busy={false} onSave={(agent) => void answer(agent)} />
         </div>
       ) : <ScheduledTaskForm personas={personas} initial={view.edit as NewScheduledTask} submitLabel={view.choices[0].label} send={answer} />}
     </div>

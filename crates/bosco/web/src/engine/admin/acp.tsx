@@ -3,7 +3,7 @@ import { ArrowClockwiseIcon, RobotIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Callout, Loading } from "../../ui"
 import { acpRequest, type AcpAgent, type AcpDeclared, type AcpState } from "./acp-api"
-import { EngineError, type Method } from "../api"
+import { type Method } from "../api"
 import { acpRefusal, AgentForm, Argv, FailedTry, LIMITS, triedLine } from "./acp-form"
 import { visible } from "./mcp"
 import { EmptyState, Hint, PageHead, type Notify } from "./parts"
@@ -19,7 +19,7 @@ function modeLine({ mode, tried, failed }: AcpAgent): string {
 }
 
 /** The outside agents (ACP) the owner declares: list, add, edit and try, pause, remove. */
-export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; notify: Notify }) {
+export function AcpScreen({ notify }: { notify: Notify }) {
   const [state, setState] = useState<AcpState>()
   /** The id being edited, `""` for a new one. */
   const [edit, setEdit] = useState<string | null>(null)
@@ -28,9 +28,8 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
   const [busy, setBusy] = useState(false)
 
   const failed = useCallback((e: unknown) => {
-    if (e instanceof EngineError && e.status === 401) onSignedOut()
-    else setError(acpRefusal(e))
-  }, [onSignedOut])
+    setError(acpRefusal(e))
+  }, [])
 
   const load = useCallback(() => {
     setState(undefined)
@@ -54,7 +53,7 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
   }
 
   const form = (agent?: AcpAgent) => (
-    <AgentForm key={agent?.id ?? ""} initial={agent ?? BLANK} existing={agent} busy={busy} onUnauthorized={onSignedOut}
+    <AgentForm key={agent?.id ?? ""} initial={agent ?? BLANK} existing={agent} busy={busy}
       label={agent ? `Modifier ${agent.id}` : "Nouvel agent extérieur"}
       onSave={(declared) => void send(agent ? "PUT" : "POST", agent?.id, {
         agent: { id: declared.id, name: declared.name, command: declared.command, folder: declared.folder, env: declared.env, mode: declared.mode },

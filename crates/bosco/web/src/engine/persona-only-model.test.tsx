@@ -16,7 +16,7 @@ describe("« N’utiliser que ce modèle »", () => {
         return sent.length === 1 ? refused() : answer(200, { ok: true })
       }))
       const confirm = vi.fn(async (_words: string) => yes)
-      const client = boscoSessionClient("budget", () => {}, undefined, undefined, undefined, confirm)
+      const client = boscoSessionClient("budget", undefined, undefined, undefined, confirm)
       const chosen = client.selectModel("s1", "b/two")
       if (yes) await chosen
       else await expect(chosen).rejects.toThrow("Le modèle n’a pas été changé.")

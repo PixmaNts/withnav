@@ -2,14 +2,14 @@ import { useCallback, useEffect, useState } from "react"
 import { PauseIcon, PlayIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, getWorkflowPause, reasonOf, setWorkflowPaused, type WorkflowPauseState } from "./api"
+import { getWorkflowPause, reasonOf, setWorkflowPaused, type WorkflowPauseState } from "./api"
 import { dateTimeFr } from "./owner-zone"
 
 /**
  * The owner's pause of a workflow: what the gesture does is said before he presses. Pressing twice is the same as once,
  * so a lost answer is simply pressed again.
  */
-export function WorkflowPause({ id, onSignedOut }: { id: string; onSignedOut: () => void }) {
+export function WorkflowPause({ id }: { id: string }) {
   const [state, setState] = useState<WorkflowPauseState | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState("")
@@ -18,10 +18,9 @@ export function WorkflowPause({ id, onSignedOut }: { id: string; onSignedOut: ()
     setBusy(true); setNotice("")
     try { setState(await request()) }
     catch (e) {
-      if (e instanceof EngineError && e.status === 401) onSignedOut()
-      else setNotice(`${failed} : ${reasonOf(e)}.`)
+      setNotice(`${failed} : ${reasonOf(e)}.`)
     } finally { setBusy(false) }
-  }, [onSignedOut])
+  }, [])
   const read = useCallback(() => ask(() => getWorkflowPause(id), "Lecture de la pause échouée"), [ask, id])
   useEffect(() => { void read() }, [read])
 

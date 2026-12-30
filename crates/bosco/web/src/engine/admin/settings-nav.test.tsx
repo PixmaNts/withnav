@@ -49,11 +49,11 @@ describe("the address of a screen", () => {
   it("follows the menu, so that a reload comes back to the same screen", async () => {
     serve()
     for (const [label, address] of [["Modèles", "modeles"], ["Réglages", "reglages"], ["Droits", "droits"], ["Fournisseurs", "fournisseurs"]]) {
-      render(<Admin onSignedOut={() => {}} />)
+      render(<Admin />)
       fireEvent.click(within(await screen.findByRole("navigation", { name: "Administration" })).getByRole("button", { name: label }))
       expect(location.hash).toBe(`#administration/${address}`)
       cleanup()
-      render(<Admin onSignedOut={() => {}} />)
+      render(<Admin />)
       const nav = await screen.findByRole("navigation", { name: "Administration" })
       expect(within(nav).getByRole("button", { name: label }).getAttribute("aria-current")).toBe("page")
       cleanup()
@@ -63,7 +63,7 @@ describe("the address of a screen", () => {
   it("opens the first screen for an address it does not know", async () => {
     serve()
     location.hash = "#administration/reglages"
-    render(<Admin onSignedOut={() => {}} />)
+    render(<Admin />)
     const nav = await screen.findByRole("navigation", { name: "Administration" })
     await follow("#administration/inconnu")
     expect(within(nav).getByRole("button", { name: "Fournisseurs" }).getAttribute("aria-current")).toBe("page")
@@ -73,7 +73,7 @@ describe("the address of a screen", () => {
 describe("finding a setting", () => {
   it("opens every screen of the administration by its own address", async () => {
     serve()
-    render(<Admin onSignedOut={() => {}} />)
+    render(<Admin />)
     const nav = await screen.findByRole("navigation", { name: "Administration" })
     for (const [arg, label] of [["modeles", "Modèles"], ["fournisseurs", "Fournisseurs"], ["secrets", "Secrets"], ["roles", "Rôles"], ["reglages", "Réglages"]]) {
       await follow(`#administration/${arg}`)
@@ -84,7 +84,7 @@ describe("finding a setting", () => {
   it("lists the parts from everyday to rare, each with a real link, and draws them in that order", async () => {
     serve()
     location.hash = "#administration/reglages"
-    render(<Admin onSignedOut={() => {}} />)
+    render(<Admin />)
     const menu = within(await screen.findByRole("navigation", { name: "Sur cette page" }))
     expect(menu.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(PARTS.map(([id]) => `#administration/reglages/${id}`))
     expect([...document.querySelectorAll<HTMLElement>("[data-part]")].map((part) => part.dataset.part)).toEqual(PARTS.map(([id]) => id))
@@ -93,7 +93,7 @@ describe("finding a setting", () => {
   it("opens a part's address on its heading and keeps an unsaved edit while moving between parts", async () => {
     serve()
     location.hash = "#administration/reglages/telegram"
-    render(<Admin onSignedOut={() => {}} />)
+    render(<Admin />)
     await waitFor(() => expect(focused()).toBe("Configurer Telegram"))
     const zone = await screen.findByLabelText("Fuseau horaire", { selector: "select" }) as HTMLSelectElement
     fireEvent.change(zone, { target: { value: "Asia/Tokyo" } })
@@ -112,13 +112,13 @@ describe("finding a setting", () => {
   it("folds the Telegram set-up steps only once a channel is configured", async () => {
     serve()
     location.hash = "#administration/reglages"
-    render(<Admin onSignedOut={() => {}} />)
+    render(<Admin />)
     const steps = (await screen.findByText(/BotFather, envoyez/)).closest("details")
     expect(steps).toBeTruthy()
     expect(steps!.open).toBe(false)
     cleanup()
     serve(false)
-    render(<Admin onSignedOut={() => {}} />)
+    render(<Admin />)
     expect((await screen.findByText(/BotFather, envoyez/)).closest("details")).toBeNull()
   })
 })

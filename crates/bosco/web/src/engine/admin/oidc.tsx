@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Pill } from "../../ui"
-import { EngineError } from "../api"
 import { checkOidc, linkOidc, saveOidc, turnOidcOff, type AdminOidc } from "../admin-api"
 import { Below, PasswordField, described, type TextFieldProps } from "../password-field"
 import { Group } from "./parts"
@@ -91,8 +90,8 @@ function CallbackAddress({ value }: { value: string }) {
  * off. `currentNeeded`: the password is on and this browser has to give it. The secret is sent once and never read back. What an action came to is said here, in sight of its button; `quiet` clears what the
  * screen said before.
  */
-export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut, leave }: {
-  oidc: AdminOidc; safe: boolean; currentNeeded: boolean; read: () => Promise<boolean>; quiet: () => void; onSignedOut: () => void; leave: (url: string) => void
+export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, leave }: {
+  oidc: AdminOidc; safe: boolean; currentNeeded: boolean; read: () => Promise<boolean>; quiet: () => void; leave: (url: string) => void
 }) {
   const { configured, linked, problem } = oidc
   const [note, setNote] = useState<Note | null>(null)
@@ -139,7 +138,7 @@ export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut,
       setTyped({}); setSecret(""); setErrors({}); setAsked(false)
       if (await read()) say({ bad: false, text: done })
     } catch (error) {
-      await answerRefusedChange(error, { fields: FIELD, refused: REFUSED, currentNeeded, read, place: refuse, say, onSignedOut })
+      await answerRefusedChange(error, { fields: FIELD, refused: REFUSED, currentNeeded, read, place: refuse, say })
     } finally {
       sending.current = false
       setBusy(false)
@@ -164,7 +163,6 @@ export function OidcGroup({ oidc, safe, currentNeeded, read, quiet, onSignedOut,
     setChecked(null)
     setBusy(true)
     try { setChecked(await checkOidc(issuer.trim())) } catch (error) {
-      if (error instanceof EngineError && error.status === 401) return onSignedOut()
       say({ bad: true, text: `Vérification impossible : ${describe(error)}` })
     } finally { setBusy(false) }
   }

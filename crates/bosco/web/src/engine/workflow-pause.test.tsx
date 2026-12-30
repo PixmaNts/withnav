@@ -17,7 +17,7 @@ async function mount(...answers: (() => Response)[]) {
     calls.push(`${init?.method ?? "GET"} ${String(input)}`)
     return answers[calls.length - 1]()
   }))
-  render(<WorkflowPause id={ID} onSignedOut={() => {}} />)
+  render(<WorkflowPause id={ID} />)
   await settle()
   return calls
 }

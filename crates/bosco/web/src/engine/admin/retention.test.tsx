@@ -20,7 +20,7 @@ async function open(answer: (put: Put) => Response, first: () => Response = () =
     puts.push(put)
     return answer(put)
   }))
-  render(<RetentionSection onSignedOut={() => {}} notify={notify} onDirty={onDirty} />)
+  render(<RetentionSection notify={notify} onDirty={onDirty} />)
 }
 const days = () => screen.getByLabelText(/Après combien de jours/) as HTMLInputElement
 // jsdom knows no popover, so the open dialog counts as hidden there.

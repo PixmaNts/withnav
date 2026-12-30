@@ -79,7 +79,7 @@ const UNDO_MS = 10 * 60 * 1000
 /** The documents a revision conflict can concern: the page reloads only the one whose save lost its revision. */
 type Doc = "catalogue" | "assignments"
 
-export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
+export function Admin() {
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const { toast, notify } = useToast()
   const [screen, setScreen] = useState<Tab>("providers")
@@ -148,15 +148,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       adopt(state, stale)
       setConflict(null)
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       const message = error instanceof EngineError ? (error.fields[0] ? coded(error.fields[0]) : describe(error)) : describe(error)
       if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${message}) : la vue garde vos modifications en cours.` })
       else setLoad({ status: "error", error: message })
     }
-  }, [adopt, onSignedOut, notify])
+  }, [adopt, notify])
 
   useEffect(() => {
     void read()
@@ -227,10 +223,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       })
       return null
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return null
-      }
       // A moved revision or a lost answer: what is stored now is the only thing to trust.
       if (error instanceof EngineError && ((error.status === 409 && error.code === "settings_changed") || error.unknown)) void read("none")
       return replacementRefusal(error, "apply")
@@ -258,10 +250,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       await read("none")
       notify({ tone: "ok", text: `Remplacement annulé : ${from} reprend ses usages.` })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.status === 404) setReceipt((current) => (current ? { ...current, undoable: false } : current))
       if (error instanceof EngineError && error.unknown) void read("none")
       notify({ tone: "bad", text: replacementRefusal(error, "undo") })
@@ -313,10 +301,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       }
       notify({ tone: "ok", text: "Enregistré : les images, le contexte et les limites d’un modèle valent dès votre prochain message, même dans une conversation ouverte ; le reste, à partir de la prochaine conversation et du prochain run." })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") setConflict("catalogue")
       // A problem the engine names under a connection's address or key variable is written beside that input.
       const known = new Set(providers.flatMap((provider) => [providerFieldPath(provider.id, "base_url"), providerFieldPath(provider.id, "api_key_env")]))
@@ -355,10 +339,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       if (pending) setModels((current) => current.map((entry) => (aliasFor(entry.provider, entry.model) === alias ? accepted(entry) : entry)))
       notify({ tone: "ok", text: "Enregistré : les valeurs acceptées sont écrites." + (pending ? " Vos autres modifications restent à enregistrer." : "") })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") setConflict("catalogue")
       notify({ tone: "bad", text: explain(error, new Set()).text })
     } finally {
@@ -379,10 +359,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       adopt(next, "assignments")
       notify({ tone: "ok", text: "Rôles enregistrés : les prochaines conversations et les prochains runs les utilisent." })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") setConflict("assignments")
       notify({ tone: "bad", text: explain(error).text })
     } finally {
@@ -424,10 +400,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       adopt(await writeAssignments(current.revision, next), "assignments")
       notify({ tone: "ok", text: `Enregistré : ${alias} ${written ? "est déclaré et affecté" : "est affecté"} à ${what}.` })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       const unknown = error instanceof EngineError && error.unknown
       if (unknown || (error instanceof EngineError && error.status === 409 && error.code === "settings_changed")) await read("none")
       if (!written) notify({ tone: "bad", text: explain(error).text })
@@ -450,15 +422,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     try {
       recordTest(id, await testConnection(id))
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       notify({ tone: "bad", text: explain(error).text })
     } finally {
       setTesting((current) => ({ ...current, [id]: false }))
     }
-  }, [recordTest, onSignedOut, notify])
+  }, [recordTest, notify])
 
   if (load.status === "loading") return <div className="mx-auto w-full max-w-7xl" data-screen="admin"><AdminSkeleton /></div>
   if (load.status === "error") {
@@ -527,7 +495,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {panel("providers", (
             <ProvidersScreen
               providers={providers} models={models} state={state} busy={busy} open={openProvider} setOpen={setOpenProvider}
-              replace={editProviders} replaceModels={editModels} notify={notify} onSignedOut={onSignedOut} onCredentials={adoptCredentials}
+              replace={editProviders} replaceModels={editModels} notify={notify} onCredentials={adoptCredentials}
               tests={tests} testing={testing} runTest={(id) => void runTest(id)} recordTest={recordTest}
               redirectConfirmed={redirectConfirmed} confirmRedirect={setRedirectConfirmed}
               problems={problems.providers} fieldErrors={fieldErrors}
@@ -541,7 +509,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {panel("models", (
             <ModelsScreen
               models={models} providers={providers} state={state} busy={busy} selected={selectedModel} setSelected={setSelectedModel} sizing={sizing}
-              replace={editModels} onReplace={setReplacing} acceptCapabilities={(alias, accepted) => void acceptCapabilities(alias, accepted)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify} onSignedOut={onSignedOut}
+              replace={editModels} onReplace={setReplacing} acceptCapabilities={(alias, accepted) => void acceptCapabilities(alias, accepted)} problems={problems.models} filter={modelFilter} setFilter={setModelFilter} notify={notify}
               goRoles={() => go("roles")} goProviders={() => go("providers")}
               onAdd={() => {
                 const provider = modelFilter || providers[0]?.id.trim() || ""
@@ -554,25 +522,25 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             <RolesScreen
               state={state} assignments={assignments} replace={editAssignments}
               goModels={() => go("models")}
-              busy={busy} onReplace={setReplacing} goRoles={() => go("roles")} onSignedOut={onSignedOut}
+              busy={busy} onReplace={setReplacing} goRoles={() => go("roles")}
               declareDecision={(use, provider, model) => void declareDecision(use, provider, model)}
               declareBlocked={catalogueDirty
                 ? "Des modifications non enregistrées dans Fournisseurs ou Modèles : enregistrez-les ou annulez-les d’abord."
                 : assignmentsDirty ? "Des modifications non enregistrées dans Rôles : enregistrez-les ou annulez-les d’abord." : null}
             />
           ))}
-          {panel("secrets", <SecretsScreen onSignedOut={onSignedOut} notify={notify} />)}
+          {panel("secrets", <SecretsScreen notify={notify} />)}
           {/* Read again at each visit: a card answered meanwhile may have saved a rule. */}
-          {screen === "rights" && <RightsScreen onSignedOut={onSignedOut} notify={notify} />}
-          {panel("mcp", <McpScreen onSignedOut={onSignedOut} notify={notify} goSecrets={() => go("secrets")} />)}
-          {panel("acp", <AcpScreen onSignedOut={onSignedOut} notify={notify} />)}
+          {screen === "rights" && <RightsScreen notify={notify} />}
+          {panel("mcp", <McpScreen notify={notify} goSecrets={() => go("secrets")} />)}
+          {panel("acp", <AcpScreen notify={notify} />)}
           {/* Mounted only while shown: leaving the screen forgets the link it displays. */}
-          {screen === "devices" && <DevicesScreen onSignedOut={onSignedOut} />}
+          {screen === "devices" && <DevicesScreen />}
           {/* The same for a password half typed. */}
-          {screen === "sign-in" && <SignInScreen onSignedOut={onSignedOut} />}
+          {screen === "sign-in" && <SignInScreen />}
           {/* Read at each opening: a removal answered elsewhere adds to it. */}
           {screen === "aside" && <AsideScreen />}
-          {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
+          {panel("settings", <SettingsScreen notify={notify} onDirty={setSettingsDirty} />)}
 
           {catalogueDirty && (screen === "providers" || screen === "models") && (
             <SaveBar saving={busy} saveLabel="Enregistrer les fournisseurs et les modèles" discardLabel="Annuler les modifications des fournisseurs et des modèles"
@@ -596,7 +564,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         </div>
       </div>
       {replacing && (
-        <ReplaceDialog key={replacing} alias={replacing} state={state} busy={busy} blocked={assignmentsDirty} onSignedOut={onSignedOut}
+        <ReplaceDialog key={replacing} alias={replacing} state={state} busy={busy} blocked={assignmentsDirty}
           onClose={() => setReplacing(null)} onApply={(to, variant) => replaceModel(replacing, to, variant)} />
       )}
       <Toaster toast={toast} onClose={() => notify(null)} />

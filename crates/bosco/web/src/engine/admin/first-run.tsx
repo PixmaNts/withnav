@@ -45,7 +45,7 @@ const connectedProvider = (state: AdminState) =>
 /** The first step the saved state does not satisfy yet. */
 const firstMissing = (state: AdminState): Step => (!connectedProvider(state) ? 1 : needsFirstRun(state) ? 2 : 3)
 
-export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onDone: () => void }) {
+export function FirstRun({ onDone }: { onDone: () => void }) {
   const [state, setState] = useState<AdminState | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [step, setStep] = useState<Step | null>(null)
@@ -70,11 +70,10 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
       }
     }, (error: unknown) => {
       if (!live) return
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
       else setFailure(explain(error).text)
     })
     return () => { live = false }
-  }, [attempt, onSignedOut])
+  }, [attempt])
 
   const providerId = provider ?? (state ? connectedProvider(state) : undefined) ?? null
   const ready = state !== null && step !== null
@@ -113,10 +112,10 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
               })}
             </ol>
             {step === 1 && (
-              <ProviderStep state={state} onState={setState} connected={opened || provider !== null} onTested={setProvider} onSignedOut={onSignedOut} onNext={() => setStep(2)} />
+              <ProviderStep state={state} onState={setState} connected={opened || provider !== null} onTested={setProvider} onNext={() => setStep(2)} />
             )}
             {step === 2 && providerId && (
-              <ModelStep key={providerId} state={state} providerId={providerId} onState={setState} onSignedOut={onSignedOut} onBack={() => setStep(1)} onNext={() => setStep(3)} />
+              <ModelStep key={providerId} state={state} providerId={providerId} onState={setState} onBack={() => setStep(1)} onNext={() => setStep(3)} />
             )}
             {step === 2 && !providerId && <Callout tone="warn" title="Aucun fournisseur connecté"><p className="m-0">Revenez à l’étape précédente pour en connecter un.</p><Button size="sm" variant="outline" className="mt-2" onClick={() => setStep(1)}>Retour</Button></Callout>}
             {step === 3 && <BoscoStep state={state} onBack={() => setStep(2)} onDone={onDone} />}
@@ -127,16 +126,12 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
   )
 }
 
-type Write = { state: AdminState; onState: (next: AdminState) => void; onSignedOut: () => void }
+type Write = { state: AdminState; onState: (next: AdminState) => void }
 
 /** What a refused or failed call means for the page: a lost session leaves, a moved revision is read again, the rest is said. */
-function useRefusal({ onState, onSignedOut }: Pick<Write, "onState" | "onSignedOut">) {
+function useRefusal({ onState }: Pick<Write, "onState">) {
   const [problem, setProblem] = useState<string | null>(null)
   const fail = async (error: unknown) => {
-    if (error instanceof EngineError && error.status === 401) {
-      onSignedOut()
-      return
-    }
     if (error instanceof EngineError && (error.unknown || (error.status === 409 && error.code === "settings_changed"))) {
       // What is stored now is the only thing to trust: read it again before any retry.
       try { onState(await getAdmin()) } catch { /* the message below already says nothing was confirmed */ }
@@ -146,7 +141,7 @@ function useRefusal({ onState, onSignedOut }: Pick<Write, "onState" | "onSignedO
   return { problem, setProblem, fail }
 }
 
-function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext }: Write & { connected: boolean; onTested: (id: string) => void; onNext: () => void }) {
+function ProviderStep({ state, onState, connected, onTested, onNext }: Write & { connected: boolean; onTested: (id: string) => void; onNext: () => void }) {
   const [presets, setPresets] = useState<{ status: "loading" | "ready" | "failed"; list: AdminPreset[] }>({ status: "loading", list: [] })
   const [picked, setPicked] = useState<AdminPreset | null>(null)
   const [draft, setDraft] = useState<ProviderDraft | null>(null)
@@ -157,7 +152,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
   const [result, setResult] = useState<AdminConnectionTest | null>(null)
   // Whether the last test had a key to send.
   const [keySent, setKeySent] = useState(false)
-  const { problem, setProblem, fail } = useRefusal({ onState, onSignedOut })
+  const { problem, setProblem, fail } = useRefusal({ onState })
 
   useEffect(() => {
     let live = true
@@ -165,12 +160,11 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
       (list) => { if (live) setPresets({ status: "ready", list }) },
       (error: unknown) => {
         if (!live) return
-        if (error instanceof EngineError && error.status === 401) onSignedOut()
         else setPresets({ status: "failed", list: [] })
       },
     )
     return () => { live = false }
-  }, [onSignedOut])
+  }, [])
 
   // A saved connection that holds no key yet is the one an earlier visit left half-done: the preset reuses its id.
   const taken = useMemo(() => new Set(Object.keys(state.catalogue.providers).filter((id) => state.credentials[id] !== "missing")), [state])
@@ -332,7 +326,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
   )
 }
 
-function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: Write & { providerId: string; onBack: () => void; onNext: () => void }) {
+function ModelStep({ state, providerId, onState, onBack, onNext }: Write & { providerId: string; onBack: () => void; onNext: () => void }) {
   const [listing, setListing] = useState<{ data?: AdminDiscovery; failure?: string; loading: boolean }>({ loading: true })
   const [attempt, setAttempt] = useState(0)
   const [picked, setPicked] = useState<string | null>(null)
@@ -342,7 +336,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [saving, setSaving] = useState(false)
-  const { problem, setProblem, fail } = useRefusal({ onState, onSignedOut })
+  const { problem, setProblem, fail } = useRefusal({ onState })
 
   useEffect(() => {
     let live = true
@@ -351,12 +345,11 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
       (data) => { if (live) setListing({ data, loading: false }) },
       (error: unknown) => {
         if (!live) return
-        if (error instanceof EngineError && error.status === 401) onSignedOut()
         else setListing({ failure: `Découverte impossible : ${explain(error).text}`, loading: false })
       },
     )
     return () => { live = false }
-  }, [providerId, attempt, onSignedOut])
+  }, [providerId, attempt])
 
   const models = listing.data?.models ?? []
   const announced = models.find((model) => model.id === picked)

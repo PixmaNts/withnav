@@ -77,10 +77,10 @@ function readError(e: unknown) {
   return message(e)
 }
 
-async function load(id: string, onUnauthorized: () => void) {
+async function load(id: string) {
   if (entries.get(id)?.status !== "ready") store.set(id, { status: "loading" })
   try {
-    const view = await getDefinition(id, onUnauthorized)
+    const view = await getDefinition(id)
     const kept = entries.get(id)
     // An unsaved draft stays as it is, on the revision it was made on: reading again never overwrites the owner's work.
     if (kept?.status === "ready" && changed(kept.base, kept.draft).length > 0) return
@@ -97,7 +97,7 @@ async function load(id: string, onUnauthorized: () => void) {
 // unsaved draft of the owner's as it is (see `load`).
 if (typeof window !== "undefined") window.addEventListener(DEFINITION_SAVED, (e) => {
   const id = (e as CustomEvent<string>).detail
-  if (typeof id === "string" && entries.has(id)) void load(id, () => {})
+  if (typeof id === "string" && entries.has(id)) void load(id)
 })
 
 // Rights he declines after « Choisir »: what the offer had ticked is unticked, his own boxes stay.
@@ -119,7 +119,7 @@ type Roster = { status: "loading" } | { status: "ready"; list: Listed[] } | { st
  * folder. Edits wait for Save, which names the revision they were made on. Creating a persona, pausing it, deleting it
  * and restoring a built-in one act at once, each apart from Save (persona-create.tsx, persona-lifecycle.tsx).
  */
-export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void }) {
+export function EnginePersonas() {
   const arg = useHashArg()
   const [roster, setRoster] = useState<Roster>({ status: "loading" })
   const [changes, setChanges] = useState<PersonaChange[]>([])
@@ -128,21 +128,20 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
     try {
       setChanges(await personaChanges())
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) onUnauthorized()
     }
-  }, [onUnauthorized])
+  }, [])
   const live = useRef(true)
   const readRoster = useCallback(async () => {
     try {
-      const list = await listPersonas(onUnauthorized) as Listed[]
+      const list = await listPersonas() as Listed[]
       if (!live.current) return
       setNames(list)
       setRoster({ status: "ready", list })
-      for (const { id } of list) void load(id, onUnauthorized)
+      for (const { id } of list) void load(id)
     } catch (e) {
       if (live.current) setRoster({ status: "error", error: message(e) })
     }
-  }, [onUnauthorized])
+  }, [])
   useEffect(() => {
     live.current = true
     void readRoster()
@@ -168,7 +167,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   const picked = ids.includes(wanted) ? wanted : ids.includes(DEFAULT_PERSONA) ? DEFAULT_PERSONA : ids[0]
   return (
     <div className="@container flex min-h-full flex-[1_0_auto] flex-col">
-      <PersonaChanges changes={changes} onChanged={() => { void readRoster(); void readChanges() }} onUnauthorized={onUnauthorized} />
+      <PersonaChanges changes={changes} onChanged={() => { void readRoster(); void readChanges() }} />
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
         <nav aria-label="Personas" className="flex w-64 shrink-0 flex-col gap-1 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
           <h2 className="m-0 flex items-center px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[40rem]:hidden">
@@ -181,7 +180,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
           </a>
           <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Chaque persona est un fichier de définition.</p>
         </nav>
-        {creating ? <CreatePersona ids={ids} onUnauthorized={onUnauthorized} onCreated={() => { void readRoster(); void readChanges() }} /> : picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized}
+        {creating ? <CreatePersona ids={ids} onCreated={() => { void readRoster(); void readChanges() }} /> : picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"}
           paused={paused.has(picked)} onRenamed={() => setRoster((r) => ({ ...r }))}
           onPaused={(on) => setRoster((r) => (r.status === "ready" ? { ...r, list: r.list.map((p) => (p.id === picked ? { ...p, paused: on } : p)) } : r))}
           onDeleted={() => { entries.delete(picked); location.hash = "#personas"; void readRoster(); void readChanges() }} /> : (
@@ -258,8 +257,8 @@ const sectionOf = (field: string) => {
   return section.startsWith("auto_tasks") ? "auto_tasks" : section
 }
 
-function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onUnauthorized }: {
-  persona: string; atRights?: boolean; paused: boolean; onPaused: (paused: boolean) => void; onDeleted: () => void; onRenamed: () => void; onUnauthorized: () => void
+function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed }: {
+  persona: string; atRights?: boolean; paused: boolean; onPaused: (paused: boolean) => void; onDeleted: () => void; onRenamed: () => void
 }) {
   useStoreVersion()
   const e = store.get(persona)
@@ -289,15 +288,14 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
     try {
       setAutoStatus(await getAutoTasks())
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onUnauthorized()
     }
-  }, [onUnauthorized])
+  }, [])
   useEffect(() => {
     let live = true
-    personaModels(persona, onUnauthorized).then((m) => { if (live) setModels(m) }, () => { if (live) setModels([]) })
-    boscoSessionClient(persona, onUnauthorized).list().then((c) => { if (live) setConversations(c.filter((r) => !r.parent_session_id)) }, () => {})
+    personaModels(persona).then((m) => { if (live) setModels(m) }, () => { if (live) setModels([]) })
+    boscoSessionClient(persona).list().then((c) => { if (live) setConversations(c.filter((r) => !r.parent_session_id)) }, () => {})
     return () => { live = false }
-  }, [persona, onUnauthorized])
+  }, [persona])
   useEffect(() => {
     setAutoStatus(null)
     void refreshAutoStatus()
@@ -330,7 +328,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   if (e.status === "error") return (
     <div className="min-w-0 flex-1 p-6">
       <Alert variant="destructive"><WarningIcon aria-hidden /><AlertTitle>Définition de {nameOf(persona)} illisible</AlertTitle><AlertDescription className="[overflow-wrap:anywhere]">{e.error}</AlertDescription></Alert>
-      <Button variant="outline" className="mt-3" onClick={() => void load(persona, onUnauthorized)}>Relire</Button>
+      <Button variant="outline" className="mt-3" onClick={() => void load(persona)}>Relire</Button>
     </div>
   )
   const { view, base, draft, notice, saving } = e
@@ -375,12 +373,12 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   const saveDefinition = async () => {
     if (invalidLimit) return
     try {
-      if (await declinedElsewhere(persona, onUnauthorized)) {
+      if (await declinedElsewhere(persona)) {
         const said = "ces nouveaux droits ont été refusés dans une autre page : ils sont décochés. Vérifiez, puis enregistrez à nouveau"
         store.update(persona, (x) => ({ ...x, saving: true, notice: { kind: "failed", message: said } }))
         return
       }
-      const saved: Awaited<ReturnType<typeof putDefinition>> & Named = await putDefinition(persona, editOf(view, draft), onUnauthorized)
+      const saved: Awaited<ReturnType<typeof putDefinition>> & Named = await putDefinition(persona, editOf(view, draft))
       const next = draftOf(saved)
       setName(persona, saved.name)
       onRenamed()
@@ -389,7 +387,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       if (chosen) {
         forgetChosen(persona)
         const left = chosen.tools.filter((n) => !saved.tools.some((g) => g.tools.some((t) => t.name === n && t.granted)))
-        if (left.length > 0) await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: left }, onUnauthorized)
+        if (left.length > 0) await answerPersonaUpdate(persona, { revision: saved.revision, take: false, tools: left })
           .catch(() => { offers = "Le refus des droits non cochés n’est pas confirmé : s’ils vous sont proposés de nouveau, répondez « Non merci »." })
         window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: persona }))
       }
@@ -415,7 +413,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.
     store.update(persona, (x) => ({ ...x, draft: x.base }))
-    await load(persona, onUnauthorized)
+    await load(persona)
   }
 
   return (
@@ -446,7 +444,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       </header>
 
       <div className="flex flex-col gap-2.5 pb-2">
-        <PersonaOffers persona={persona} onUnauthorized={onUnauthorized} />
+        <PersonaOffers persona={persona} />
         <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
         {view.pending_restart.length > 0 && (
           <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>Le fichier a été modifié hors de cette page</AlertTitle>
@@ -514,7 +512,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
           ))}
           <McpCard view={view} draft={draft} invalid={invalid === "mcp"} onChange={(mcp) => edit((d) => ({ ...d, mcp }))} />
           <AgentsCard view={view} onlyModel={draft.onlyModel} granted={draft.agents} invalid={invalid === "agents"} onChange={(agents) => edit((d) => ({ ...d, agents }))} />
-          <WorkflowTools persona={persona} onUnauthorized={onUnauthorized} />
+          <WorkflowTools persona={persona} />
         </div>
       </Section>
 
@@ -566,8 +564,8 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
         <p className="m-0 text-meta text-muted-foreground">Enregistrer ne touche à aucune conversation : leur historique reste, et celles en cours gardent la version avec laquelle elles ont commencé.</p>
       </Section>
 
-      <PauseSection persona={persona} paused={paused} onPaused={onPaused} onUnauthorized={onUnauthorized} />
-      <DeleteSection persona={persona} onDeleted={onDeleted} onUnauthorized={onUnauthorized} />
+      <PauseSection persona={persona} paused={paused} onPaused={onPaused} />
+      <DeleteSection persona={persona} onDeleted={onDeleted} />
     </article>
   )
 }

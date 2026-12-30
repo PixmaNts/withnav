@@ -22,7 +22,6 @@ export type RolesProps = {
   declareDecision: (use: DecisionUse, provider: string, model: string) => void
   onReplace: (alias: string) => void
   goRoles: () => void
-  onSignedOut: () => void
 }
 
 /** One line of a group: what the choice is for, the choice, and what the page has to say about it. */
@@ -40,7 +39,7 @@ function Row({ what, sub, pick, note, bad, ...rest }: { what: ReactNode; sub?: R
   )
 }
 
-export function RolesScreen({ state, assignments, replace, goModels, busy, declareBlocked, declareDecision, onReplace, goRoles, onSignedOut }: RolesProps) {
+export function RolesScreen({ state, assignments, replace, goModels, busy, declareBlocked, declareDecision, onReplace, goRoles }: RolesProps) {
   const { agents, layers } = assignments
   const defaultAgent = assignments.default_agent
   const workflowDecision = assignments.workflow_decision ?? ""
@@ -59,7 +58,7 @@ export function RolesScreen({ state, assignments, replace, goModels, busy, decla
   const defaultAvailable = speaksDecision(state, state.workflow_decision_default)
   const savedInstinct = state.assignments.layers.instinct?.model
   const instinctTest = (model: string) => (
-    <DecisionTest label="la couche Décision" alias={model} unsaved={model !== savedInstinct} revision={state.revision} onSignedOut={onSignedOut} />
+    <DecisionTest label="la couche Décision" alias={model} unsaved={model !== savedInstinct} revision={state.revision} />
   )
   const variantsOf = (alias: string) => Object.keys(findModel(catalogue, alias)?.variants ?? {})
   // A model its provider no longer announces fails at its next call even though the catalogue still declares it.
@@ -237,7 +236,7 @@ export function RolesScreen({ state, assignments, replace, goModels, busy, decla
             )}
             <DecisionTest label="le modèle de décision des workflows" alias={workflowDecision || state.workflow_decision_default}
               unsaved={workflowDecision !== (state.assignments.workflow_decision ?? "")} disabled={workflowDecision === "" && !defaultAvailable}
-              revision={state.revision} onSignedOut={onSignedOut} />
+              revision={state.revision} />
           </>} />
         <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground" data-section="admin-decision-help">
           Seuls les modèles activés dont le type d’API est « Décision » sont proposés ici.{" "}

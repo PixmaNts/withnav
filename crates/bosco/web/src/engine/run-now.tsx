@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { EngineError, startRefusal, startWorkflow } from "./api"
 
 /** « Lancer maintenant », for a scheduled workflow in service: one press, one run. */
-export function RunNow({ id, onStarted, onSignedOut }: { id: string; onStarted: (run: string) => void; onSignedOut: () => void }) {
+export function RunNow({ id, onStarted }: { id: string; onStarted: (run: string) => void }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
   const press = async () => {
@@ -14,7 +14,6 @@ export function RunNow({ id, onStarted, onSignedOut }: { id: string; onStarted: 
       setSaid(started.already ? "Une exécution lancée à la main est déjà là." : "Lancé.")
       onStarted(started.runId)
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
       setSaid(startRefusal(error instanceof EngineError ? error.code : null))
     } finally { setBusy(false) }
   }

@@ -22,7 +22,7 @@ const VAULT: Record<string, { tone: "ok" | "warn" | "bad"; title: string }> = {
  * value is never shown again, edit controls are disabled while the vault is locked, and the
  * page says where else a secret may be referenced by name.
  */
-export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void; notify: Notify }) {
+export function SecretsScreen({ notify }: { notify: Notify }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [loadError, setLoadError] = useState<string | null>(null)
   const [items, setItems] = useState<AdminSecretItem[]>([])
@@ -43,14 +43,10 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
       setVaultState(listed.state)
       setStatus("ready")
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       setLoadError(describe(error))
       setStatus("error")
     }
-  }, [onSignedOut])
+  }, [])
 
   useEffect(() => { void read() }, [read])
 
@@ -78,10 +74,6 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
         ? { tone: "warn", text: `Secret enregistré, mais non mis en service : ${refused.join(" ; ")}. L’ancienne connexion reste en service là où elle existait.` }
         : { tone: "ok", text: "Secret enregistré : sa valeur ne sera plus jamais affichée." })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       notify({ tone: "bad", text: explain(error).text })
     } finally {
       setBusy(false)
@@ -99,10 +91,6 @@ export function SecretsScreen({ onSignedOut, notify }: { onSignedOut: () => void
       await refresh()
       notify({ tone: "ok", text: `Secret ${target} supprimé.` })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.code === "secret_in_use") {
         setUsers(secretUsers(error))
       } else notify({ tone: "bad", text: explain(error).text })

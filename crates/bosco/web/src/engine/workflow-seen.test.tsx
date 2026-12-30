@@ -110,7 +110,7 @@ describe("mémoire sur la page du workflow", () => {
   it("montre le compte et la dernière clé clippée à 80 caractères", async () => {
     window.location.hash = "#workflows/veille"
     serve(workflowDetail())
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-seen-summary="offers"]')).toBeTruthy())
     const line = document.querySelector<HTMLElement>('[data-seen-summary="offers"]')!
@@ -122,7 +122,7 @@ describe("mémoire sur la page du workflow", () => {
   it("n’affiche aucune mémoire quand le workflow n’a aucune clé", async () => {
     window.location.hash = "#workflows/veille"
     serve(workflowDetail([]))
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="known"]')).toBeTruthy())
     expect(document.querySelector("[data-seen-summary]")).toBeNull()
@@ -132,7 +132,7 @@ describe("mémoire sur la page du workflow", () => {
   it("montre l’ensemble, le mode et l’expression de la clé d’une étape seen dans l’inspecteur", async () => {
     window.location.hash = "#workflows/veille"
     serve(workflowDetail())
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="known"]')).toBeTruthy())
     fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))

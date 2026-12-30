@@ -31,8 +31,7 @@ function Command({ children }: { children: ReactNode }) {
  * it applies, changes are accepted from that address alone: saving one the page is not open at is confirmed first, with the
  * command that comes back.
  */
-export function PublicAccessSection({ onSignedOut, notify, onDirty, onSaved, origin = location.origin }: {
-  onSignedOut: () => void
+export function PublicAccessSection({ notify, onDirty, onSaved, origin = location.origin }: {
   notify: Notify
   onDirty: (dirty: boolean) => void
   /** The settings file changed: what shares its revision has to be read again. */
@@ -59,10 +58,9 @@ export function PublicAccessSection({ onSignedOut, notify, onDirty, onSaved, ori
     try {
       show(await getPublicAccess())
     } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) onSignedOut()
-      else setLoadError(describe(failure))
+      setLoadError(describe(failure))
     }
-  }, [onSignedOut])
+  }, [])
   useEffect(() => { void read() }, [read])
 
   const saved = state && draftOf(state)
@@ -94,8 +92,7 @@ export function PublicAccessSection({ onSignedOut, notify, onDirty, onSaved, ori
       notify({ tone: "ok", text: "Adresse et proxys enregistrés." })
       onSaved()
     } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) onSignedOut()
-      else if (failure instanceof EngineError && failure.code === "settings_changed") setConflict(true)
+      if (failure instanceof EngineError && failure.code === "settings_changed") setConflict(true)
       else {
         const fields = failure instanceof EngineError ? failure.fields : []
         const wrong = fields.flatMap(({ path }) => {

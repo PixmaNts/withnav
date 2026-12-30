@@ -18,7 +18,7 @@ const runs = (n: number) => plural(n, "exécution")
  * database under its own revision, and it applies at once. A duration that would erase runs right away is asked
  * about first, with their number, because what is erased cannot be brought back.
  */
-export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut: () => void; notify: Notify; onDirty: (dirty: boolean) => void }) {
+export function RetentionSection({ notify, onDirty }: { notify: Notify; onDirty: (dirty: boolean) => void }) {
   const [retention, setRetention] = useState<AdminRetention | null>(null)
   const [readError, setReadError] = useState<string | null>(null)
   const [enabled, setEnabled] = useState(true)
@@ -40,10 +40,9 @@ export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut
     try {
       show(await getRetention())
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else setReadError(describe(error))
+      setReadError(describe(error))
     }
-  }, [onSignedOut, show])
+  }, [show])
   useEffect(() => { void read() }, [read])
 
   const dirty = retention !== null && (enabled !== retention.enabled || days !== String(retention.days))
@@ -70,10 +69,6 @@ export function RetentionSection({ onSignedOut, notify, onDirty }: { onSignedOut
       notify({ tone: "ok", text: "Durée de conservation enregistrée." })
     } catch (error) {
       setAsked(null)
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.code === "settings_changed") setStale(true)
       notify({ tone: "bad", text: explain(error).text })
     } finally {

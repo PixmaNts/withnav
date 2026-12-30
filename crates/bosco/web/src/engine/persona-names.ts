@@ -32,10 +32,10 @@ export const nameOf = (persona: string) => given.get(persona) ?? NAMES[persona] 
 let ids: string[] = []
 let roster: Promise<void> | null = null
 /** The personas served, their names loaded for {@link nameOf}; the caller is drawn again when either changes. */
-export function usePersonaIds(onSignedOut: () => void): string[] {
+export function usePersonaIds(): string[] {
   useSyncExternalStore(channel.subscribe, () => version, () => version)
   useEffect(() => {
-    roster ??= listPersonas(onSignedOut).then((list) => { ids = list.map((p) => p.id); setNames(list) }, () => { roster = null })
-  }, [onSignedOut])
+    roster ??= listPersonas().then((list) => { ids = list.map((p) => p.id); setNames(list) }, () => { roster = null })
+  }, [])
   return ids
 }

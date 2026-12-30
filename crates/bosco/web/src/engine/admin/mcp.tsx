@@ -67,7 +67,7 @@ function declarationOf({ id: _id, origin: _origin, unresolved: _unresolved, ...d
  * the address alone is seen by its origin, and kept when not typed again. Running or changing a program, sending stored headers to
  * another address, and withdrawing a server in use each need a confirmation that says exactly what will happen.
  */
-export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () => void; notify: Notify; goSecrets: () => void }) {
+export function McpScreen({ notify, goSecrets }: { notify: Notify; goSecrets: () => void }) {
   const [state, setState] = useState<McpState>()
   const [edit, setEdit] = useState<Editing>()
   const [error, setError] = useState<{ text: string; reload: boolean; secrets?: boolean }>()
@@ -93,12 +93,11 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     setConfirmation(undefined)
     void mcpRequest().then((value) => { if (active) setState(value) }, (reason) => {
       if (!active) return
-      if (reason instanceof EngineError && reason.status === 401) onSignedOut()
       else if (reason instanceof EngineError && reason.code === "mcp_unreadable") unreadable(reason)
       else setError({ text: "Impossible de charger les serveurs MCP.", reload: true })
     })
     return () => { active = false }
-  }, [onSignedOut, reload])
+  }, [reload])
 
   /** The confirmation a refusal asks for, or none when it is a plain refusal. */
   function confirmationFor(reason: EngineError, request: Pending): Confirmation | undefined {
@@ -152,7 +151,6 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
           : { tone: "ok", text: "Enregistré. Les conversations ont ce changement dès leur prochain message." })
     } catch (reason) {
       if (!(reason instanceof EngineError) || reason.unknown) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
-      else if (reason.status === 401) onSignedOut()
       else if (reason.code === "mcp_unreadable") unreadable(reason)
       else {
         const asked = confirmationFor(reason, request)

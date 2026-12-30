@@ -49,7 +49,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
-const page = () => render(<EngineWork tasks={[task]} at={new Date()} reread={() => {}} onSignedOut={() => {}} />)
+const page = () => render(<EngineWork tasks={[task]} at={new Date()} reread={() => {}} />)
 const button = (name: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === name)
 const panel = () => document.querySelector('[data-section="agent-asks"]')!
 /** The box a question is read and answered in. */
@@ -182,7 +182,7 @@ describe("an agent's question on the task page", () => {
 describe("a waiting question elsewhere", () => {
   it("sends him to the conversation that asks, from Aujourd’hui", async () => {
     const asked = { id: "conversation:budget:s1", from: "budget", text: "Quelle lampe ?", href: "#conversation/budget/s1", kind: "conversation" as const }
-    render(<EngineToday data={{ tasks: [], questions: [asked], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    render(<EngineToday data={{ tasks: [], questions: [asked], at: new Date() }} reread={() => {}} />); await settle()
     const row = document.querySelector('[data-section="today-question"]')!
     expect(row.textContent).toContain("Budget attend votre réponse")
     expect(row.textContent).toContain("Quelle lampe ?")
@@ -192,12 +192,12 @@ describe("a waiting question elsewhere", () => {
 
   it("marks the board's card", async () => {
     location.hash = "#taches"
-    render(<EngineWork tasks={[task]} asks={[ask]} at={new Date()} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    render(<EngineWork tasks={[task]} asks={[ask]} at={new Date()} reread={() => {}} />); await settle()
     expect(document.querySelector('[data-task-id="t1"]')!.textContent).toContain("Attend votre accord")
   })
 
   it("is counted and listed in Aujourd’hui", async () => {
-    render(<EngineToday data={{ tasks: [task], questions: [waiting(ask)], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    render(<EngineToday data={{ tasks: [task], questions: [waiting(ask)], at: new Date() }} reread={() => {}} />); await settle()
     expect(document.querySelector("h1")!.textContent).toBe("1 chose vous attend.")
     await act(async () => { fireEvent.click(button("Voir la demande")!) })
     expect(document.querySelector('[data-section="question-box"] a')!.getAttribute("href")).toBe("#taches/t1")

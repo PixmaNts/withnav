@@ -31,7 +31,7 @@ async function open(browser: string, answer: (put: { revision: string; timezone:
     puts.push(put)
     return answer(put)
   }))
-  render(<TimeZoneSection onSignedOut={() => {}} notify={notify} onDirty={onDirty} onSaved={onSaved} />)
+  render(<TimeZoneSection notify={notify} onDirty={onDirty} onSaved={onSaved} />)
   await screen.findByLabelText("Fuseau horaire")
 }
 const list = () => screen.getByLabelText("Fuseau horaire") as HTMLSelectElement

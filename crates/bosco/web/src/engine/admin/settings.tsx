@@ -40,7 +40,7 @@ const FIELD_OF: Record<string, string> = {
  * and is in effect at once. Edits wait in a bar until saved or given up; a revision that moved under the page
  * refuses every save until the owner reloads, so nothing newer is overwritten.
  */
-export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: () => void; notify: Notify; onDirty: (dirty: boolean) => void }) {
+export function SettingsScreen({ notify, onDirty }: { notify: Notify; onDirty: (dirty: boolean) => void }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [loadError, setLoadError] = useState<string | null>(null)
   const [settings, setSettings] = useState<AdminSettings | null>(null)
@@ -61,14 +61,10 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       setErrors({})
       setStatus("ready")
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       setLoadError(describe(error))
       setStatus("error")
     }
-  }, [onSignedOut])
+  }, [])
 
   useEffect(() => { void read() }, [read])
 
@@ -96,11 +92,10 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       setConflict(false)
       setStatus("ready")
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : rechargez la page.` })
+      notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : rechargez la page.` })
     }
   }
-  const channel = <TelegramSetup onSignedOut={onSignedOut} onDirty={setChannelDirty} />
+  const channel = <TelegramSetup onDirty={setChannelDirty} />
 
   const update = (patch: Partial<LimitsDraft>) => {
     setErrors({})
@@ -127,10 +122,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       setErrors({})
       notify({ tone: "ok", text: "Réglages enregistrés, appliqués immédiatement." })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
         setConflict(true)
         notify({ tone: "bad", text: "Rien n’a été enregistré : les réglages ont changé depuis votre lecture." })
@@ -189,7 +180,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         </Banner>
       )}
       <Part id="fuseau">
-        <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void sharedFileSaved()} />
+        <TimeZoneSection notify={notify} onDirty={setZoneDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="taches">
       <Group title="Tâches automatiques" help="Ce que les personas lancent sans vous. Au-delà, les tâches restent à faire et partent dès qu’une place se libère.">
@@ -206,16 +197,16 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       </Group>
       </Part>
       <Part id="conversations">
-        <ConversationSettings onSignedOut={onSignedOut} onDirty={setConversationsDirty} />
+        <ConversationSettings onDirty={setConversationsDirty} />
       </Part>
       <Part id="conservation">
-        <RetentionSection onSignedOut={onSignedOut} notify={notify} onDirty={setRetentionDirty} />
+        <RetentionSection notify={notify} onDirty={setRetentionDirty} />
       </Part>
       <Part id="sauvegardes">
-        <BackupList onSignedOut={onSignedOut} onDirty={setBackupsDirty} onSaved={() => void sharedFileSaved()} />
+        <BackupList onDirty={setBackupsDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="adresse">
-        <PublicAccessSection onSignedOut={onSignedOut} notify={notify} onDirty={setAccessDirty} onSaved={() => void sharedFileSaved()} />
+        <PublicAccessSection notify={notify} onDirty={setAccessDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="telegram">{channel}</Part>
       <p className="m-0 text-meta text-muted-foreground">Révision {settings.revision}</p>

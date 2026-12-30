@@ -17,14 +17,13 @@ const REFUSAL: Record<string, string> = {
  * The owner retires the workflow, or brings a retired one back: what it acts on is read and shown first, then one
  * confirmation is sent. `onChanged` reads the page and the list again.
  */
-export function WorkflowRetire({ id, retired, onChanged, onSignedOut }: { id: string; retired: boolean; onChanged: () => void; onSignedOut: () => void }) {
+export function WorkflowRetire({ id, retired, onChanged }: { id: string; retired: boolean; onChanged: () => void }) {
   const [read, setRead] = useState<WorkflowRetirement | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState("")
   const action = retired ? "restore" : "retire"
 
   const failed = (e: unknown, words: string) => {
-    if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
     setNotice(words)
   }
   const open = async () => {

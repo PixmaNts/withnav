@@ -96,7 +96,7 @@ describe("the HTTP sources list", () => {
   it("shows health with its time and reason and stops an active source with its generation", async () => {
     const stopped = { value: false }
     const calls = stubPage(stopped)
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     const section = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-section="http-sources"]')
       expect(found?.textContent).toContain("source.prices")
@@ -125,7 +125,7 @@ describe("the HTTP sources list", () => {
   it("on a stale generation reloads the list and says so", async () => {
     const stopped = { value: false }
     const calls = stubPage(stopped, 409)
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     const prices = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-source-id="source.prices"]')
       expect(found).toBeTruthy()

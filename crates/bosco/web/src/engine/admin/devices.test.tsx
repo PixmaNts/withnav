@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { DevicesScreen, isLoopback } from "./devices"
+import { disconnected } from "../api"
 
 type Call = { method: string; path: string; headers: Record<string, string> }
 type Reply = { status: number; body?: unknown }
@@ -30,8 +31,9 @@ function serve(state: () => unknown, route: (call: Call) => Reply | undefined = 
 
 const writes = () => calls.filter((call) => call.method !== "GET")
 const signedOut = vi.fn()
+disconnected.subscribe(signedOut)
 const open = async (origin = "http://100.64.0.7:8711") => {
-  render(<DevicesScreen origin={origin} onSignedOut={signedOut} />)
+  render(<DevicesScreen origin={origin} />)
   await screen.findByText("Firefox sur Linux")
 }
 const click = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }))

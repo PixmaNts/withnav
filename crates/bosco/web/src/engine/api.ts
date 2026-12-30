@@ -4,6 +4,7 @@ import { displayOf, type DisplayData } from "../display/read"
 import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
 import { noteRefusal } from "./origin-refused-store"
+import { createChannel } from "../store"
 
 // The engine host's /api/v1 contract (crates/bosco-core/src/api), read with the paired browser cookie only:
 // the page never holds a bearer token. The server types every answer; rendered text is still escaped by React.
@@ -213,6 +214,12 @@ export type Backend =
   | { kind: "engine"; paired: false }
   | { kind: "unreachable"; reason: string }
 
+/**
+ * Told of every 401: this browser is no longer connected. Only the signed-in page listens, so a refused pairing
+ * link or password, which answer 401 too, keep their own form's words.
+ */
+export const disconnected = createChannel()
+
 /** One thing a refusal names: where, its own code and its words. */
 export type Diagnostic = { path: string; code: string; message: string }
 
@@ -277,6 +284,7 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
   error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", code: e.code ?? "invalide", message: e.message ?? "" })) ?? []
   error.retryAfter = Number(response.headers.get("retry-after")) || undefined
   error.unknown = changes && !problem && [502, 503, 504].includes(response.status)
+  if (response.status === 401) disconnected.emit()
   throw error
 }
 

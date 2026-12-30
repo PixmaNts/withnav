@@ -329,7 +329,7 @@ function ExactInstant({ id, iso }: { id: string; iso: string }) {
 }
 
 /** Setting a reminder: a label, and once in some time, every some time, or at a date and time. */
-function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
+function ReminderForm() {
   const [label, setLabel] = useState("")
   const [timing, setTiming] = useState<TimingValue>({ mode: "in", amount: "4", unit: "h", at: "" })
   const { mode, amount, unit, at } = timing
@@ -348,7 +348,6 @@ function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
       setLabel("")
       setDone(`Rappel posé : « ${created.label} », ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}prochain ${atFr(created.next_due_at)}.`)
     } catch (err) {
-      if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusé : ${err.fields.map((f) => f.message).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown ? "Résultat inconnu : le rappel a peut-être été posé. Regardez la liste avant de recommencer."
@@ -379,7 +378,7 @@ function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
 }
 
 /** Travail's reminders: every active reminder and the form to set one. */
-export function RemindersPanel({ onSignedOut }: { onSignedOut: () => void }) {
+export function RemindersPanel() {
   const { reminders, error, at } = useReminders()
   const active = reminders.filter((t) => t.state === "active")
   const [open, setOpen] = useState(false)
@@ -399,7 +398,7 @@ export function RemindersPanel({ onSignedOut }: { onSignedOut: () => void }) {
       ) : (
         <ul aria-label="Rappels actifs" className="m-0 list-none divide-y border-t p-0">{active.map((t) => <ReminderLine key={t.id} reminder={t} />)}</ul>
       )}
-      {open && <ReminderForm onSignedOut={onSignedOut} />}
+      {open && <ReminderForm />}
     </section>
   )
 }

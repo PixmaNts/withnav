@@ -23,8 +23,7 @@ const plain = (text: string) => text.toLowerCase().replaceAll("_", " ")
  * « Fuseau horaire » : the owner's zone, chosen from every name a schedule accepts. It applies at once; approved
  * schedules keep theirs and the ones that differ are listed. The chosen zone stays listed whatever is searched.
  */
-export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
-  onSignedOut: () => void
+export function TimeZoneSection({ notify, onDirty, onSaved }: {
   notify: Notify
   onDirty: (dirty: boolean) => void
   /** The settings file changed: what shares its revision has to be read again. */
@@ -47,10 +46,9 @@ export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
       setConflict(false)
       setError(null)
     } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) onSignedOut()
-      else setLoadError(describe(failure))
+      setLoadError(describe(failure))
     }
-  }, [onSignedOut])
+  }, [])
 
   useEffect(() => { void read() }, [read])
 
@@ -76,9 +74,7 @@ export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
       setOwnerZone(next.timezone)
       onSaved()
     } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) {
-        onSignedOut()
-      } else if (failure instanceof EngineError && failure.code === "settings_changed") {
+      if (failure instanceof EngineError && failure.code === "settings_changed") {
         setConflict(true)
       } else {
         setError(explain(failure, new Set()).text)

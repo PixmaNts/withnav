@@ -6,8 +6,10 @@ import { needsFirstRun } from "./shared"
 import { adminState, type AdminState } from "../admin-api"
 import { OMNIROUTE, chatModel, fakeHome, type Call, type Options } from "./first-run-host"
 import { wire } from "./wire"
+import { disconnected } from "../api"
 
 const signedOut = vi.fn()
+disconnected.subscribe(signedOut)
 const done = vi.fn()
 
 beforeEach(() => {
@@ -23,7 +25,7 @@ afterEach(() => {
 
 const start = async (options: Options = {}) => {
   const host = fakeHome(options)
-  render(<FirstRun onSignedOut={signedOut} onDone={done} />)
+  render(<FirstRun onDone={done} />)
   return host
 }
 /** Every write, the connection tests and the model listings, in the order the page made them. */
@@ -371,7 +373,7 @@ describe("the first-run flow", () => {
 
   it("signs the browser out when the session is gone", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "unauthenticated" }), { status: 401, headers: { "content-type": "application/problem+json" } })))
-    render(<FirstRun onSignedOut={signedOut} onDone={done} />)
+    render(<FirstRun onDone={done} />)
     await waitFor(() => expect(signedOut).toHaveBeenCalled())
   })
 })

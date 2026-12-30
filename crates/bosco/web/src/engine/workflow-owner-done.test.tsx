@@ -105,7 +105,6 @@ describe("an open workflow waiting for a task while the app re-renders it", () =
   const reads: string[] = []
   const base = { ...item(undefined), persona: "bosco", definition_hash: "a".repeat(64), outputs: [],
     graph: { nodes: [{ id: "event", kind: "trigger", label: "kanban.owner_done@1" }, { id: "wake", kind: "output", label: "hour" }], edges: [{ from: "event", to: "wake" }] } }
-  const signedOut = () => {}
   beforeEach(() => {
     vi.useFakeTimers()
     reads.length = 0
@@ -125,13 +124,13 @@ describe("an open workflow waiting for a task while the app re-renders it", () =
 
   it("shows the start after the owner finishes the task, without a reload", async () => {
     wake = { task_id: TASK, revision: 2, state: "pending" }
-    const view = render(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
+    const view = render(<EngineWorkflows proposals={[]} />)
     await flush()
     expect(state()).toBe("pending")
     wake = { task_id: TASK, revision: 2, state: "started", run_id: "r1", run_state: "succeeded" }
     for (let s = 0; s < 40; s += 10) {
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-      view.rerender(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
+      view.rerender(<EngineWorkflows proposals={[]} />)
       await flush()
     }
     expect(state()).toBe("started")
@@ -139,7 +138,7 @@ describe("an open workflow waiting for a task while the app re-renders it", () =
 
   it("stops re-reading a stale workflow", async () => {
     wake = { task_id: TASK, revision: 2, state: "stale" }
-    render(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await flush()
     expect(state()).toBe("stale")
     const before = reads.length

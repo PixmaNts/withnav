@@ -6,7 +6,6 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Callout, Pill, plural } from "../../ui"
-import { EngineError } from "../api"
 import {
   clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection,
   type AdminConnectionTest, type AdminPreset, type AdminDiscoveredModel, type AdminDiscovery, type AdminCredential, type AdminState, type Provider, type ModelDraft, type ProviderDraft,
@@ -39,7 +38,6 @@ export type ProvidersProps = {
   replace: (next: ProviderDraft[]) => void
   replaceModels: (next: ModelDraft[]) => void
   notify: Notify
-  onSignedOut: () => void
   onCredentials: (state: AdminState) => void
   tests: Record<string, TestRun>
   testing: Record<string, boolean>
@@ -75,7 +73,7 @@ export function draftOfPreset(preset: AdminPreset, taken: ReadonlySet<string>): 
 type Picker = { status: "loading" | "ready" | "failed"; presets: AdminPreset[] }
 
 export function ProvidersScreen(props: ProvidersProps) {
-  const { providers, onSignedOut } = props
+  const { providers } = props
   const [picker, setPicker] = useState<Picker | null>(null)
   const presets = useRef<AdminPreset[] | null>(null)
 
@@ -86,8 +84,7 @@ export function ProvidersScreen(props: ProvidersProps) {
       presets.current = await getPresets()
       setPicker((current) => current && { status: "ready", presets: presets.current ?? [] })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else setPicker((current) => current && { status: "failed", presets: [] })
+      setPicker((current) => current && { status: "failed", presets: [] })
     }
   }
   const add = (draft: ProviderDraft) => {
@@ -233,7 +230,7 @@ function ProviderEditor({ index, provider, saved, held, name, declared, problem,
   envError?: string
   update: (patch: Partial<ProviderDraft>) => void
 }) {
-  const { providers, models, state, busy, replace, replaceModels, notify, onSignedOut, onCredentials, recordTest, redirectConfirmed, confirmRedirect, setOpen } = props
+  const { providers, models, state, busy, replace, replaceModels, notify, onCredentials, recordTest, redirectConfirmed, confirmRedirect, setOpen } = props
   const [key, setKey] = useState("")
   const [storing, setStoring] = useState(false)
   const [found, setFound] = useState<AdminDiscovery | null>(null)
@@ -258,10 +255,6 @@ function ProviderEditor({ index, provider, saved, held, name, declared, problem,
       // The state carries the new credential, so the page refreshes rather than guessing it.
       onCredentials(await getAdmin())
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       notify({ tone: "bad", text: explain(error).text })
     } finally {
       setStoring(false)
@@ -276,10 +269,6 @@ function ProviderEditor({ index, provider, saved, held, name, declared, problem,
       notify({ tone: "ok", text: "Clé oubliée. La variable d’environnement que la connexion nomme reste utilisable." })
       onCredentials(await getAdmin())
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       notify({ tone: "bad", text: explain(error).text })
     } finally {
       setStoring(false)
@@ -294,10 +283,6 @@ function ProviderEditor({ index, provider, saved, held, name, declared, problem,
       setFound(await discoverModels(id))
       setSelected(new Set())
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       setFound(null)
       notify({ tone: "bad", text: explain(error).text })
     } finally {

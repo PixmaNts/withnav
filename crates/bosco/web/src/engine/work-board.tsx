@@ -105,13 +105,13 @@ function refusalOf(t: EngineTask, to: ColumnId): string | null {
 
 type Notice = { tone: "ok" | "bad"; text: string; reread?: string }
 
-type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; personas: string[]; reread: () => void; onSignedOut: () => void }
+type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; personas: string[]; reread: () => void }
 
 /** Who-filter: survives a visit to a task's detail and back. */
 let boardWho = "all"
 let closedAll = false
 
-export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props) {
+export function WorkBoard({ tasks, asks, personas, reread }: Props) {
   const [who, setWhoState] = useState(boardWho)
   const setWho = (w: string) => { boardWho = w; setWhoState(w) }
   const [allClosed, setAllClosedState] = useState(closedAll)
@@ -164,7 +164,6 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
       else board.current?.querySelector<HTMLButtonElement>('[data-filter="all"]')?.focus()
       reread()
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setNotice({ tone: "bad", text: "Impossible de relire la tâche. Aucun déplacement n’a été retenté.", reread: id })
     } finally { inFlight.current = false; setBusy(null) }
   }
@@ -182,7 +181,6 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
       if (restoreFocus && board.current?.contains(document.activeElement)) setFocus({ id: t.id, target: columnOf(done) })
       reread()
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       if (e instanceof EngineError && (e.status === 412 || e.code === "task_changed" || e.unknown || e.status === 404)) {
         const text = e.unknown ? `Résultat inconnu : « ${t.title} » a peut-être été déplacée.` : e.status === 404 ? `« ${t.title} » est introuvable. Rien n’a été déplacé.` : `« ${t.title} » a changé depuis sa lecture. Rien n’a été déplacé.`
         setVerify((previous) => new Map(previous).set(t.id, t.revision))
@@ -289,14 +287,14 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
           setFocus({ id: wait.id, target: columnOf(latest ?? wait), reread: stale })
           reread()
         }
-      }} onSignedOut={onSignedOut} onSaved={(savedTask) => {
+      }} onSaved={(savedTask) => {
         setWait(null)
         setSaved((s) => new Map(s).set(savedTask.id, savedTask))
         setNotice({ tone: "ok", text: manualWait(wait) ? "Motif enregistré." : `« ${savedTask.title} » : mise en attente.` })
         setFocus({ id: savedTask.id, target: "waiting" })
         reread()
       }} />}
-      {start && <TaskStartDialog task={start} personas={personas} onSignedOut={onSignedOut} onClose={(latest, verifyStart) => {
+      {start && <TaskStartDialog task={start} personas={personas} onClose={(latest, verifyStart) => {
         setStart(null)
         if (latest !== undefined) setSaved((s) => new Map(s).set(start.id, latest))
         if (verifyStart) {
@@ -316,7 +314,7 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
       }} />}
       {shown.flatMap((t) => {
         if (t.state !== "running" || (!following.has(t.id) && (!personaTask(t) || !visible.includes(t)))) return []
-        return [<TaskTurnWatch key={t.id} task={t} onSignedOut={onSignedOut} onRead={(fresh) => {
+        return [<TaskTurnWatch key={t.id} task={t} onRead={(fresh) => {
           setSaved((s) => new Map(s).set(t.id, fresh))
           if (fresh?.state !== "running") {
             if (following.has(t.id)) setNotice((previous) => previous?.tone === "bad" ? previous

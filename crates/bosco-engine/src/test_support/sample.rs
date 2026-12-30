@@ -35,7 +35,6 @@ fn reading() -> Event {
         source: SOURCE.into(),
         id: "demo-reading-2026-12-07".into(),
         kind: "demo.reading".into(),
-        kind_version: 1,
         occurred: "2026-12-07T08:30:00Z".into(),
         payload: json!({"demo": true, "meter": "compteur EDF", "kwh": 4213}),
     }
@@ -74,7 +73,6 @@ impl SampleInvoice {
             source: SOURCE.into(),
             id: format!("demo-invoice:{reference}"),
             kind: "demo.invoice".into(),
-            kind_version: 1,
             occurred: "2026-12-01T00:00:00Z".into(),
             payload: json!({"reference": reference, "supplier": supplier, "amount_cents": amount_cents,
                 "issued_on": "2026-12-01", "subject": subject, "synthetic": true}),
@@ -160,7 +158,7 @@ async fn seed_store(
         store,
         clock,
         Default::default(),
-        &drive::EVENT_SOURCES,
+        &[SOURCE],
         before_finish,
         None,
     )

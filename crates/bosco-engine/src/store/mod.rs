@@ -156,7 +156,8 @@ struct Metrics {
 
 #[derive(Clone)]
 pub(crate) struct Store {
-    pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
+    /// Woken when a run may have become ready to go on, so the run worker looks again.
+    pub(crate) runs_changed: Arc<tokio::sync::Notify>,
     path: Arc<PathBuf>,
     sender: mpsc::Sender<Job>,
     /// Write jobs accepted into the writer's queue, so a test can wait until one is queued.
@@ -186,7 +187,7 @@ impl Store {
         let (sender, receiver) = mpsc::channel::<Job>(1);
         drop(receiver);
         Ok(Self {
-            schedule_changed: Arc::default(),
+            runs_changed: Arc::default(),
             path: Arc::new(PathBuf::from(":memory:")),
             sender,
             #[cfg(test)]
@@ -249,7 +250,7 @@ impl Store {
             })
             .map_err(StoreError::Thread)?;
         Ok(Self {
-            schedule_changed: Arc::default(),
+            runs_changed: Arc::default(),
             path: Arc::new(path),
             sender,
             #[cfg(test)]

@@ -14,10 +14,9 @@ use super::admission::store_for;
 use super::views::occurred_text;
 use crate::owner_done::{KIND, KIND_VERSION};
 
-/// The workflows, each with its active version, the owner's finishing of `task`, to do at `before`, wakes now: enabled at an
-/// active version whose one subscription is `kanban.owner_done@1` naming that task at that
-/// revision, with their persona not paused and the workflow not paused by the owner. A disabled
-/// workflow, a paused persona or a paused workflow is not woken and gets no held run: the
+/// The workflows the owner's finishing of `task`, to do at `before`, wakes now, each with its
+/// active version: enabled, its one subscription `kanban.owner_done@1` naming that task at that
+/// revision, neither it nor its persona paused. Any other is not woken and gets no held run: the
 /// transition it missed is not replayed later. A stored definition that is not JSON is never
 /// read past `json_valid` (SQLite's CASE is lazy), so a legacy row cannot fail the owner's task
 /// write.
@@ -61,9 +60,9 @@ fn eligible(
     Ok(eligible)
 }
 
-/// Admits the owner's move of ordinary task `task` from to do to done at `now`, from revision
-/// it holds to the next, in `tx`, the task write's own transaction, for every workflow it is owed
-/// to; any other move (another kind, another state, another target) admits nothing.
+/// Admits the owner's move of `task`, as it was before, to `target` at `now`, in `tx`, the task
+/// write's own transaction, for every workflow it is owed to. Only an ordinary task going from
+/// to do to done wakes any.
 pub(super) fn wake_on_owner_done(
     tx: &Transaction<'_>,
     now: i64,

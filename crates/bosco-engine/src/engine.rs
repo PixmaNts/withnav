@@ -23,7 +23,6 @@ mod definitions;
 mod delegation;
 mod displays;
 mod hand_start;
-mod owner_done_wake;
 mod pause;
 mod persona;
 mod proposals;
@@ -128,25 +127,15 @@ pub struct Engine {
     apps: Arc<RwLock<Option<Arc<dyn crate::ports::apps::AppHost>>>>,
     /// Woken when what a workflow waits for may have changed, so the clock worker reads again.
     clocks: Arc<tokio::sync::Notify>,
-    /// Woken after clock occurrences are admitted or resumed, so the clock's driver runs them.
-    clock_drive: Arc<tokio::sync::Notify>,
     /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
     agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
     models: Arc<RwLock<Option<Arc<dyn crate::ports::models::Models>>>>,
-    /// Woken after the owner's task write commits, so the owner-completion worker drives the
-    /// runs that write may have started.
-    owner_done: Arc<tokio::sync::Notify>,
     /// Woken after a board write commits that may make a task eligible for an automatic start
     /// or free a bound, so the host's automatic-task loop looks again.
     board_changed: Arc<tokio::sync::Notify>,
     /// The latest test-case reports with their cases, newest last, kept in memory only: a
     /// restart forgets them.
     test_reports: Arc<Mutex<VecDeque<bosco_core::api::web::TestCasesReport>>>,
-    /// Woken after an ask step's question is answered, so the event-run worker resumes the run (a note
-    /// run has no other periodic driver).
-    answers: Arc<tokio::sync::Notify>,
-    /// Woken after a persona call is admitted, so the event-run worker drives its run at once.
-    calls: Arc<tokio::sync::Notify>,
     /// Woken (all waiters) after a drive of call runs, so a caller waiting for its run's end
     /// reads the state again instead of sleeping out its poll interval.
     call_settled: Arc<tokio::sync::Notify>,
@@ -187,12 +176,8 @@ impl Engine {
             transforms: Arc::new(RwLock::new(None)),
             apps: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
-            clock_drive: Arc::new(tokio::sync::Notify::new()),
-            owner_done: Arc::new(tokio::sync::Notify::new()),
             board_changed: Arc::new(tokio::sync::Notify::new()),
             test_reports: Arc::default(),
-            answers: Arc::new(tokio::sync::Notify::new()),
-            calls: Arc::new(tokio::sync::Notify::new()),
             call_settled: Arc::new(tokio::sync::Notify::new()),
             retention: Arc::new(tokio::sync::Notify::new()),
             left,

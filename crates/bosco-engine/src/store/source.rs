@@ -474,7 +474,6 @@ impl Store {
             }
             let event = Event {
                 kind: source_id.clone(),
-                kind_version: source::EVENT_KIND_VERSION,
                 id: event_id,
                 occurred: occurred_text(now)?,
                 payload,

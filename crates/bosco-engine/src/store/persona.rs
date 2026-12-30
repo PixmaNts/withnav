@@ -161,10 +161,7 @@ fn release(tx: &Transaction<'_>, id: &str, since: i64) -> rusqlite::Result<Perso
             params![run, allowance],
         )?;
     }
-    Ok(PersonaResumed {
-        released_runs,
-        sources: Vec::new(),
-    })
+    Ok(PersonaResumed { released_runs })
 }
 
 impl Store {
@@ -201,19 +198,9 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let mut resumed = since.map_or(Ok(PersonaResumed::default()), |since| {
+            since.map_or(Ok(PersonaResumed::default()), |since| {
                 release(tx, &id, since)
-            })?;
-            // Runs that waited in the queue may start too: their sources are to be driven.
-            resumed.sources = tx
-                .prepare(
-                    "SELECT DISTINCT e.source_id FROM run r JOIN workflow w ON w.id=r.workflow_id
-                     JOIN event e ON e.admission_id=r.event_admission_id
-                     WHERE r.state='queued' AND w.persona_id=?1 ORDER BY e.source_id",
-                )?
-                .query_map([&id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            Ok(resumed)
+            })
         })
         .await
     }

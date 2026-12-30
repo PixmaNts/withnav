@@ -173,11 +173,11 @@ async fn until(engine: &Engine, workflow: &str, state: &str) {
 /// Drives the source's runs until `before_step` stops the drain, as a process that died there.
 async fn die_at(engine: &Engine, step: &'static str) {
     let stop: Box<BeforeStep> = Box::new(move |_, at| at != step);
-    drive::drain_source(
+    crate::workers::drive::drain(
         &engine.store,
         engine.clock.clone(),
         engine.ports(),
-        SOURCE.into(),
+        &[SOURCE],
         None,
         Some(&*stop),
     )

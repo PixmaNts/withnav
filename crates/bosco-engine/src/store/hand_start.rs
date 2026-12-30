@@ -131,7 +131,6 @@ impl Store {
                 source: crate::clock::SOURCE.into(),
                 id: crate::ids::hand_event(recurring, &workflow, version, now),
                 kind: kind.into(),
-                kind_version: crate::clock::KIND_VERSION,
                 occurred,
                 payload: json!({}),
             };

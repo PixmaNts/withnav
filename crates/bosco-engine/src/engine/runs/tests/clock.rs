@@ -303,7 +303,7 @@ async fn an_instant_missed_while_stopped_is_caught_up_once() {
     engine.close();
     clock.advance(Duration::from_secs(4 * 3600));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     for _ in 0..100 {
         if runs_of(&engine, "matin")
             .first()
@@ -331,7 +331,7 @@ async fn an_instant_missed_while_stopped_is_caught_up_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worker_wakes_a_workflow_approved_while_it_sleeps() {
     let (_dir, clock, engine) = fresh();
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     approved(&engine, &clock_workflow("matin", &paris(10, 20))).await;
     clock.advance(Duration::from_secs(25 * 60));
     for _ in 0..100 {
@@ -543,7 +543,7 @@ async fn an_instant_reached_during_a_slow_run_is_not_put_off() {
     )
     .await;
     clock.advance(Duration::from_secs(3600));
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     for _ in 0..100 {
         if runs_of(&engine, "ensuite")
             .first()

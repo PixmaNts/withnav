@@ -122,7 +122,6 @@ pub(crate) fn event(
         source: SOURCE.into(),
         id: format!("owner-note:{workflow}:{reference}"),
         kind: KIND.into(),
-        kind_version: KIND_VERSION,
         occurred,
         payload,
     })

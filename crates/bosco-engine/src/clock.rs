@@ -123,7 +123,6 @@ impl Timing {
             source: SOURCE.into(),
             id,
             kind: self.kind().into(),
-            kind_version: KIND_VERSION,
             occurred,
             payload: json!({}),
         }

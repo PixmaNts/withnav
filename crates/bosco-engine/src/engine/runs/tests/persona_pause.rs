@@ -124,7 +124,6 @@ async fn a_run_between_two_steps_waits_for_the_resume() {
     assert_eq!(allowance(&engine), left);
     let resumed = engine.resume_persona("budget").await.unwrap();
     assert_eq!(resumed.released_runs, 0);
-    assert_eq!(resumed.sources, [crate::notes::SOURCE]);
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     assert_eq!(agents.asked(), ["first", "second"]);
     assert_eq!(engine.run(&id).unwrap().unwrap().item.state, "succeeded");

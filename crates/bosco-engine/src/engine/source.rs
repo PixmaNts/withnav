@@ -1,11 +1,10 @@
 //! The engine's source-facing operations: read the active definition, run the host's N1 worker
-//! for a source program, admit one event with health in the same transaction, record a failed
-//! run's short health reason, and drive the runs its events started.
+//! for a source program, admit one event with health in the same transaction, and record a failed
+//! run's short health reason.
 
 use super::{Engine, EngineError};
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
 use crate::source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
-use crate::workers::drive;
 use bosco_core::api::web::SourceOutage;
 use serde_json::Value;
 
@@ -105,19 +104,6 @@ impl Engine {
             .store
             .stop_source(source_id.to_owned(), generation)
             .await?)
-    }
-
-    /// Drive the queued runs of installed source `source_id`; returns how many finished.
-    pub async fn drive_source_runs(&self, source_id: &str) -> Result<u64, EngineError> {
-        drive::drain_source(
-            &self.store,
-            self.clock.clone(),
-            self.ports(),
-            source_id.to_owned(),
-            None,
-            None,
-        )
-        .await
     }
 }
 

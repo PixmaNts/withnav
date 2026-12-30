@@ -316,7 +316,6 @@ fn admit_call(
         source: SOURCE.into(),
         id: format!("call:{identity_hash}"),
         kind: KIND.into(),
-        kind_version: KIND_VERSION,
         occurred: occurred_text(now)?,
         payload: arguments.clone(),
     };
@@ -370,7 +369,7 @@ impl Store {
         .await?;
         // A run woken here may be another source's than the drain that woke it.
         if changed {
-            self.schedule_changed.notify_one();
+            self.runs_changed.notify_one();
         }
         Ok(())
     }
@@ -465,7 +464,7 @@ impl Store {
         match result {
             // Parked: the run it called was admitted here, and only the event-run worker drives it.
             Ok(outcome @ (CallOutcome::Parked | CallOutcome::WaitExpired { .. })) => {
-                self.schedule_changed.notify_one();
+                self.runs_changed.notify_one();
                 Ok(outcome)
             }
             Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => {

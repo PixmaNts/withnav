@@ -451,7 +451,7 @@ impl Engine {
         // An answered step question resumes its run (the store moved it to `queued`): the event-run
         // worker drives it, never here, so the owner's answer is not held up by the run.
         if question.is_some() {
-            self.answers.notify_one();
+            self.store.runs_changed.notify_one();
         }
         // The question as the answer's own transaction left it: no later read on this thread.
         let question = || {

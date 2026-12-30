@@ -49,8 +49,6 @@ impl PersonaUse {
 pub struct PersonaResumed {
     /// Runs of events received during the pause, now queued.
     pub released_runs: usize,
-    /// The sources of the runs that may start again, which a host drives.
-    pub sources: Vec<String>,
 }
 
 /// What [`Engine::retire_persona`] did.
@@ -160,9 +158,7 @@ impl Engine {
         self.notify_board_changed();
         self.scheduled_tasks.notify_one();
         self.clocks.notify_one();
-        self.clock_drive.notify_one();
-        self.answers.notify_one();
-        self.store.schedule_changed.notify_one();
+        self.store.runs_changed.notify_one();
         Ok(resumed)
     }
 

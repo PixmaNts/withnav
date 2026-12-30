@@ -399,6 +399,14 @@ async fn a_failed_reclaim_does_not_stop_the_drain() {
     assert_eq!(broken.item.state, "running");
 }
 
+/// The clock and the run worker, as a host serves them.
+fn serving(engine: &Engine) -> tokio::task::JoinHandle<()> {
+    let engine = engine.clone();
+    tokio::spawn(async move {
+        tokio::join!(engine.clone().run_clock(), engine.run_event_runs());
+    })
+}
+
 /// A workflow `id` that creates an owner task titled from each note, for `persona`.
 fn note_workflow(id: &str) -> Value {
     json!({

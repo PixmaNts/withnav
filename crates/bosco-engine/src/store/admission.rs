@@ -13,8 +13,8 @@ use super::abort;
 pub(crate) struct Event {
     pub(crate) source: String,
     pub(crate) id: String,
+    /// Every kind has one version, 1.
     pub(crate) kind: String,
-    pub(crate) kind_version: i64,
     /// RFC 3339.
     pub(crate) occurred: String,
     pub(crate) payload: Value,
@@ -59,8 +59,8 @@ fn store_event(tx: &Transaction<'_>, event: &Event, now: i64) -> rusqlite::Resul
     let id = last.unwrap_or(0) + 1;
     tx.execute(
         "INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-         VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9)",
-        params![id, event.source, event.id, event.kind, event.kind_version, event.occurred, now, event.digest()?, event.payload.to_string()],
+         VALUES (?1,?2,?3,?4,1,'external',?5,?6,?1,?7,?8)",
+        params![id, event.source, event.id, event.kind, event.occurred, now, event.digest()?, event.payload.to_string()],
     )?;
     Ok(id)
 }
@@ -112,9 +112,9 @@ pub(crate) fn store_for_subscribers(
     let mut query = tx.prepare(
         "SELECT w.id, CASE WHEN w.state='enabled' AND p.state IS NOT 'paused' THEN w.active_version END
          FROM subscription s JOIN workflow w ON w.id=s.workflow_id LEFT JOIN persona p ON p.id=w.persona_id
-         WHERE s.kind=?1 AND s.kind_version=?2 AND w.state<>'disabled' ORDER BY w.id",
+         WHERE s.kind=?1 AND s.kind_version=1 AND w.state<>'disabled' ORDER BY w.id",
     )?;
-    let mut rows = query.query(params![event.kind, event.kind_version])?;
+    let mut rows = query.query([&event.kind])?;
     while let Some(row) = rows.next()? {
         let workflow: String = row.get(0)?;
         if !super::limits::stopped_by_cap(tx, &workflow, now)? {
@@ -151,25 +151,19 @@ pub(super) fn install_own_sources(connection: &mut Connection) -> rusqlite::Resu
         )?;
     }
     let [once, cron] = crate::clock::kind_definitions().map_err(abort)?;
-    for (kind, version) in [
-        (
-            crate::notes::kind_definition().map_err(abort)?,
-            crate::notes::KIND_VERSION,
-        ),
-        (once, crate::clock::KIND_VERSION),
-        (cron, crate::clock::KIND_VERSION),
-        (
-            crate::owner_done::kind_definition().map_err(abort)?,
-            crate::owner_done::KIND_VERSION,
-        ),
+    for kind in [
+        crate::notes::kind_definition().map_err(abort)?,
+        once,
+        cron,
+        crate::owner_done::kind_definition().map_err(abort)?,
     ] {
         tx.execute(
             "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
-             VALUES ('event_kind',?1,?2,?3,?4)
+             VALUES ('event_kind',?1,1,?2,?3)
              ON CONFLICT(target_kind,target_id,version) DO UPDATE SET
              content_hash=excluded.content_hash, definition=excluded.definition
              WHERE definition_version.content_hash != excluded.content_hash",
-            params![kind.id, version, kind.hash, kind.text],
+            params![kind.id, kind.hash, kind.text],
         )?;
     }
     tx.commit()
@@ -207,7 +201,6 @@ mod tests {
             source: "source.mail".into(),
             id: "m1".into(),
             kind: "source.mail".into(),
-            kind_version: 1,
             occurred: "2026-12-03T13:02:00Z".into(),
             payload,
         }

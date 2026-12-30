@@ -35,7 +35,6 @@ pub(crate) fn event(task: &str, revision: u64, occurred: String) -> Event {
         source: SOURCE.into(),
         id: owner_done_event(task, revision),
         kind: KIND.into(),
-        kind_version: KIND_VERSION,
         occurred,
         payload: json!({}),
     }

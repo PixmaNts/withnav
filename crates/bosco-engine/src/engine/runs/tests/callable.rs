@@ -1301,26 +1301,3 @@ async fn callable_wait_ends_at_the_workflow_allowance_with_the_run_pending() {
     assert!(!state.terminal, "{state:?}");
     assert_eq!(state.state, "queued");
 }
-
-// Given an admitted call and no event-run worker
-// When the drives that follow notes and invoices run, and the event-run drive runs
-// Then none of them takes the call run: only the call worker does
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn callable_call_runs_are_left_to_the_call_drive_not_the_event_drive() {
-    let home = call_home();
-    let engine = &home.engine;
-    propose(
-        engine,
-        &callable_definition("classeur", &["budget"], &[]),
-        true,
-    )
-    .await;
-    engine
-        .call_workflow("budget", "req-e", "classeur", json!({"reference": "E-1"}))
-        .await
-        .unwrap();
-    assert_eq!(engine.drive_event_runs().await.unwrap(), 0);
-    assert_eq!(call_runs(engine, "classeur")[0].1, "queued");
-    assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
-    assert_eq!(call_runs(engine, "classeur")[0].1, "succeeded");
-}

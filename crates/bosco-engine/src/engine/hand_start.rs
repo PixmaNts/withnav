@@ -31,7 +31,7 @@ impl Engine {
             .admit_by_hand(workflow.to_owned(), occurred, now)
             .await?;
         if matches!(started, HandStart::Started(_)) {
-            self.clock_drive.notify_one();
+            self.store.runs_changed.notify_one();
         }
         Ok(started)
     }

@@ -494,7 +494,7 @@ async fn a_run_cut_off_after_a_pause_waits_for_the_resume() {
         &engine.store,
         Arc::new(clock.clone()),
         engine.ports(),
-        &drive::OWNER_DONE_SOURCES,
+        &[crate::owner_done::SOURCE],
         None,
         Some(&|_, _| false),
     )
@@ -708,7 +708,7 @@ async fn a_completion_committed_before_a_stop_runs_once_after_restarts() {
     engine.close();
 
     let engine = reopen(&path, &clock).await;
-    let worker = tokio::spawn(engine.clone().run_owner_done());
+    let worker = tokio::spawn(engine.clone().run_event_runs());
     for _ in 0..100 {
         if runs_of(&engine, "suite")
             .first()

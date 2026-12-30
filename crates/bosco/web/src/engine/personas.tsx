@@ -408,9 +408,9 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   }
   const discard = () => {
     forgetChosen(persona)
-    store.update(persona, (x) => ({ ...x, draft: x.base, notice: null }))
-    // After a lost answer the file may hold the edit: what was read before it is not shown as current.
-    if (notice?.kind === "unknown") void load(persona, onUnauthorized)
+    // After a lost answer the file may hold the edit: the warning stays until the file is read again.
+    if (notice?.kind === "unknown") void reread()
+    else store.update(persona, (x) => ({ ...x, draft: x.base, notice: null }))
   }
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.

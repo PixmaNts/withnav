@@ -648,7 +648,8 @@ describe("Personas", () => {
     ["a gateway answers 502", () => ({ status: 502 })],
     ["the answer is cut", () => { throw new TypeError("Failed to fetch") }],
   ])("says a save may have been made when %s, and offers to read the file again", async (_, lose) => {
-    host({ override: (c) => (c.method === "PUT" ? lose() : undefined) })
+    let down = false
+    host({ override: (c) => (c.method === "PUT" || (down && c.path.endsWith("/definition")) ? lose() : undefined) })
     await open("personas/shopper")
     fireEvent.change(await screen.findByLabelText("Description courte"), { target: { value: "Aide aux achats" } })
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
@@ -662,9 +663,16 @@ describe("Personas", () => {
     expect(screen.queryByText(/non enregistrées/i)).toBeNull()
     const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/v1/personas/shopper/definition").length
     const before = reads()
+    down = true
     fireEvent.click(within(screen.getByRole("region", { name: "Enregistrement à vérifier" })).getByRole("button", { name: "Abandonner" }))
     await settle()
     expect(reads()).toBe(before + 1)
+    // The file could not be read: what stays on screen may be out of date, and still says so.
+    expect(screen.getByRole("alert").textContent).toMatch(/Résultat inconnu/)
+    down = false
+    fireEvent.click(screen.getByRole("button", { name: /Relire le fichier/ }))
+    await settle()
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("names the refused field, marks its section and keeps the draft", async () => {

@@ -514,8 +514,10 @@ fn install_service_sets_and_keeps_the_public_address_and_the_trusted_proxies() {
         serve_options(&config_home),
         "--public-origin https://bosco.example --trusted-proxy ::1"
     );
-    run(&["--force", "--from-settings"]);
-    assert_eq!(serve_options(&config_home), "");
+    run(&["--force", "--from-settings", "--listen", "127.0.0.1:9000"]);
+    assert_eq!(serve_line(&config_home), "--listen 127.0.0.1:9000");
+    run(&["--force"]);
+    assert_eq!(serve_line(&config_home), "--listen 127.0.0.1:9000");
 }
 
 // Given wrong options

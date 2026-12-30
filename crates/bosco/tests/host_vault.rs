@@ -209,7 +209,7 @@ fn tampered_ciphertext_and_swapped_names_are_refused() {
     );
 }
 
-// Given a key file readable by a group or placed inside Bosco home
+// Given a key file readable by a group, placed inside Bosco home or reached through a link into it
 // When the vault is asked for its state
 // Then the key path is refused, naming the file and never a value
 #[test]
@@ -247,6 +247,16 @@ fn insecure_or_in_home_key_files_are_refused() {
     vault::set_key_file_for(&home.join("config"), Some(&inside_config));
     let error = vault::status(&home.join("config")).unwrap_err().to_string();
     assert!(error.contains(inside_config.to_str().unwrap()), "{error}");
+
+    // Written outside the home, but a backup of the home would hold it.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(home.join("config"), root.path().join("linked-keys")).unwrap();
+        let linked = root.path().join("linked-keys/vault.key");
+        vault::set_key_file_for(&home.join("config"), Some(&linked));
+        let error = vault::status(&home.join("config")).unwrap_err().to_string();
+        assert!(error.contains("outside"), "{error}");
+    }
 }
 
 // Given a home with no key yet

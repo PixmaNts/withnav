@@ -468,7 +468,7 @@ fn load_key(path: &Path, config_dir: &Path) -> Result<Option<[u8; KEY_BYTES]>, V
             path: path.to_path_buf(),
         });
     }
-    if key_in_home(path, config_dir) {
+    if key_in_home(path, config_dir)? {
         return Err(VaultError::KeyInHome {
             path: path.to_path_buf(),
         });
@@ -499,11 +499,16 @@ fn load_key(path: &Path, config_dir: &Path) -> Result<Option<[u8; KEY_BYTES]>, V
     Ok(Some(key))
 }
 
-fn key_in_home(path: &Path, config_dir: &Path) -> bool {
+fn key_in_home(path: &Path, config_dir: &Path) -> Result<bool, VaultError> {
     let key = absolute(path);
-    protected_roots(config_dir)
-        .iter()
-        .any(|root| key.starts_with(absolute(root)))
+    for root in protected_roots(config_dir) {
+        if crate::dirs::lies_in(&key, &absolute(&root))
+            .map_err(|error| VaultError::Store(error.to_string()))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn protected_roots(config_dir: &Path) -> Vec<PathBuf> {
@@ -704,7 +709,7 @@ pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
         }
     }
     let (target, source) = init_target(config_dir)?;
-    if key_in_home(&target, config_dir) {
+    if key_in_home(&target, config_dir)? {
         return Err(VaultError::KeyInHome { path: target });
     }
     let vault_file = path(config_dir);

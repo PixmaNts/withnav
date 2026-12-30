@@ -31,7 +31,7 @@ function refusal(e: unknown, version: number): string {
  * A workflow's stored versions, newest first, and the way back to an earlier one. Returning to a version only proposes
  * its content again as a new version: the owner accepts that proposal, and nothing changes before.
  */
-export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: string; activeVersion?: number; onSignedOut: () => void }) {
+export function WorkflowVersions({ id, activeVersion }: { id: string; activeVersion?: number }) {
   const [read, setRead] = useState<Read>({ status: "loading" })
   const [note, setNote] = useState<Note | null>(null)
   const [busy, setBusy] = useState<number | null>(null)
@@ -46,10 +46,9 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
       if (mine === sequence.current) setRead(versions ? { status: "ready", items: versions.items } : { status: "missing" })
     } catch (e) {
       if (mine !== sequence.current) return
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setRead({ status: "error", error: reasonOf(e) })
     }
-  }, [id, onSignedOut])
+  }, [id])
   // Read again when the workflow's active version moved (an approval elsewhere).
   useEffect(() => {
     void load()
@@ -64,7 +63,6 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
       const offered = await proposeRollback(id, version)
       setNote({ bad: false, proposal: offered.proposal, text: `Retour à la version ${version} proposé comme version ${offered.version} : rien n’est activé avant votre accord.` })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setNote({ bad: true, text: refusal(e, version) })
     } finally {
       sending.current = false

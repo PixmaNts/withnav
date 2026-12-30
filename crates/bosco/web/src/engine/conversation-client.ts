@@ -1,6 +1,6 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
-import { act, ask, type EngineError } from "./api"
+import { act, ask, disconnected } from "./api"
 import { questionsChanged } from "../apps/client"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
@@ -51,16 +51,16 @@ function problemMessage(body: unknown, status: number): string {
   return problem?.errors?.[0]?.message || problem?.title || problem?.code || `HTTP ${status}`
 }
 
-/** One request with the paired cookie, a `Blob` sent as its bytes; a 401 calls `onUnauthorized`, a refusal throws its problem's words. */
-async function request<T>(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await answered(onUnauthorized, method, path, body, signal)
+/** One request with the paired cookie, a `Blob` sent as its bytes; a refusal throws its problem's words. */
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await answered(method, path, body, signal)
   if (response.status === 204) return undefined as T
   const text = await response.text()
   try { return (text ? JSON.parse(text) : undefined) as T } catch { return undefined as T }
 }
 
 /** `request`'s response, for a body that is not JSON. */
-async function answered(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+async function answered(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" }
   const raw = body instanceof Blob
   if (method !== "GET") headers["x-bosco-request"] = "1"
@@ -72,7 +72,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
     throw new HttpError(0, `Bosco is unreachable (${error instanceof Error ? error.message : String(error)}).`)
   }
   if (response.status === 401) {
-    onUnauthorized()
+    disconnected.emit()
     throw new HttpError(401, "This browser is no longer paired.", "unauthenticated")
   }
   if (!response.ok) {
@@ -110,12 +110,12 @@ function refusedFile(file: File, error: unknown): unknown {
 export type StoredFile = { file: File; conversation: string; path: string }
 
 /** Removes from `persona`'s folder a file `conversation` stored and no message names yet. */
-export const removeStoredFile = (persona: string, { conversation, path }: StoredFile, onUnauthorized: () => void) =>
-  request<void>(onUnauthorized, "DELETE", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/files?path=${encodeURIComponent(path)}`)
+export const removeStoredFile = (persona: string, { conversation, path }: StoredFile) =>
+  request<void>("DELETE", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/files?path=${encodeURIComponent(path)}`)
 
 /** What the owner's attached files take in a persona's folder; at least that much when not `complete`. */
 export type FolderUse = { folder: string; files: number; bytes: number; complete: boolean }
-export const folderUse = (persona: string, onUnauthorized: () => void) => request<FolderUse>(onUnauthorized, "GET", `${personaPath(persona)}/files`)
+export const folderUse = (persona: string) => request<FolderUse>("GET", `${personaPath(persona)}/files`)
 
 /**
  * One conversation the search found: whose words matched (`title` when only the title did), the event that holds them,
@@ -129,8 +129,8 @@ export type FoundConversation = {
 export type SearchAnswer = { results: FoundConversation[]; truncated: "count" | "time" | null; unreadable: string[] }
 
 /** The conversations of every persona whose title or words hold every word of `q`; the paired owner only. */
-export const searchConversations = (q: string, onUnauthorized: () => void, signal?: AbortSignal) =>
-  request<SearchAnswer>(onUnauthorized, "GET", `/api/v1/conversations/search?q=${encodeURIComponent(q)}`, undefined, signal)
+export const searchConversations = (q: string, signal?: AbortSignal) =>
+  request<SearchAnswer>("GET", `/api/v1/conversations/search?q=${encodeURIComponent(q)}`, undefined, signal)
 
 /** An MCP tool as the owner reads it: `mcp__searxng__search` is « search (searxng) ». */
 export const toolName = (name: string) => name.replace(/^mcp__(.+?)__(.+)$/, "$2 ($1)")
@@ -186,13 +186,12 @@ function shownEvents(response: Response): Response {
 }
 
 /** The personas the host serves, in roster order. */
-export const listPersonas = (onUnauthorized: () => void) =>
-  request<{ personas?: PersonaEntry[] }>(onUnauthorized, "GET", PERSONAS).then((b) => b.personas ?? [])
+export const listPersonas = () =>
+  request<{ personas?: PersonaEntry[] }>("GET", PERSONAS).then((b) => b.personas ?? [])
 
 /** What `persona` is granted and, for `conversation`, what it offers now; wakes no conversation. */
-export const personaTools = (persona: string, onUnauthorized: () => void, conversation?: string | null) =>
+export const personaTools = (persona: string, conversation?: string | null) =>
   request<PersonaTools>(
-    onUnauthorized,
     "GET",
     `${personaPath(persona)}/tools${conversation ? `?conversation=${encodeURIComponent(conversation)}` : ""}`,
   )
@@ -205,8 +204,8 @@ export const personaTools = (persona: string, onUnauthorized: () => void, conver
 export type WorkflowTool = { name: string; kind: "pinned" | "search" | "call" | (string & {}); workflow?: string; description: string }
 
 /** The workflow tools `persona`'s model receives in a conversation started now; `[]` when it may call no workflow. */
-export const personaWorkflowTools = (persona: string, onUnauthorized: () => void) =>
-  request<{ persona: string; tools: WorkflowTool[] }>(onUnauthorized, "GET", `${personaPath(persona)}/workflow-tools`).then((b) => b.tools)
+export const personaWorkflowTools = (persona: string) =>
+  request<{ persona: string; tools: WorkflowTool[] }>("GET", `${personaPath(persona)}/workflow-tools`).then((b) => b.tools)
 
 /** One native tool of a group, as the definition grants it to the persona; `reason` says why it cannot be granted. */
 type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
@@ -288,18 +287,13 @@ export type DefinitionEdit = {
 /** One fact the owner asked a persona to remember. */
 // A definition and what an update offers it are read and changed as the rest of the page is (`ask`, `act`): a refusal
 // or a lost answer is an `EngineError`, `unknown` when a change may have been made.
-const signedOut = (onUnauthorized: () => void) => (error: EngineError): never => {
-  if (error.status === 401) onUnauthorized()
-  throw error
-}
-
 /** `persona`'s definition as its file holds it now; the paired owner only. */
-export const getDefinition = (persona: string, onUnauthorized: () => void) =>
-  ask<DefinitionView>("GET", `${personaPath(persona)}/definition`).catch(signedOut(onUnauthorized))
+export const getDefinition = (persona: string) =>
+  ask<DefinitionView>("GET", `${personaPath(persona)}/definition`)
 
 /** Saves `edit` as `persona`'s whole definition; refused when the file changed since `edit.revision`. */
-export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthorized: () => void) =>
-  act<DefinitionView>("PUT", `${personaPath(persona)}/definition`, edit).catch(signedOut(onUnauthorized))
+export const putDefinition = (persona: string, edit: DefinitionEdit) =>
+  act<DefinitionView>("PUT", `${personaPath(persona)}/definition`, edit)
 
 /** What this version's default definitions bring to a built-in persona (crates/bosco/src/persona_update.rs). */
 export type PersonaUpdate = {
@@ -308,23 +302,23 @@ export type PersonaUpdate = {
   role: { edited: boolean; current: string; proposed: string; digest: string } | null
 }
 const updatesOf = (b: { updates: PersonaUpdate[] }) => b.updates
-export const personaUpdates = (onUnauthorized: () => void) =>
-  ask<{ updates: PersonaUpdate[] }>("GET", "/api/v1/persona-updates").then(updatesOf, signedOut(onUnauthorized))
-export const answerPersonaUpdate = (persona: string, answer: { revision: string; take: boolean; tools?: string[]; role?: string }, onUnauthorized: () => void) =>
-  act<{ updates: PersonaUpdate[] }>("POST", `${personaPath(persona)}/update`, answer).then(updatesOf, signedOut(onUnauthorized))
+export const personaUpdates = () =>
+  ask<{ updates: PersonaUpdate[] }>("GET", "/api/v1/persona-updates").then(updatesOf)
+export const answerPersonaUpdate = (persona: string, answer: { revision: string; take: boolean; tools?: string[]; role?: string }) =>
+  act<{ updates: PersonaUpdate[] }>("POST", `${personaPath(persona)}/update`, answer).then(updatesOf)
 
 /** The models a conversation of `persona`, and so its definition, may name. */
-export const personaModels = (persona: string, onUnauthorized: () => void) =>
-  request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
+export const personaModels = (persona: string) =>
+  request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>("GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
 
 /** Answers a conversation's request for a secret: the value, for Bosco's vault, or null for « Ignorer ». */
 export const answerSecret = (persona: string, conversation: string, question: string, value: string | null) =>
-  request(() => {}, "POST", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/questions/${encodeURIComponent(question)}`,
+  request("POST", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/questions/${encodeURIComponent(question)}`,
     value === null ? { kind: "ignore" } : { kind: "secret", value }).finally(questionsChanged)
 
 /** The names of the secrets in the vault. */
 export const secretNames = () =>
-  request<{ items?: { name: string }[] }>(() => {}, "GET", "/api/v1/admin/secrets").then((b) => (b.items ?? []).map((s) => s.name))
+  request<{ items?: { name: string }[] }>("GET", "/api/v1/admin/secrets").then((b) => (b.items ?? []).map((s) => s.name))
 
 // The host receives few uploads at once, for every page and persona together: this page sends one at a time, whichever
 // of its chats asks.
@@ -341,10 +335,10 @@ const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
  * is. `onStored` is told of each file once it is in the persona's folder, before any message names it. `onModelToSize`
  * is told of the model whose context size made the host refuse a request.
  */
-export function boscoSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}, confirmReader: (words: string) => Promise<boolean> = async () => false): SessionClient {
+export function boscoSessionClient(persona: string, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}, confirmReader: (words: string) => Promise<boolean> = async () => false): SessionClient {
   const BASE = `${personaPath(persona)}/conversations`
   const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
-  const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body).catch((e: unknown) => {
+  const call = <T,>(method: string, path: string, body?: unknown) => request<T>(method, path, body).catch((e: unknown) => {
     const model = e instanceof HttpError ? modelToSize(e.reason, e.body) : null
     if (model !== null) onModelToSize(model)
     throw e
@@ -386,7 +380,7 @@ export function boscoSessionClient(persona: string, onUnauthorized: () => void, 
     upload: (id, file) =>
       inTurn(() => call<{ attachment_id: string }>("POST", `${one(id)}/attachments?name=${encodeURIComponent(file.name)}`, file))
         .catch((e) => { throw refusedFile(file, e) }),
-    attachment: (id, attachmentId) => answered(onUnauthorized, "GET", `${one(id)}/attachments/${encodeURIComponent(attachmentId)}`).then((r) => r.blob()),
+    attachment: (id, attachmentId) => answered("GET", `${one(id)}/attachments/${encodeURIComponent(attachmentId)}`).then((r) => r.blob()),
     attachFile: async (id, file) => {
       const store = (confirmed: string) => call<{ path: string }>("POST", `${one(id)}/files?name=${encodeURIComponent(file.name)}${confirmed}`, file)
       try {
@@ -407,7 +401,7 @@ export function boscoSessionClient(persona: string, onUnauthorized: () => void, 
       if (lastSeq !== null) headers["last-event-id"] = String(lastSeq)
       return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal }).then(shownEvents)
     },
-    onUnauthorized,
+    onUnauthorized: disconnected.emit,
     // The personas' conversations have no bypass mode.
     bypass: false,
   }

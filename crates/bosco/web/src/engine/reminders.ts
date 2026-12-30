@@ -1,5 +1,5 @@
 import { useEffect } from "react"
-import { EngineError, listFirings, listReminders, reasonOf, type EngineFiring, type EngineReminder } from "./api"
+import { listFirings, listReminders, reasonOf, type EngineFiring, type EngineReminder } from "./api"
 import { createStore } from "../store"
 
 /**
@@ -20,7 +20,6 @@ export const AFTER_DUE_MS = 2_000
 
 const store = createStore<Reminders>({ reminders: [], firings: [], at: null, error: null })
 
-let signedOut: () => void = () => {}
 let inflight: Promise<void> | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let running = 0
@@ -41,7 +40,6 @@ export function refreshReminders(): Promise<void> {
       const [reminders, firings] = await Promise.all([listReminders(), listFirings()])
       store.set({ reminders, firings: onePerReminder(firings), at: new Date(), error: null })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { signedOut(); return }
       store.set({ ...store.get(), error: reasonOf(e) })
     } finally {
       inflight = null
@@ -68,9 +66,8 @@ function schedule() {
 const onVisible = () => { if (document.visibilityState === "visible") void refreshReminders() }
 
 /** Keeps the shared read going while the engine's page is shown. */
-export function useRemindersPolling(onSignedOut: () => void) {
+export function useRemindersPolling() {
   useEffect(() => {
-    signedOut = onSignedOut
     running++
     void refreshReminders()
     document.addEventListener("visibilitychange", onVisible)
@@ -79,7 +76,7 @@ export function useRemindersPolling(onSignedOut: () => void) {
       document.removeEventListener("visibilitychange", onVisible)
       if (running === 0 && timer) { clearTimeout(timer); timer = null }
     }
-  }, [onSignedOut])
+  }, [])
 }
 
 export const useReminders = store.use

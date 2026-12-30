@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { ArrowRightIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -72,7 +72,7 @@ export const usagesOf = (usage: { roles: string[]; personas: string[]; workflows
  * suggested and nothing is pre-selected, because the replacement decides what every role, persona and workflow
  * calls from now on. Choosing loads a read-only preview; only « Remplacer » writes.
  */
-export function ReplaceDialog({ alias, state, busy, blocked, onClose, onApply, onSignedOut }: {
+export function ReplaceDialog({ alias, state, busy, blocked, onClose, onApply }: {
   alias: string
   state: AdminState
   busy: boolean
@@ -81,7 +81,6 @@ export function ReplaceDialog({ alias, state, busy, blocked, onClose, onApply, o
   onClose: () => void
   /** Resolves to the refusal to show, or `null` once the replacement is written (the caller closes the dialog). */
   onApply: (to: string, variant: string | null) => Promise<string | null>
-  onSignedOut: () => void
 }) {
   const source = findModel(state.catalogue, alias)
   // Same API kind only: a role of one kind cannot call a model of another. Disabled models and models of a disabled
@@ -94,8 +93,6 @@ export function ReplaceDialog({ alias, state, busy, blocked, onClose, onApply, o
   const [plan, setPlan] = useState<Plan>({ status: "idle" })
   const [applying, setApplying] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
-  const signedOut = useRef(onSignedOut)
-  signedOut.current = onSignedOut
   const target = candidates.find((model) => model.alias === to)
   const variants = Object.keys(target?.variants ?? {})
 
@@ -111,10 +108,6 @@ export function ReplaceDialog({ alias, state, busy, blocked, onClose, onApply, o
       (data) => { if (live) setPlan({ status: "ready", data }) },
       (error: unknown) => {
         if (!live) return
-        if (error instanceof EngineError && error.status === 401) {
-          signedOut.current()
-          return
-        }
         setPlan({ status: "error", text: replacementRefusal(error, "preview") })
       },
     )

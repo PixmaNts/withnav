@@ -12,7 +12,7 @@ describe("Lancer maintenant", () => {
     let answer: (response: Response) => void = () => {}
     vi.stubGlobal("fetch", (path: string) => { sent.push(path); return new Promise<Response>((resolve) => { answer = resolve }) })
     const started: string[] = []
-    render(<RunNow id="veille" onStarted={(run) => started.push(run)} onSignedOut={() => {}} />)
+    render(<RunNow id="veille" onStarted={(run) => started.push(run)} />)
     const button = screen.getByRole("button", { name: "Lancer maintenant" })
     fireEvent.click(button)
     fireEvent.click(button)
@@ -24,7 +24,7 @@ describe("Lancer maintenant", () => {
 
   it("says why it did not start", async () => {
     vi.stubGlobal("fetch", async () => reply(409, { code: "runs_per_day_reached" }))
-    render(<RunNow id="veille" onStarted={() => {}} onSignedOut={() => {}} />)
+    render(<RunNow id="veille" onStarted={() => {}} />)
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Lancer maintenant" })) })
     expect(screen.getByRole("status").textContent).toBe("Son plafond d’exécutions par jour est atteint.")
   })

@@ -30,7 +30,7 @@ import {
   canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, relaunchRefusal, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
-type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; at: Date; reread: () => void; onSignedOut: () => void }
+type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; at: Date; reread: () => void }
 
 // The tab survives a visit to a task's detail and back, and Aujourd'hui can open the done ones.
 type Tab = "open" | "done" | "all"
@@ -69,14 +69,14 @@ export function EngineWork(props: Props) {
 
 const WHO_ALL = "all"
 
-function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
+function WorkList({ tasks, asks, at, reread }: Props) {
   const current = useSyncExternalStore(subscribeTab, () => tab, () => "open" as Tab)
   const shownView = useSyncExternalStore(subscribeTab, () => view, () => "board" as View)
   const [state, setState] = useState("all")
   const [who, setWho] = useState(WHO_ALL)
   const [kind, setKind] = useState("all")
   const [adding, setAdding] = useState(false)
-  const personas = usePersonaIds(onSignedOut)
+  const personas = usePersonaIds()
   const open = tasks.filter((t) => !isClosed(t))
   const done = tasks.filter(isClosed)
   const inTab = current === "open" ? open : current === "done" ? done : tasks
@@ -113,7 +113,7 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
           <AlarmIcon aria-hidden className="size-4" />Rappels et tâches programmées
         </button>
       </div>
-      {board ? <WorkBoard tasks={tasks} asks={asks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
+      {board ? <WorkBoard tasks={tasks} asks={asks} personas={personas} reread={reread} /> : <>
       <div className="flex flex-wrap items-center gap-2">
         <Tabs value={current} onValueChange={(v) => { if (v === "open" || v === "done" || v === "all") setTab(v) }}>
           <TabsList aria-label="Tâches affichées">
@@ -156,11 +156,11 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
       </>}
       {/* Reminders and scheduled tasks stay one jump away, under the work, beside each other when there is room. */}
       <div id="work-reminders-scheduled-tasks" tabIndex={-1} className="grid items-start gap-4 rounded-xl @5xl:grid-cols-2">
-        <RemindersPanel onSignedOut={onSignedOut} />
-        <ScheduledTasksPanel personas={personas} onSignedOut={onSignedOut} />
+        <RemindersPanel />
+        <ScheduledTasksPanel personas={personas} />
       </div>
       <p className="m-0 text-meta text-muted-foreground">Les activités, comme une sauvegarde vérifiée ou un résumé envoyé, ne sont pas du travail : elles ne figurent pas ici.</p>
-      <AddTask open={adding} personas={personas} categories={categories} tasks={tasks} onClose={() => setAdding(false)} reread={reread} onSignedOut={onSignedOut} />
+      <AddTask open={adding} personas={personas} categories={categories} tasks={tasks} onClose={() => setAdding(false)} reread={reread} />
     </div>
   )
 }
@@ -268,7 +268,7 @@ function AfterPicker({ tasks, selected, selfId, disabled, onChange }: {
   )
 }
 
-function AddTask({ open, personas, categories, tasks, onClose, reread, onSignedOut }: { open: boolean; personas: string[]; categories: string[]; tasks: EngineTask[]; onClose: () => void; reread: () => void; onSignedOut: () => void }) {
+function AddTask({ open, personas, categories, tasks, onClose, reread }: { open: boolean; personas: string[]; categories: string[]; tasks: EngineTask[]; onClose: () => void; reread: () => void }) {
   const [title, setTitle] = useState("")
   const [assignee, setAssignee] = useState("owner")
   const [category, setCategory] = useState("")
@@ -291,7 +291,6 @@ function AddTask({ open, personas, categories, tasks, onClose, reread, onSignedO
       reread()
       location.hash = taskHref(created.id)
     } catch (err) {
-      if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
       if (err instanceof EngineError && err.code === "invalid") setErrors(fieldErrors(err))
       else if (err instanceof EngineError && err.unknown) setErrors({ "": "Résultat inconnu : la tâche a peut-être été créée. Fermez et regardez la liste avant de recommencer." })
       else setErrors({ "": `La tâche n’a pas pu être créée : ${reasonOf(err)}.` })
@@ -376,7 +375,7 @@ type StopRequest = { phase: "sending" | "accepted" | "verify"; revision: number;
 
 type Detail = { status: "loading" } | { status: "missing" } | { status: "error"; error: string } | { status: "ready"; task: EngineTaskDetail }
 
-function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string }) {
+function TaskDetailPage({ id, reread, tasks }: Props & { id: string }) {
   const [back] = useState(backTarget)
   const [detail, setDetail] = useState<Detail>({ status: "loading" })
   // Only the fields the owner touched: a reload after a refusal keeps them, and takes everything else from the server.
@@ -402,16 +401,15 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     if (stopRequest?.phase === "sending") next.current?.focus()
     if (stopRequest?.phase === "verify") stopRefresh.current?.focus()
   }, [stopRequest?.phase])
-  const personas = usePersonaIds(onSignedOut)
+  const personas = usePersonaIds()
   const load = useCallback(async () => {
     try {
       const task = await getTask(id)
       setDetail(task ? { status: "ready", task } : { status: "missing" })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setDetail({ status: "error", error: reasonOf(e) })
     }
-  }, [id, onSignedOut])
+  }, [id])
   useEffect(() => { void load() }, [load])
   useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
   const backLink = (
@@ -456,7 +454,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       reread()
       return saved
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return null }
       if (e instanceof EngineError && (e.status === 412 || e.code === "task_changed")) setNotice({ tone: "bad", stale: true, text: "La tâche a changé depuis sa lecture : rien n’a été écrit. Vos modifications sont gardées ; relisez la tâche, puis enregistrez de nouveau." })
       else if (e instanceof EngineError && e.code === "invalid") { setErrors(fieldErrors(e)); setNotice({ tone: "bad", text: "Modification refusée : corrigez les champs signalés. Rien n’a été écrit." }) }
       else if (e instanceof EngineError && e.code === "transition_refused") setNotice({ tone: "bad", text: `Refusé : ${e.fields[0]?.message ?? "cette tâche ne se modifie pas ici"}.` })
@@ -492,7 +489,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
         reread()
       }
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setStopRequest((request) => request && { ...request, text: `${currentStop?.phase === "accepted" ? "Arrêt demandé. " : ""}Impossible de relire la tâche. Réessayez la lecture.` })
     } finally { inFlight.current = false; setBusy(false) }
   }
@@ -505,7 +501,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       await stopTask(confirmed)
       setStopRequest({ phase: "accepted", revision: confirmed.revision, text: "Arrêt demandé. Le résultat apparaîtra ici." })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       const text = !(e instanceof EngineError) || e.unknown ? "Résultat inconnu : la demande d’arrêt a peut-être été reçue."
         : e.status === 412 ? "La tâche a changé depuis sa lecture."
           : e.status === 409 ? "Cette exécution ne peut plus être arrêtée." : "La demande d’arrêt a été refusée."
@@ -581,7 +576,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
 
       <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="flex min-w-0 flex-col gap-4">
-          {task.agent && <AgentAsksPanel task={task} onAnswered={reread} onSignedOut={onSignedOut} />}
+          {task.agent && <AgentAsksPanel task={task} onAnswered={reread} />}
           <section ref={next} tabIndex={-1} aria-labelledby="t-next" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
             <dl className="m-0 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 @max-[30rem]:grid-cols-1">
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
@@ -754,14 +749,14 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           reread()
         }
         if (stale) setNotice({ tone: "bad", stale: true, text: "Relisez la tâche avant de la modifier de nouveau." })
-      }} onSignedOut={onSignedOut} onSaved={(saved) => {
+      }} onSaved={(saved) => {
         setWait(null)
         focusNext.current = true
         setDetail({ status: "ready", task: saved })
         setNotice({ tone: "ok", text: manualWait(wait) ? "Motif enregistré." : `« ${saved.title} » : mise en attente.` })
         reread()
       }} />}
-      {start && <TaskStartDialog task={start} detail={start} personas={personas} onSignedOut={onSignedOut} onClose={(_, verifyStart) => {
+      {start && <TaskStartDialog task={start} detail={start} personas={personas} onClose={(_, verifyStart) => {
         setStart(null)
         if (verifyStart) setNotice({ tone: "bad", stale: true, text: "Relisez la tâche avant une nouvelle action." })
       }} onStarted={(running) => {
@@ -776,7 +771,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
         setStop(null)
         if (!stopReady) next.current?.focus()
       }} onConfirm={() => void requestStop(stop)} />}
-      {following && !(busy && currentStop) && <TaskTurnWatch task={task} watchStoppable onSignedOut={onSignedOut} onRead={(fresh) => {
+      {following && !(busy && currentStop) && <TaskTurnWatch task={task} watchStoppable onRead={(fresh) => {
         setDetail((current) => current.status !== "ready" || current.task.revision > (fresh?.revision ?? task.revision) ? current
           : fresh ? { status: "ready", task: fresh } : { status: "missing" })
         if (fresh && fresh.state !== "running") {

@@ -44,7 +44,7 @@ export type EngineWork = { tasks: EngineTask[]; proposals?: ProposalItem[]; ques
  * screen's own, so the list and the context columns are the other's and open here as sheets. `focused`: the owner is in
  * this chat, the only one a card may take the keyboard in.
  */
-type Props = { onSignedOut: () => void; work: EngineWork; reread: () => void; slot: Slot; docked: boolean; plain: boolean; focused: boolean; onWaitingChange?: (count: number) => void }
+type Props = { work: EngineWork; reread: () => void; slot: Slot; docked: boolean; plain: boolean; focused: boolean; onWaitingChange?: (count: number) => void }
 
 /** The query caches of the chats on the page: what one changes in a persona's list, the other reads again. */
 const caches = new Set<QueryClient>()
@@ -64,42 +64,33 @@ function listChanged(own: QueryClient, scope: string) {
  * (chat-route.ts) rather than the hash's, and picking, starting or deleting a thread there never changes the hash, so
  * the screen beside stays where it is.
  */
-export function EngineConversation({ onSignedOut, work, reread, slot, docked, plain, focused, onWaitingChange }: Props) {
-  // One refusal signs the page out once, whichever request saw it first.
-  const signedOut = useRef(false)
-  const notify = useRef(onSignedOut)
-  notify.current = onSignedOut
-  const onUnauthorized = useCallback(() => {
-    if (signedOut.current) return
-    signedOut.current = true
-    notify.current()
-  }, [])
+export function EngineConversation({ work, reread, slot, docked, plain, focused, onWaitingChange }: Props) {
   const { persona, workflow } = useThread(slot)
   const [personas, setPersonas] = useState<string[]>([])
   // Kept here: a result of another persona replaces the chat below, and the owner comes back to the same results.
   const [query, setQuery] = useState("")
   useEffect(() => {
     // Without the list the picker shows the current persona alone; the conversations still work.
-    listPersonas(onUnauthorized).then((list) => { setNames(list); setPersonas(list.map((p) => p.id)) }, () => {})
-  }, [onUnauthorized])
-  return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} work={work} reread={reread} slot={slot} docked={docked} plain={plain} focused={focused} workflow={workflow} query={query} onQuery={setQuery} onWaitingChange={onWaitingChange} />
+    listPersonas().then((list) => { setNames(list); setPersonas(list.map((p) => p.id)) }, () => {})
+  }, [])
+  return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} work={work} reread={reread} slot={slot} docked={docked} plain={plain} focused={focused} workflow={workflow} query={query} onQuery={setQuery} onWaitingChange={onWaitingChange} />
 }
 
-type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void; slot: Slot; docked: boolean; plain: boolean; focused: boolean; workflow: string | null; query: string; onQuery: (query: string) => void; folderQuestion: ReactNode; toSize: string | null; composer: RefObject<ComposerHandle | null>; stored: ReturnType<typeof useStoredFiles>; onWaitingChange?: Props["onWaitingChange"] }
+type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; work: EngineWork; reread: () => void; slot: Slot; docked: boolean; plain: boolean; focused: boolean; workflow: string | null; query: string; onQuery: (query: string) => void; folderQuestion: ReactNode; toSize: string | null; composer: RefObject<ComposerHandle | null>; stored: ReturnType<typeof useStoredFiles>; onWaitingChange?: Props["onWaitingChange"] }
 
 /**
  * One persona's conversations: its own transport and its own query cache, both dropped with their streams when another
  * persona is picked, so nothing of one persona's lists, transcripts or events reaches another's.
  */
-function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion" | "toSize" | "composer" | "stored">) {
+function PersonaChat({ persona, ...rest }: Omit<ChatProps, "client" | "labels" | "folderQuestion" | "toSize" | "composer" | "stored">) {
   const { id } = useThread(rest.slot)
   const folder = useFolderQuestion(persona, id)
   const reader = useReaderQuestion()
   const composer = useRef<ComposerHandle>(null)
-  const stored = useStoredFiles(persona, composer, onUnauthorized)
+  const stored = useStoredFiles(persona, composer)
   // The model whose context size the host last asked for: the error leads to that field.
   const [toSize, setToSize] = useState<string | null>(null)
-  const client = useMemo(() => boscoSessionClient(persona, onUnauthorized, folder.ask, stored.onStored, setToSize, reader.ask), [persona, onUnauthorized, folder.ask, stored.onStored, reader.ask])
+  const client = useMemo(() => boscoSessionClient(persona, folder.ask, stored.onStored, setToSize, reader.ask), [persona, folder.ask, stored.onStored, reader.ask])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
@@ -113,7 +104,7 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
         <ChatLabelsContext.Provider value={labels}>
-          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={<>{folder.question}{reader.question}</>} toSize={toSize} composer={composer} stored={stored} onUnauthorized={onUnauthorized} {...rest} />
+          <ConversationChat client={client} persona={persona} labels={labels} folderQuestion={<>{folder.question}{reader.question}</>} toSize={toSize} composer={composer} stored={stored} {...rest} />
         </ChatLabelsContext.Provider>
       </SessionClientContext.Provider>
     </QueryClientProvider>
@@ -167,7 +158,7 @@ type SheetSide = null | "threads" | "context"
 /** The events after which the open conversation's offer may differ (besides a command result about its tools). */
 const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "session.agent_changed"])
 
-function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, slot, docked, plain, focused, workflow, query, onQuery, folderQuestion, toSize, composer, stored, onWaitingChange }: ChatProps) {
+function ConversationChat({ client, persona, personas, labels, work, reread, slot, docked, plain, focused, workflow, query, onQuery, folderQuestion, toSize, composer, stored, onWaitingChange }: ChatProps) {
   const qc = useQueryClient()
   const { id, message, fresh } = useThread(slot)
   const go = useCallback((p: string, to: string | null, replace = false) => goThread({ persona: p, id: to }, { docked, replace }), [docked])
@@ -222,9 +213,9 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const live = !!chat.summary && !chat.stopped
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
   const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title, labels.untitled) : "Nouvelle conversation"
-  const tools = usePersonaTools(persona, id, `${toolsRevision}:${live}`, onUnauthorized)
+  const tools = usePersonaTools(persona, id, `${toolsRevision}:${live}`)
   useEffect(() => { setSheet(null); setOverlay(null); setImage(null) }, [id, message, docked])
-  const attachments = useAttachmentNotice({ persona, conversation: id, draft, images, stored, composer, files, model: chat.selection.model, models: chat.chatModels, tools: tools.body, onChooseModel: () => setOverlay("models"), onUnauthorized })
+  const attachments = useAttachmentNotice({ persona, conversation: id, draft, images, stored, composer, files, model: chat.selection.model, models: chat.chatModels, tools: tools.body, onChooseModel: () => setOverlay("models") })
 
   const close = useCallback(() => {
     setOverlay(null)
@@ -296,7 +287,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const asking = new Set(work?.questions?.map((q) => q.id))
   const threads = <Threads asking={asking} persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
-    search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
+    search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} />} searching={query.trim() !== ""} />
   const reminders = useReminders()
   const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
   const question = askedIn(chat.view)
@@ -308,7 +299,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     + fromHere(reminders.firings, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
-  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} asks={asks} linked={linked} tools={tools} onUnauthorized={onUnauthorized} />
+  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} asks={asks} linked={linked} tools={tools} />
   const about = useAbout()
   const mention = about && about.slot === slot && persona === DEFAULT_PERSONA && id === about.thread ? about : null
   // Gone to another conversation, the line is not kept for a later one.
@@ -570,7 +561,7 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, asks, linked, tools, onUnauthorized }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; asks: { key: string; title: string; hint: string }[]; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void }) {
+function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, asks, linked, tools }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; asks: { key: string; title: string; hint: string }[]; linked: Linked[]; tools: ToolsRead }) {
   // Two chats can each show their context: the headings' ids are this one's.
   const uid = useId()
   const reminders = useReminders()
@@ -638,7 +629,7 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
           <p className="m-0 text-muted-foreground">Un rappel vous prévient ; il ne relance pas la conversation.</p>
         </section>
       )}
-      <PersonaSection persona={persona} model={model} tools={tools} onUnauthorized={onUnauthorized} />
+      <PersonaSection persona={persona} model={model} tools={tools} />
     </div>
   )
 }
@@ -649,16 +640,16 @@ type ToolsRead = { body: PersonaTools | null; error: string | null }
  * The tools `persona` is granted, as its model names them, and for the open conversation what its model is offered
  * now, read again on every revision. Reading wakes nothing: a stopped conversation shows no offer.
  */
-function usePersonaTools(persona: string, conversation: string | null, revision: string, onUnauthorized: () => void): ToolsRead {
+function usePersonaTools(persona: string, conversation: string | null, revision: string): ToolsRead {
   const [read, setRead] = useState<ToolsRead>({ body: null, error: null })
   useEffect(() => {
     let current = true
-    personaTools(persona, onUnauthorized, conversation).then(
+    personaTools(persona, conversation).then(
       (body) => { if (current) setRead({ body, error: null }) },
       (e) => { if (current) setRead((r) => ({ ...r, error: e instanceof Error ? e.message : String(e) })) },
     )
     return () => { current = false }
-  }, [persona, conversation, revision, onUnauthorized])
+  }, [persona, conversation, revision])
   return read
 }
 
@@ -681,26 +672,26 @@ function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n
 }
 
 /** The definition's MCP servers, read once per grants read and only when a server is granted whole. */
-function useWholeServers(persona: string, body: PersonaTools | null, onUnauthorized: () => void): DefinitionServer[] | null | "reading" {
+function useWholeServers(persona: string, body: PersonaTools | null): DefinitionServer[] | null | "reading" {
   const needed = !!body && body.tools.some((t) => t.kind === "mcp_server")
   const [servers, setServers] = useState<{ for: PersonaTools; list: DefinitionServer[] | null } | null>(null)
   useEffect(() => {
     if (!needed || !body) return
     let live = true
-    getDefinition(persona, onUnauthorized).then(
+    getDefinition(persona).then(
       (v) => { if (live) setServers({ for: body, list: v.mcp?.servers ?? null }) },
       () => { if (live) setServers({ for: body, list: null }) },
     )
     return () => { live = false }
-  }, [needed, body, persona, onUnauthorized])
+  }, [needed, body, persona])
   if (!needed) return null
   return servers?.for === body ? servers.list : "reading"
 }
 
 /** The persona of the thread: model, folder and tools, read-only; nothing here grants or removes a tool. */
-function PersonaSection({ persona, model, tools, onUnauthorized }: { persona: string; model: string | null; tools: ToolsRead; onUnauthorized: () => void }) {
+function PersonaSection({ persona, model, tools }: { persona: string; model: string | null; tools: ToolsRead }) {
   const { body, error } = tools
-  const servers = useWholeServers(persona, body, onUnauthorized)
+  const servers = useWholeServers(persona, body)
   const count = body && servers !== "reading" ? countTools(body, servers) : null
   return (
     <section aria-label={`Persona ${nameOf(persona)}`} className="flex flex-col gap-2">

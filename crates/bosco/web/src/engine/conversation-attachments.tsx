@@ -33,26 +33,26 @@ export const ATTACHMENTS_FR: AttachmentLabels = {
 }
 
 /** The persona's definition, read once `needed`: `undefined` meanwhile, `null` when it cannot be. */
-function useDefinition(persona: string, needed: boolean, onUnauthorized: () => void): DefinitionView | null | undefined {
+function useDefinition(persona: string, needed: boolean): DefinitionView | null | undefined {
   const [definition, setDefinition] = useState<DefinitionView | null | undefined>(undefined)
   useEffect(() => {
     if (!needed) return
     let live = true
-    getDefinition(persona, onUnauthorized).then((d) => { if (live) setDefinition(d) }, () => { if (live) setDefinition(null) })
+    getDefinition(persona).then((d) => { if (live) setDefinition(d) }, () => { if (live) setDefinition(null) })
     return () => { live = false }
-  }, [persona, needed, onUnauthorized])
+  }, [persona, needed])
   return definition
 }
 
 /** What the attached files already take in the persona's folder, read each time a first file is attached. */
-function useFolderUse(persona: string, needed: boolean, onUnauthorized: () => void): FolderUse | null {
+function useFolderUse(persona: string, needed: boolean): FolderUse | null {
   const [use, setUse] = useState<FolderUse | null>(null)
   useEffect(() => {
     if (!needed) return
     let live = true
-    folderUse(persona, onUnauthorized).then((u) => { if (live) setUse(u) }, () => { if (live) setUse(null) })
+    folderUse(persona).then((u) => { if (live) setUse(u) }, () => { if (live) setUse(null) })
     return () => { live = false }
-  }, [persona, needed, onUnauthorized])
+  }, [persona, needed])
   return needed ? use : null
 }
 
@@ -133,7 +133,7 @@ const onStored = (file: StoredFile) => { reached.push(file) }
  * how the message that carried some ended: the ones it named are forgotten, the others stay listed until the owner
  * deletes or keeps them.
  */
-export function useStoredFiles(persona: string, composer: RefObject<ComposerHandle | null>, onUnauthorized: () => void) {
+export function useStoredFiles(persona: string, composer: RefObject<ComposerHandle | null>) {
   const all = useSyncExternalStore(watchStored, () => left)
   const stored = useMemo(() => all.filter((s) => s.persona === persona), [all, persona])
   const sent = useCallback((files: File[], ok: boolean) => {
@@ -144,7 +144,7 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
   const forget = useCallback((gone: (s: StoredFile) => boolean) => listed((now) => now.filter((s) => s.persona !== persona || !gone(s))), [persona])
   const remove = useCallback(async (of: Stored) => {
     try {
-      await removeStoredFile(persona, of, onUnauthorized)
+      await removeStoredFile(persona, of)
       composer.current?.detach(of.file)
       forget((s) => s.path === of.path)
     } catch (e) {
@@ -155,7 +155,7 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
         : `Il n’a pas été supprimé : ${e instanceof Error ? e.message : String(e)}`
       listed((now) => now.map((s) => (s.persona === persona && s.path === of.path ? { ...s, problem } : s)))
     }
-  }, [persona, composer, forget, onUnauthorized])
+  }, [persona, composer, forget])
   return { stored, onStored, sent, forget, remove }
 }
 
@@ -164,18 +164,18 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
  * image is being redrawn, and for what could not work at all: a model that does not declare images would be given a
  * mention in place of the picture, and a persona without `read` could never open a file.
  */
-export function useAttachmentNotice({ persona, conversation, draft, files, model, models, tools, images: prepared, stored: kept, composer, onChooseModel, onUnauthorized }: {
+export function useAttachmentNotice({ persona, conversation, draft, files, model, models, tools, images: prepared, stored: kept, composer, onChooseModel }: {
   persona: string; conversation: string | null; draft: string; files: File[]; model: string | null; models: ModelEntry[]; tools: PersonaTools | null
   images: ReturnType<typeof usePreparedImages>; stored: ReturnType<typeof useStoredFiles>; composer: RefObject<ComposerHandle | null>
-  onChooseModel: () => void; onUnauthorized: () => void
+  onChooseModel: () => void
 }): { notice: ReactNode; blocked: boolean } {
   const images = files.filter(isRasterImage)
   const documents = files.filter((f) => !isRasterImage(f))
   const canRead = !tools || tools.tools.some((t) => t.name === "read")
   const apps = tools?.tools.some((t) => t.name === "app_look") === true
   const unreadable = useUnreadable(files, apps).filter((f) => documents.includes(f))
-  const definition = useDefinition(persona, (images.length > 0 && !model) || unreadable.length > 0, onUnauthorized)
-  const use = useFolderUse(persona, documents.length > 0 && canRead, onUnauthorized)
+  const definition = useDefinition(persona, (images.length > 0 && !model) || unreadable.length > 0)
+  const use = useFolderUse(persona, documents.length > 0 && canRead)
   const own = definition === undefined ? undefined : definition?.model?.effective ?? null
   const used = model ?? own
   const notices: ReactNode[] = []

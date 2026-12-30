@@ -201,3 +201,19 @@ pub fn validate(document: &Value) -> Vec<Diagnostic> {
     }
     errors
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::definitions::workflow::tests::taken;
+
+    /// A reminder, as for a workflow.
+    #[test]
+    fn a_new_source_field_is_a_reminder_for_the_proposal_sheet() {
+        assert_eq!(
+            taken::<Source>(),
+            "lang kind id description schedule fetch program event"
+        );
+        assert_eq!(taken::<Fetch>(), "url");
+    }
+}

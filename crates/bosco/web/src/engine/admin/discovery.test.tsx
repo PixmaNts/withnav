@@ -11,7 +11,6 @@ type Call = { method: string; path: string; body: unknown; headers: Record<strin
 type Reply = { status: number; body?: unknown; problem?: boolean }
 type Route = (call: Call) => Reply | undefined
 let calls: Call[] = []
-const signedOut = vi.fn()
 
 function serve(route: Route) {
   calls = []
@@ -91,7 +90,6 @@ afterEach(() => {
   location.hash = ""
   cleanup()
   vi.unstubAllGlobals()
-  signedOut.mockReset()
 })
 
 const nav = (label: string) => fireEvent.click(within(screen.getByRole("navigation", { name: "Administration" })).getByRole("button", { name: new RegExp(`^${label}`) }))
@@ -105,7 +103,7 @@ const modelRow = (alias: string) => document.querySelector(`[data-model="${alias
 
 async function openDiscover(route: Route = discoveryRoute()) {
   serve(route)
-  render(<Admin onSignedOut={signedOut} />)
+  render(<Admin />)
   await screen.findByText("OmniRoute")
   nav("Modèles")
   fireEvent.click(screen.getByRole("tab", { name: /^Découvrir/ }))
@@ -297,7 +295,7 @@ describe("Modèles › Découvrir", () => {
 describe("Modèles disparus mais encore utilisés", () => {
   it("raises a top-of-page alert, a badge in the sub-navigation and a red row naming who uses the model", async () => {
     serve(discoveryRoute())
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     expect(within(screen.getByRole("navigation", { name: "Administration" })).getByRole("button", { name: /^Modèles/ }).textContent).toContain("1")
     nav("Modèles")
@@ -319,7 +317,7 @@ describe("Modèles disparus mais encore utilisés", () => {
 
   it("opens the row from the alert", async () => {
     serve(discoveryRoute())
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     nav("Modèles")
     fireEvent.click(screen.getByRole("button", { name: "Voir la ligne" }))
@@ -328,7 +326,7 @@ describe("Modèles disparus mais encore utilisés", () => {
 
   it("keeps the model on request as an acknowledgement of this page only: nothing is written", async () => {
     serve(discoveryRoute())
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     nav("Modèles")
     fireEvent.click(within(modelRow(TERRA)).getByRole("button", { name: "Garder quand même" }))
@@ -344,7 +342,7 @@ describe("Modèles disparus mais encore utilisés", () => {
     serve((call) => (call.path === "/api/v1/admin"
       ? { status: 200, body: { ...STATE, gone_models: [{ ...STATE.gone_models[0], used_by: [] }] } }
       : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     nav("Modèles")
     expect(document.querySelector("[data-section=gone-alert]")).toBeNull()
@@ -354,7 +352,7 @@ describe("Modèles disparus mais encore utilisés", () => {
 
   it("flags the role that names a model its provider no longer announces", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     nav("Rôles")
     expect(within(document.querySelector('[data-agent="planner"]') as HTMLElement).getByText("Disparu de OmniRoute")).toBeTruthy()
@@ -364,7 +362,7 @@ describe("Modèles disparus mais encore utilisés", () => {
 describe("Capacités et leur source", () => {
   const open = async (alias: string, route: Route = readState) => {
     serve(route)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     nav("Modèles")
     fireEvent.click(within(modelRow(alias)).getByRole("button", { name: /./ }))
@@ -415,7 +413,7 @@ describe("Capacités et leur source", () => {
   it("opens a model on its size from the address a refused message gives", async () => {
     location.hash = `#administration/modeles/${encodeURIComponent(SONNET)}`
     serve(unsized)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     const detail = within(await screen.findByRole("complementary", { name: "Détail de combo/claude-sonnet-5-5" }))
     await waitFor(() => expect(document.activeElement).toBe(detail.getByLabelText("Contexte")))
   })
@@ -553,7 +551,7 @@ describe("Fournisseurs › Ajouter un fournisseur", () => {
   const presetsRoute = (call: Call): Reply | undefined => (call.path === "/api/v1/admin/presets" ? { status: 200, body: PRESETS } : readState(call))
   const start = async (route: Route = presetsRoute) => {
     serve(route)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     fireEvent.click(screen.getByRole("button", { name: "Ajouter un fournisseur" }))
     return within(await screen.findByRole("region", { name: "Choisir un fournisseur" }))
@@ -631,7 +629,7 @@ describe("Fournisseurs › Ajouter un fournisseur", () => {
 
   it("falls back to the blank form when the presets cannot be read", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute")
     fireEvent.click(screen.getByRole("button", { name: "Ajouter un fournisseur" }))
     const picker = within(await screen.findByRole("region", { name: "Choisir un fournisseur" }))

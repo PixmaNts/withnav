@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { Button } from "@/components/ui/button"
 import { Callout, Loading, Pill, plural } from "../../ui"
-import { EngineError } from "../api"
 import { NoEffectMeanwhile, useAuthenticationOff } from "../no-authentication"
 import { getSignIn, setSignInPassword, turnPasswordOff, type AdminPassword, type AdminSignIn } from "../admin-api"
 import { forgetOidcEnd, oidcEnd } from "../oidc"
@@ -29,7 +28,7 @@ const FIELD: Record<string, string> = {
 
 const SUB = "Les façons d’ouvrir Bosco dans un navigateur."
 
-export function SignInScreen(props: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
+export function SignInScreen(props: { address?: Address; leave?: (url: string) => void }) {
   if (!useAuthenticationOff()) return <SignIn {...props} />
   return (
     <NoEffectMeanwhile title="Connexion" sub={SUB}>
@@ -43,7 +42,7 @@ export function SignInScreen(props: { onSignedOut: () => void; address?: Address
  * a group of its own, that the owner turns on, sets up and turns off. The e-mail is never shown: the server does not
  * give it back. `leave` takes the browser to the identity provider.
  */
-function SignIn({ onSignedOut, address = location, leave = (url) => location.assign(url) }: { onSignedOut: () => void; address?: Address; leave?: (url: string) => void }) {
+function SignIn({ address = location, leave = (url) => location.assign(url) }: { address?: Address; leave?: (url: string) => void }) {
   const [state, setState] = useState<AdminSignIn | null>(null)
   const password = state?.password
   // Back from the provider, where this screen sent the browser to link an identity.
@@ -57,11 +56,10 @@ function SignIn({ onSignedOut, address = location, leave = (url) => location.ass
       setUnread(false)
       return true
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else { setUnread(true); setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` }) }
+      { setUnread(true); setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` }) }
       return false
     }
-  }, [onSignedOut])
+  }, [])
   useEffect(() => { void read() }, [read])
 
   return (
@@ -76,8 +74,8 @@ function SignIn({ onSignedOut, address = location, leave = (url) => location.ass
       </Group>
       {!state && !unread && <Loading rows={2} label="Connexion" />}
       {!state && unread && <div><Button size="sm" onClick={() => { setNote(null); setUnread(false); void read() }}>Réessayer</Button></div>}
-      {password && <PasswordGroup password={password} safe={passwordMayTravel(address)} read={read} say={setNote} onSignedOut={onSignedOut} />}
-      {state && <OidcGroup oidc={state.oidc} safe={passwordMayTravel(address)} currentNeeded={state.password.current_password_needed} read={read} quiet={() => setNote(null)} onSignedOut={onSignedOut} leave={leave} />}
+      {password && <PasswordGroup password={password} safe={passwordMayTravel(address)} read={read} say={setNote} />}
+      {state && <OidcGroup oidc={state.oidc} safe={passwordMayTravel(address)} currentNeeded={state.password.current_password_needed} read={read} quiet={() => setNote(null)} leave={leave} />}
     </div>
   )
 }
@@ -86,7 +84,7 @@ function SignIn({ onSignedOut, address = location, leave = (url) => location.ass
 const timeLeft = (ms: number) => (ms < 60_000 ? "moins d’une minute" : plural(Math.floor(ms / 60_000), "minute"))
 
 /** `safe`: the page's own address may carry a password. The server says the same of the address it was asked at. */
-function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: AdminPassword; safe: boolean; read: () => Promise<boolean>; say: (note: Note | null) => void; onSignedOut: () => void }) {
+function PasswordGroup({ password, safe, read, say }: { password: AdminPassword; safe: boolean; read: () => Promise<boolean>; say: (note: Note | null) => void }) {
   const { on } = password
   const allowed = safe && password.allowed_here
   // Counted from the last read. The server counts too: this only shows the field in time.
@@ -127,7 +125,7 @@ function PasswordGroup({ password, safe, read, say, onSignedOut }: { password: A
       clear()
       if (await read()) say({ bad: false, text: done })
     } catch (error) {
-      await answerRefusedChange(error, { fields: FIELD, refused: REFUSED, currentNeeded, read, place: refuse, say, onSignedOut })
+      await answerRefusedChange(error, { fields: FIELD, refused: REFUSED, currentNeeded, read, place: refuse, say })
     } finally {
       sending.current = false
       setBusy(false)

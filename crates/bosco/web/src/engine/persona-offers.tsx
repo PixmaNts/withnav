@@ -31,10 +31,10 @@ const choose = (persona: string, tools: string[]) => { if (!chosen.has(persona))
 /** Unticks in the editor what the offer had ticked and he left as it was. */
 const untick = (persona: string, ticked: string[]) => { if (ticked.length > 0) window.dispatchEvent(new CustomEvent(OFFER_DECLINED, { detail: { persona, ticked } })) }
 /** Before a save: whether some of what the offer ticked was declined in another page since, in which case it is unticked. */
-export async function declinedElsewhere(persona: string, onUnauthorized: () => void): Promise<boolean> {
+export async function declinedElsewhere(persona: string): Promise<boolean> {
   const ticked = chosen.get(persona)?.ticked ?? []
   if (ticked.length === 0) return false
-  const open = (await personaUpdates(onUnauthorized)).find((u) => u.persona === persona)?.rights.map((r) => r.tool) ?? []
+  const open = (await personaUpdates()).find((u) => u.persona === persona)?.rights.map((r) => r.tool) ?? []
   const gone = ticked.filter((tool) => !open.includes(tool))
   if (gone.length === 0) return false
   forgetChosen(persona)
@@ -46,14 +46,14 @@ export const forgetChosen = (persona: string) => { if (chosen.delete(persona)) t
 const toThe = (persona: string) => `à ${nameOf(persona)}`
 const ofThe = (persona: string) => `de ${nameOf(persona)}`
 
-export function PersonaOffers({ persona, onUnauthorized }: { persona?: string; onUnauthorized: () => void }) {
+export function PersonaOffers({ persona }: { persona?: string }) {
   const [updates, setUpdates] = useState<PersonaUpdate[]>([])
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const read = useCallback(async () => {
     // A browser that may not change definitions is offered nothing.
-    try { setUpdates(await personaUpdates(onUnauthorized)) } catch { /* the page stands without the offer */ }
-  }, [onUnauthorized])
+    try { setUpdates(await personaUpdates()) } catch { /* the page stands without the offer */ }
+  }, [])
   useEffect(() => {
     void read()
     const again = () => void read()
@@ -64,7 +64,7 @@ export function PersonaOffers({ persona, onUnauthorized }: { persona?: string; o
     setBusy(true)
     setProblem(null)
     try {
-      setUpdates(await answerPersonaUpdate(update.persona, { revision: update.revision, ...body }, onUnauthorized))
+      setUpdates(await answerPersonaUpdate(update.persona, { revision: update.revision, ...body }))
       if (body.tools) {
         const ticked = chosen.get(update.persona)?.ticked ?? []
         forgetChosen(update.persona)

@@ -41,7 +41,7 @@ afterEach(() => { location.hash = ""; cleanup(); vi.unstubAllGlobals() })
 const nav = (label: string) => fireEvent.click(within(screen.getByRole("navigation", { name: "Administration" })).getByRole("button", { name: new RegExp(`^${label}`) }))
 const open = async (state: unknown = STATE) => {
   serve(state)
-  render(<Admin onSignedOut={() => {}} />)
+  render(<Admin />)
   await screen.findByRole("heading", { level: 1, name: "Fournisseurs" })
 }
 const openModel = async (state: unknown = STATE) => {

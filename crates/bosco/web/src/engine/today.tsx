@@ -49,7 +49,7 @@ const sourceFailure = (reason: string) => {
 }
 
 /** The outages of now, read again with each reading of the page (`at`); a failed read keeps the last good one. */
-function useOutages(at: Date, onSignedOut: () => void) {
+function useOutages(at: Date) {
   const [state, setState] = useState<{ outages: EngineOutages; error: string | null }>({ outages: { workflows: [], sources: [], capped: [] }, error: null })
   useEffect(() => {
     let live = true
@@ -57,12 +57,11 @@ function useOutages(at: Date, onSignedOut: () => void) {
       (outages) => { if (live) setState({ outages, error: null }) },
       (e: unknown) => {
         if (!live) return
-        if (e instanceof EngineError && e.status === 401) onSignedOut()
         else setState((last) => ({ ...last, error: reasonOf(e) }))
       },
     )
     return () => { live = false }
-  }, [at, onSignedOut])
+  }, [at])
   return state
 }
 
@@ -71,7 +70,7 @@ function useOutages(at: Date, onSignedOut: () => void) {
  * the team holds, what is merely expected and what was finished: one list on a phone, two or three columns on a wide
  * screen. Read from the engine only.
  */
-export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
+export function EngineToday({ data, reread }: { data: Data; reread: () => void }) {
   const mine = data.tasks.filter(ownerTodo).sort((a, b) => (a.due_at ?? "\uffff").localeCompare(b.due_at ?? "\uffff"))
   const stuck = data.tasks.filter((t) => t.state === "blocked" || t.state === "failure" || (t.kind === "incident" && t.state !== "done" && t.state !== "cancelled"))
   const waiting = data.tasks.filter((t) => t.state === "waiting")
@@ -84,7 +83,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const count = proposals.length + questions.length + mine.length + firings.length
   // An app's own card on this page may ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
   const kept = (useApps() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
-  const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
+  const { outages, error: outagesError } = useOutages(data.at)
   const { backup } = outages
   const down = [
     ...outages.workflows.map((w) => ({ key: `down:${w.workflow_id}`, id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
@@ -101,7 +100,6 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
       await finishTask(task)
       setNotice({ text: `« ${task.title} » est terminée.`, bad: false })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setNotice(e instanceof EngineError && e.code === "task_changed"
         ? { text: `« ${task.title} » a changé depuis la dernière lecture : elle a été relue, vérifiez-la avant de la terminer.`, bad: true }
         : e instanceof EngineError && e.code === "transition_refused"
@@ -122,7 +120,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         </p>
       </header>
       {notice && <OutcomeLine outcome={notice} />}
-      <PersonaOffers onUnauthorized={onSignedOut} />
+      <PersonaOffers />
 
       <Lanes data-section="today-lanes">
         {/* The title above already says how many things wait: the name of this part is for a screen reader. */}

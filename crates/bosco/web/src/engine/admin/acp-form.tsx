@@ -83,14 +83,13 @@ const overSsh = (program: string) => program.split("/").pop() === "ssh"
  * One agent's declaration, edited and tried. Nothing starts before « Essayer », which sends exactly what is shown;
  * any change, or leaving, gives the try up.
  */
-export function AgentForm({ initial, existing, label, busy, onSave, onUnauthorized, children }: {
+export function AgentForm({ initial, existing, label, busy, onSave, children }: {
   initial: AcpDeclared
   /** A stored agent: its id stays, and its last try shows until what starts it changes. */
   existing?: { tried?: AcpTried | null; failed?: AcpFailed | null }
   label: string
   busy: boolean
   onSave: (agent: AcpDeclared) => void
-  onUnauthorized: () => void
   /** What stands between the fields and the buttons, and the buttons beside « Enregistrer ». */
   children?: { before?: ReactNode; after?: ReactNode }
 }) {
@@ -135,7 +134,6 @@ export function AgentForm({ initial, existing, label, busy, onSave, onUnauthoriz
       if (!asked.signal.aborted) setResult(answer)
     } catch (e) {
       if (asked.signal.aborted) return
-      if (e instanceof EngineError && e.status === 401) onUnauthorized()
       else setResult({ refused: acpRefusal(e) })
     } finally { if (running.current === asked) setTesting(false) }
   }

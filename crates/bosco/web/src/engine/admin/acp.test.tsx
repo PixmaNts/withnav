@@ -11,7 +11,7 @@ async function open(...answers: Response[]) {
   const fetch = vi.fn()
   for (const answer of answers) fetch.mockResolvedValueOnce(answer)
   vi.stubGlobal("fetch", fetch)
-  render(<AcpScreen onSignedOut={vi.fn()} notify={vi.fn()} />)
+  render(<AcpScreen notify={vi.fn()} />)
   await screen.findByText("Modifier")
   return { fetch, card: () => document.querySelector("[data-acp-agent]")!.textContent!.replace(/\s+/g, " ") }
 }

@@ -31,7 +31,7 @@ async function open(state: Partial<State> = {}, origin = HERE, answer: (put: Put
     puts.push(put)
     return answer(put)
   }))
-  render(<PublicAccessSection onSignedOut={() => {}} notify={notify} onDirty={onDirty} onSaved={onSaved} origin={origin} />)
+  render(<PublicAccessSection notify={notify} onDirty={onDirty} onSaved={onSaved} origin={origin} />)
   await screen.findByLabelText("Adresse publique")
 }
 const address = () => screen.getByLabelText("Adresse publique") as HTMLInputElement

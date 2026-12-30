@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
 import { discoverModels } from "./admin-api"
 import { answerSecret, boscoSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
+import { disconnected } from "./api"
 
 /**
  * The Conversation tab's transport: the paired cookie only. Every request is recorded with its method, path, headers
@@ -25,7 +26,8 @@ const empty = () => new Response(null, { status: 204 })
 afterEach(() => vi.unstubAllGlobals())
 
 const signedOut = vi.fn()
-const client = boscoSessionClient("bosco", signedOut)
+disconnected.subscribe(signedOut)
+const client = boscoSessionClient("bosco")
 const last = () => calls[calls.length - 1]!
 
 /** What every request of the tab holds: the cookie, never a bearer; the CSRF header exactly on what makes the host act. */
@@ -38,7 +40,7 @@ function expectCookieOnly(c: Call, mutation: boolean) {
 
 it("sends the header with the reads that make the host act, which it refuses without", async () => {
   serve(json({}))
-  await getDefinition("bosco", signedOut)
+  await getDefinition("bosco")
   await discoverModels("mock").catch(() => {})
   expect(calls.map((c) => c.path)).toEqual(["/api/v1/personas/bosco/definition", "/api/v1/admin/providers/mock/models"])
   for (const call of calls) {
@@ -150,26 +152,26 @@ describe("the cookie client's routes", () => {
   })
 
   it("scopes the routes and the query keys by persona, escaping its id", async () => {
-    const shopper = boscoSessionClient("shopper", signedOut)
+    const shopper = boscoSessionClient("shopper")
     expect([client.scope, shopper.scope]).toEqual(["bosco:bosco", "bosco:shopper"])
     serve(json({ sessions: [] }))
     await shopper.list()
     expect(last().path).toBe("/api/v1/personas/shopper/conversations")
-    await boscoSessionClient("a/b", signedOut).summary("s1")
+    await boscoSessionClient("a/b").summary("s1")
     expect(last().path).toBe("/api/v1/personas/a%2Fb/conversations/s1")
   })
 
   it("lists the personas and reads one persona's granted tools, read-only", async () => {
     serve(json({ personas: [{ id: "bosco" }, { id: "shopper" }] }))
-    expect(await listPersonas(signedOut)).toEqual([{ id: "bosco" }, { id: "shopper" }])
+    expect(await listPersonas()).toEqual([{ id: "bosco" }, { id: "shopper" }])
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas", null])
     expectCookieOnly(last(), false)
     const tools = { persona: "shopper", root: "/home/o/.bosco/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] }
     serve(json(tools))
-    expect(await personaTools("shopper", signedOut)).toEqual(tools)
+    expect(await personaTools("shopper")).toEqual(tools)
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools", null])
     expectCookieOnly(last(), false)
-    await personaTools("shopper", signedOut, "s/1")
+    await personaTools("shopper", "s/1")
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools?conversation=s%2F1", null])
   })
 

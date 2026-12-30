@@ -32,7 +32,7 @@ function serve(oidc: () => AdminOidc, route: (call: Call) => Reply | undefined =
 const leave = vi.fn()
 const writes = () => calls.filter((call) => call.method !== "GET")
 const open = async (address = "https://bosco.example/") => {
-  render(<SignInScreen onSignedOut={() => {}} address={new URL(address)} leave={leave} />)
+  render(<SignInScreen address={new URL(address)} leave={leave} />)
   const title = await screen.findByRole("heading", { level: 2, name: "Fournisseur d’identité (OIDC)" })
   return within(title.closest("section")!)
 }

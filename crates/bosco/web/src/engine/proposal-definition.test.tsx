@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Offered } from "./definition"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProposedChange, RunQuestion } from "./api"
 import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS } from "./proposed-definition"
@@ -134,24 +134,6 @@ describe("a change proposal, for every kind of definition", () => {
   it.each(PROPOSALS)("%s", (_, proposal) => {
     render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(shown()).toMatchSnapshot()
-  })
-
-  it("quotes in sight what it has no words for, and never claims such a step does nothing", () => {
-    const steps = [
-      { id: "mail", email: { to: "'a@x.test'" } },
-      { ...agent, agent: { ...agent.agent, tools: ["curl"], network: true } },
-      { ...app, tool: { ...app.tool, access: "erase" } },
-    ]
-    render(<ProposedDefinition offered={runQuestionOf(workflow(steps, { notify: "sms" }))} answer={async () => {}} />)
-    const quoted = document.querySelector("[data-undescribed]")!
-    expect(quoted.closest("details")).toBeNull()
-    for (const said of ["mail.email", "a@x.test", "sum.agent.network", "notify", "sms"]) expect(quoted.textContent).toContain(said)
-    const abilities = screen.getByRole("region", { name: "Ce qu’il peut faire" }).textContent!
-    expect(abilities).toContain("curl, il peut agir à l’extérieur")
-    expect(abilities).toContain("Écrit dans l’app watch")
-    cleanup()
-    render(<ProposedDefinition offered={runQuestionOf(workflow([{ id: "mail", email: {} }]))} />)
-    expect(screen.queryByText(/N’appelle aucun outil/)).toBeNull()
   })
 
   it.each(STARTS)("says after approval when %s starts it", async (_, start) => {

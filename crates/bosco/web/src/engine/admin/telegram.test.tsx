@@ -41,7 +41,7 @@ function serve(state: unknown, route: (call: Call) => Reply | undefined = () => 
 
 const writes = () => calls.filter((call) => call.method !== "GET")
 const open = async () => {
-  render(<TelegramSetup onSignedOut={() => {}} onDirty={() => {}} />)
+  render(<TelegramSetup onDirty={() => {}} />)
   await screen.findByText(/BotFather/)
 }
 const input = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement

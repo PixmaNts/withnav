@@ -49,9 +49,8 @@ export const BACKUP_FAILED: Record<string, string> = {
 const MAX_KEEP = 30
 
 /** The nightly backups: what the last ones came to, and their three settings, followed without a restart. */
-function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
+function AutomaticSection({ state, onDirty, onSaved }: {
   state: AutomaticBackups
-  onSignedOut: () => void
   onDirty: (dirty: boolean) => void
   /** The settings changed, or must be read again. */
   onSaved: () => Promise<void>
@@ -90,8 +89,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
       await reload()
       setDone(true)
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else if (error instanceof EngineError && error.code === "settings_changed") setStale(true)
+      if (error instanceof EngineError && error.code === "settings_changed") setStale(true)
       else setProblem(explain(error).text)
     } finally {
       setBusy(false)
@@ -151,8 +149,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
  * Backups written beside Bosco's data by the same code as `bosco backup`. The page
  * lists and deletes them and gives the restore command; no archive goes through the browser.
  */
-export function BackupList({ onSignedOut, onDirty, onSaved }: {
-  onSignedOut: () => void
+export function BackupList({ onDirty, onSaved }: {
   onDirty: (dirty: boolean) => void
   /** `bosco.json` changed: what shares its revision has to be read again. */
   onSaved: () => void
@@ -163,9 +160,8 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
   const [note, setNote] = useState<{ bad: boolean; text: string } | null>(null)
 
   const failed = useCallback((error: unknown, prefix: string) => {
-    if (error instanceof EngineError && error.status === 401) onSignedOut()
-    else setNote({ bad: true, text: REFUSED[error instanceof EngineError ? error.code ?? "" : ""] ?? `${prefix} : ${describe(error)}` })
-  }, [onSignedOut])
+    setNote({ bad: true, text: REFUSED[error instanceof EngineError ? error.code ?? "" : ""] ?? `${prefix} : ${describe(error)}` })
+  }, [])
 
   const read = useCallback(async () => {
     try {
@@ -200,7 +196,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
         {state && (
           <>
             {state.automatic
-              ? <AutomaticSection state={state.automatic} onSignedOut={onSignedOut} onDirty={onDirty} onSaved={async () => { await read(); onSaved() }} />
+              ? <AutomaticSection state={state.automatic} onDirty={onDirty} onSaved={async () => { await read(); onSaved() }} />
               : <p className="m-0 text-warn">Les réglages des sauvegardes automatiques sont illisibles : corrigez config/bosco.json. Aucune ne se fait en attendant.</p>}
             <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Dossier : {state.directory}</p>
             {state.backups.length > 0 && (

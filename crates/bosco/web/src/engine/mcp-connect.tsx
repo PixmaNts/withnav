@@ -28,7 +28,7 @@ type Asked = McpPicked & { url: string; headers: Record<string, string>; token_h
  */
 export function McpConnect({ view, reread, pick }: { view: ProposalView; reread: () => Promise<void>; pick: (picked: McpPicked | null) => void }) {
   const asked = view.edit as Asked
-  const personas = usePersonaIds(() => {})
+  const personas = usePersonaIds()
   const [offered, setOffered] = useState<McpTool[] | null>(null)
   const [persona, setPersona] = useState(asked.persona)
   const [ticked, setTicked] = useState<string[]>([])

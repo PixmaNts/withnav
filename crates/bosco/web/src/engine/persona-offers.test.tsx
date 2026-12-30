@@ -29,7 +29,7 @@ const QUESTION = "Bosco peut maintenant : lancer un workflow à la demande ; pr�
 
 it("says what each new right lets do and gives them all in one press", async () => {
   const posted = serve(false)
-  render(<PersonaOffers onUnauthorized={() => {}} />)
+  render(<PersonaOffers />)
   await screen.findByText(QUESTION)
   fireEvent.click(screen.getByText("Donner ces droits"))
   await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull())
@@ -38,7 +38,7 @@ it("says what each new right lets do and gives them all in one press", async () 
 
 it("declines, and never offers to replace a role he edited", async () => {
   const posted = serve(true)
-  render(<PersonaOffers onUnauthorized={() => {}} />)
+  render(<PersonaOffers />)
   await screen.findByText(QUESTION)
   expect(screen.queryByText("Prendre le nouveau rôle")).toBeNull()
   expect(screen.getByText("Comparer")).toBeTruthy()
@@ -48,7 +48,7 @@ it("declines, and never offers to replace a role he edited", async () => {
 
 it("says nothing changed when the answer is refused and keeps the offer", async () => {
   serve(false, true)
-  render(<PersonaOffers onUnauthorized={() => {}} />)
+  render(<PersonaOffers />)
   await screen.findByText(QUESTION)
   fireEvent.click(screen.getByText("Donner ces droits"))
   expect((await screen.findByRole("alert")).textContent).toContain("Rien n’a changé")
@@ -57,7 +57,7 @@ it("says nothing changed when the answer is refused and keeps the offer", async 
 
 it("« Choisir » opens the persona at its rights and saves nothing", async () => {
   const posted = serve(false)
-  render(<PersonaOffers onUnauthorized={() => {}} />)
+  render(<PersonaOffers />)
   await screen.findByText(QUESTION)
   fireEvent.click(screen.getByText("Choisir"))
   expect(location.hash).toBe("#personas/bosco/outils")
@@ -66,7 +66,7 @@ it("« Choisir » opens the persona at its rights and saves nothing", async () =
 
 it("does not claim nothing changed when no answer came back", async () => {
   serve(false, false, true)
-  render(<PersonaOffers onUnauthorized={() => {}} />)
+  render(<PersonaOffers />)
   await screen.findByText(QUESTION)
   fireEvent.click(screen.getByText("Donner ces droits"))
   const said = await screen.findByText(/Pas de réponse claire/)
@@ -75,7 +75,7 @@ it("does not claim nothing changed when no answer came back", async () => {
 
 it("is told as news, the warning kept for rights he may have removed", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ updates: [{ ...offer(false), maybe_removed: true }] }), { headers: { "content-type": "application/json" } })))
-  const { container } = render(<PersonaOffers onUnauthorized={() => {}} />)
+  const { container } = render(<PersonaOffers />)
   await screen.findByText(QUESTION)
   expect(container.querySelector('[data-tone="warn"]')).toBeNull()
   expect(container.querySelectorAll('[data-tone="info"]')).toHaveLength(2)
@@ -88,7 +88,7 @@ it.each([
 ])("names a rewritten role instead of highlighting all of it", async (current, proposed, said) => {
   const role = { edited: false, current, proposed, digest: "sha256:d" }
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ updates: [{ ...offer(false), role }] }), { headers: { "content-type": "application/json" } })))
-  const { container } = render(<PersonaOffers onUnauthorized={() => {}} />)
+  const { container } = render(<PersonaOffers />)
   expect(await screen.findByText(said)).toBeTruthy()
   expect(container.querySelector("mark")).toBeNull()
 })

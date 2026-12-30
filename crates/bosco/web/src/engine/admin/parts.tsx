@@ -4,8 +4,9 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { H1 } from "../../ui"
+import { EngineError } from "../api"
 import type { CapabilitySource } from "../admin-api"
-import { SOURCE_LABEL, consumerOf } from "./shared"
+import { SOURCE_LABEL, consumerOf, describe } from "./shared"
 
 /** The class of every native select of the Administration: the same height and border as an input, 44 px on touch. */
 export const SELECT = "h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm pointer-coarse:h-11 pointer-coarse:text-base"
@@ -212,4 +213,53 @@ export function ConsumerLinks({ entries, goRoles }: { entries: string[]; goRoles
       })}
     </>
   )
+}
+
+/**
+ * One saved setting: read, edited as a draft, then written against the revision read. `conflict` is a write the host
+ * refused because the setting moved since; it stands until the next read. `fetch` and `draftOf` must not change
+ * between renders, nor `adopted`, told of each state the screen takes as saved.
+ */
+export function useSetting<State, Draft>(
+  fetch: () => Promise<State>, draftOf: (state: State) => Draft, onDirty: (dirty: boolean) => void, adopted: (state: State) => void,
+) {
+  const [state, setState] = useState<State | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [readError, setReadError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const show = useCallback((next: State) => {
+    setState(next)
+    setDraft(draftOf(next))
+    setConflict(false)
+    adopted(next)
+  }, [draftOf, adopted])
+  const read = useCallback(async () => {
+    setReadError(null)
+    try {
+      show(await fetch())
+    } catch (error) {
+      setReadError(describe(error))
+    }
+  }, [fetch, show])
+  useEffect(() => { void read() }, [read])
+
+  const dirty = state !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftOf(state))
+  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  useEffect(() => () => onDirty(false), [onDirty])
+
+  const write = async (action: () => Promise<void>, refused: (error: unknown, moved: boolean) => void) => {
+    setBusy(true)
+    try {
+      await action()
+    } catch (error) {
+      const moved = error instanceof EngineError && error.code === "settings_changed"
+      if (moved) setConflict(true)
+      refused(error, moved)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { state, draft, setState, setDraft, show, read, readError, conflict, setConflict, busy, dirty, write }
 }

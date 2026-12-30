@@ -15,7 +15,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-const today = (at: Date) => <EngineToday data={{ tasks: [], at }} reread={() => {}} onSignedOut={() => {}} />
+const today = (at: Date) => <EngineToday data={{ tasks: [], at }} reread={() => {}} />
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
 const OUTAGES = {
   workflows: [{ workflow_id: "tri", step: "lire", since: "2026-12-22T13:05:00Z" }],

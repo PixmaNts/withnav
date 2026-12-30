@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { McpScreen } from "./mcp"
+import { disconnected } from "../api"
 
 const http = {
   id: "remote", type: "http", enabled: true, origin: "https://one.test", command: null,
@@ -20,12 +21,13 @@ const refusal = (status: number, code: string, ...errors: { code: string; messag
   reply({ status, title: "Refused", code, errors: errors.map((entry) => ({ path: "", ...entry })) }, status)
 
 const signedOut = vi.fn(), notify = vi.fn(), goSecrets = vi.fn()
+disconnected.subscribe(signedOut)
 /** Serves `answers` in order and opens the screen; `sent(n)` is the n-th request after the first read. */
 async function open(...answers: Response[]) {
   const fetch = vi.fn()
   for (const answer of answers) fetch.mockResolvedValueOnce(answer)
   vi.stubGlobal("fetch", fetch)
-  render(<McpScreen onSignedOut={signedOut} notify={notify} goSecrets={goSecrets} />)
+  render(<McpScreen notify={notify} goSecrets={goSecrets} />)
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull())
   const sent = (at: number) => ({ url: fetch.mock.calls[at][0], method: fetch.mock.calls[at][1].method, body: JSON.parse(fetch.mock.calls[at][1].body) })
   return { fetch, sent }
@@ -128,7 +130,7 @@ describe("the list", () => {
 
   it("hands an ended session back", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(refusal(401, "unauthenticated")))
-    render(<McpScreen onSignedOut={signedOut} notify={notify} goSecrets={goSecrets} />)
+    render(<McpScreen notify={notify} goSecrets={goSecrets} />)
     await waitFor(() => expect(signedOut).toHaveBeenCalledOnce())
   })
 })

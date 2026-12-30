@@ -54,7 +54,7 @@ const CALLED = {
 }
 const VIEW = { rules_available: true, rules: [RULE, FOLDER_RULE], workflows: [TOOL, EXECUTE, WITHDRAWN], agent_tools: [], apps: [] }
 
-const show = () => render(<RightsScreen onSignedOut={vi.fn()} notify={vi.fn()} />)
+const show = () => render(<RightsScreen notify={vi.fn()} />)
 const item = (id: string) => document.querySelector(`[data-right="${id}"]`) as HTMLElement
 const withdraw = (id: string) => fireEvent.click(within(item(id)).getByRole("button", { name: /^Retirer/ }))
 const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Confirmer le retrait" }))
@@ -164,7 +164,7 @@ describe("Droits", () => {
       ? { status: 200, body: { ...VIEW, rules: [{ ...RULE, covered_by: [9] }, BROAD, FOLDER_RULE] } }
       : { status: 204 }))
     const notify = vi.fn()
-    render(<RightsScreen onSignedOut={vi.fn()} notify={notify} />)
+    render(<RightsScreen notify={notify} />)
     await screen.findByText("/srv/budget/note.md")
     withdraw("rule-4")
     const warning = item("rule-4").textContent
@@ -180,7 +180,7 @@ describe("Droits", () => {
   it("says why a withdrawal failed and reads the list again", async () => {
     const calls = serve((call) => (call.method === "GET" ? { status: 200, body: VIEW } : { status: 404, body: { code: "not_found" } }))
     const notify = vi.fn()
-    render(<RightsScreen onSignedOut={vi.fn()} notify={notify} />)
+    render(<RightsScreen notify={notify} />)
     await screen.findByText("/srv/budget/note.md")
     withdraw("rule-7")
     confirm()
@@ -229,7 +229,7 @@ describe("un bouton qui tient deux « Ne plus demander »", () => {
       return { status: 204 }
     })
     const notify = vi.fn()
-    render(<RightsScreen onSignedOut={vi.fn()} notify={notify} />)
+    render(<RightsScreen notify={notify} />)
     await screen.findByText("/srv/budget/note.md")
     expect(item("waiver-3").textContent).toContain("Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres.")
     expect(item("waiver-4").textContent).not.toContain("Chaque *")

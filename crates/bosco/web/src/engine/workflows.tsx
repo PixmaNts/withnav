@@ -32,8 +32,8 @@ type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: 
 /** A workflow's history opens this many newest runs, read as one page. */
 const HISTORY_RUNS = 20
 
-/** Read `load` once, and again on `read`; a 401 means this browser is no longer paired. */
-function useRead<T>(load: () => Promise<T>, onSignedOut: () => void) {
+/** Read `load` once, and again on `read`. */
+function useRead<T>(load: () => Promise<T>) {
   const [state, setState] = useState<Load<T>>({ status: "loading" })
   const request = useRef(0)
   // `quiet` keeps what is shown until the new read arrives.
@@ -45,10 +45,9 @@ function useRead<T>(load: () => Promise<T>, onSignedOut: () => void) {
       if (sequence === request.current) setState({ status: "ready", data })
     } catch (e) {
       if (sequence !== request.current) return
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setState({ status: "error", error: reasonOf(e) })
     }
-  }, [load, onSignedOut])
+  }, [load])
   useEffect(() => {
     void read()
     return () => { request.current += 1 }
@@ -66,11 +65,11 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
   )
 }
 
-export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () => void; proposals: ProposalItem[] }) {
+export function EngineWorkflows({ proposals }: { proposals: ProposalItem[] }) {
   const id = useHashArg()
-  const [load, retry] = useRead(listWorkflows, onSignedOut)
-  usePersonaIds(onSignedOut) // the personas' displayed names
-  const [sources, readSources] = useRead(listSources, onSignedOut)
+  const [load, retry] = useRead(listWorkflows)
+  usePersonaIds() // the personas' displayed names
+  const [sources, readSources] = useRead(listSources)
   const all = load.status === "ready" ? load.data : []
   const selected = id || (all.find((w) => w.state === "enabled") ?? all.find((w) => w.state !== "disabled") ?? all[0])?.id
   const container = useRef<HTMLDivElement>(null)
@@ -89,13 +88,13 @@ export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () =>
     <div className="wf-shell" data-screen="workflows">
       <div ref={container} className="wf-layout">
         <div className="wf-rail">
-          <HttpSources load={sources} retry={() => void readSources()} onSignedOut={onSignedOut} />
+          <HttpSources load={sources} retry={() => void readSources()} />
           {wide ? <WorkflowList load={load} retry={retry} proposals={proposals} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
             <WorkflowList load={load} retry={retry} proposals={proposals} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
           </details>}
         </div>
-        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut}
+        {selected ? <WorkflowPage key={selected} id={selected} wide={wide}
           onChanged={() => void retry(true)} /> : (
           <section className="wf-empty">
             <h1 className="font-heading text-title font-semibold">Workflows</h1>
@@ -130,7 +129,7 @@ function sourceHealth(source: EngineSource) {
 }
 
 /** The approved HTTP input sources: state, health with its time and reason, and the owner's stop. */
-function HttpSources({ load, retry, onSignedOut, }: { load: Load<EngineSource[]>; retry: () => void; onSignedOut: () => void }) {
+function HttpSources({ load, retry, }: { load: Load<EngineSource[]>; retry: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState("")
   const stop = async (source: EngineSource) => {
@@ -138,7 +137,6 @@ function HttpSources({ load, retry, onSignedOut, }: { load: Load<EngineSource[]>
     setBusy(source.id); setNote("")
     try { await stopSource(source.id, source.generation); setNote(`Source ${source.id} arrêtée.`); retry() }
     catch (error) {
-      if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
       if (error instanceof EngineError && error.code === "generation_changed") {
         setNote(`La source ${source.id} a changé de génération depuis la lecture : liste rechargée, vérifiez avant de réessayer.`)
       } else {
@@ -315,18 +313,18 @@ function clipSeenKey(key: string): string {
   return characters.length <= 80 ? key : `${characters.slice(0, 80).join("")}…`
 }
 
-function WorkflowPage({ id, wide, onSignedOut, onChanged }: { id: string; wide: boolean; onSignedOut: () => void; onChanged: () => void }) {
+function WorkflowPage({ id, wide, onChanged }: { id: string; wide: boolean; onChanged: () => void }) {
   const loadOne = useCallback(() => getWorkflow(id), [id])
-  const [load, read] = useRead(loadOne, onSignedOut)
+  const [load, read] = useRead(loadOne)
   useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
   if (load.status === "loading") return <section className="wf-empty"><Loading rows={3} label="Lecture du workflow" /></section>
   if (load.status === "error") return <section className="wf-empty"><Failed error={load.error} retry={() => void read()} /></section>
   if (!load.data) return <section className="wf-empty"><p role="alert" className="m-0">Le moteur n’a pas de workflow « {id} ».</p></section>
   // A new version starts from a fresh studio: nothing selected, the default zoom.
-  return <WorkflowStudio key={`${id}:${load.data.active_version}`} workflow={load.data} wide={wide} onSignedOut={onSignedOut} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
+  return <WorkflowStudio key={`${id}:${load.data.active_version}`} workflow={load.data} wide={wide} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
 }
 
-function WorkflowStudio({ workflow: w, wide, onSignedOut, refresh, onChanged }: { workflow: WorkflowDetail; wide: boolean; onSignedOut: () => void; refresh: () => void; onChanged: () => void }) {
+function WorkflowStudio({ workflow: w, wide, refresh, onChanged }: { workflow: WorkflowDetail; wide: boolean; refresh: () => void; onChanged: () => void }) {
   const [view, setView] = useState<Tab>()
   const tab = view ?? (wide ? "canvas" : "steps")
   const [zoom, setZoom] = useState(INITIAL_ZOOM)
@@ -338,9 +336,9 @@ function WorkflowStudio({ workflow: w, wide, onSignedOut, refresh, onChanged }: 
   const loadRuns = useCallback(() => recentRuns(w.id, HISTORY_RUNS), [w.id])
   const loadRun = useCallback(() => runId ? getRun(runId) : Promise.resolve(null), [runId])
   const loadDefinition = useCallback(() => w.active_version === undefined ? Promise.resolve(null) : getWorkflowDefinition(w.id), [w.id, w.active_version])
-  const [history, readHistory] = useRead(loadRuns, onSignedOut)
-  const [detail, readRun] = useRead(loadRun, onSignedOut)
-  const [definitionLoad, readDefinition] = useRead(loadDefinition, onSignedOut)
+  const [history, readHistory] = useRead(loadRuns)
+  const [detail, readRun] = useRead(loadRun)
+  const [definitionLoad, readDefinition] = useRead(loadDefinition)
   const run = detail.status === "ready" && detail.data?.id === runId ? detail.data : undefined
   const trace = runTrace(w.graph, w, run)
   const definitionInfo = definitionLoad.status === "ready" && definitionLoad.data?.version === w.active_version ? definitionLoad.data : null
@@ -438,10 +436,10 @@ function WorkflowStudio({ workflow: w, wide, onSignedOut, refresh, onChanged }: 
             {w.graph ? <Steps id={w.id} graph={w.graph} steps={steps} places={places} onSelect={selectNode} selected={selected} /> : <p>{unavailable(w)}</p>}
           </TabsContent>
           <TabsContent value="runs" className="wf-pane wf-copy" data-view="runs">
-            <History workflow={w} load={history} retry={() => void readHistory()} onSignedOut={onSignedOut} onRunChanged={runChanged} show={(id) => { setRunId(id); setView("canvas") }} />
+            <History workflow={w} load={history} retry={() => void readHistory()} onRunChanged={runChanged} show={(id) => { setRunId(id); setView("canvas") }} />
           </TabsContent>
           <TabsContent value="versions" className="wf-pane wf-copy" data-view="versions">
-            <WorkflowVersions id={w.id} activeVersion={w.active_version} onSignedOut={onSignedOut} />
+            <WorkflowVersions id={w.id} activeVersion={w.active_version} />
           </TabsContent>
           <TabsContent value="file" className="wf-pane wf-copy" data-view="file">
             <h2 className="wf-cap mb-2 !p-0">Définition active · JSON</h2>
@@ -474,10 +472,10 @@ function WorkflowStudio({ workflow: w, wide, onSignedOut, refresh, onChanged }: 
       </article>
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
-          clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} onRunChanged={runChanged} onSignedOut={onSignedOut} />
-        {w.state === "enabled" && (w.cron || w.clock) && <RunNow id={w.id} onStarted={(run) => { showRun(run); refresh() }} onSignedOut={onSignedOut} />}
-        {!retired && <WorkflowPause id={w.id} onSignedOut={onSignedOut} />}
-        <WorkflowRetire id={w.id} retired={retired} onChanged={onChanged} onSignedOut={onSignedOut} />
+          clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} onRunChanged={runChanged} />
+        {w.state === "enabled" && (w.cron || w.clock) && <RunNow id={w.id} onStarted={(run) => { showRun(run); refresh() }} />}
+        {!retired && <WorkflowPause id={w.id} />}
+        <WorkflowRetire id={w.id} retired={retired} onChanged={onChanged} />
       </aside>
     </>
   )
@@ -537,10 +535,10 @@ const EFFECT_STATE: Record<string, string> = {
 const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number]) =>
   kind === "tool" && effect.needed_rule ? neededRule(effect.needed_rule) : kind === "tool" ? `${TOOL_EFFECT[effect.state] ?? effect.state}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}${effect.text_truncated ? " ; texte coupé à la taille déclarée" : ""}` : `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
 
-function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun, onShowRun, onRunChanged, onSignedOut }: {
+function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun, onShowRun, onRunChanged }: {
   workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; places: Map<string, Place>; persona?: string; selected: string | null
   onSelect: (id: string, toggle?: boolean) => void; clear: () => void; trace: RunTrace; run?: RunDetail; latestRun?: RunItem
-  onShowRun: (run: string) => void; onRunChanged: () => void; onSignedOut: () => void
+  onShowRun: (run: string) => void; onRunChanged: () => void
 }) {
   const node = w.graph?.nodes.find((item) => item.id === selected)
   const step = node && steps.get(node.id)
@@ -692,7 +690,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
             : <p className="m-0 text-muted-foreground">{inputs ? "Aucun droit déclaré dans la définition." : "Les droits déclarés ne sont pas fournis par ce moteur."}</p>}
           <p className="m-0 mt-1"><a className="text-info" href="#administration/droits">Voir et retirer les droits accordés (outils, exécution)</a></p>
         </Part>
-        {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} onChanged={onRunChanged} onSignedOut={onSignedOut} /></Part>}
+        {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} onChanged={onRunChanged} /></Part>}
         <p className="m-0 border-t pt-3 text-muted-foreground">Bosco prépare les propositions. Rien ne s’active sans votre accord.</p>
       </div>
     </>
@@ -722,8 +720,8 @@ function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; 
 }
 
 /** One workflow's runs, newest first; each opens its path, outputs and effects on demand. */
-function History({ workflow, load, retry, onSignedOut, onRunChanged, show }: {
-  workflow: WorkflowDetail; load: Load<Awaited<ReturnType<typeof recentRuns>>>; retry: () => void; onSignedOut: () => void; onRunChanged: () => void; show: (id: string) => void
+function History({ workflow, load, retry, onRunChanged, show }: {
+  workflow: WorkflowDetail; load: Load<Awaited<ReturnType<typeof recentRuns>>>; retry: () => void; onRunChanged: () => void; show: (id: string) => void
 }) {
   return (
     <section aria-label={`Historique de ${workflow.id}`} className="flex flex-col gap-2">
@@ -732,17 +730,16 @@ function History({ workflow, load, retry, onSignedOut, onRunChanged, show }: {
       {load.status === "loading" ? <Loading rows={1} label="Lecture de l’historique" />
         : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
           : load.data.runs.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune exécution.</p>
-            : <ol className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">{load.data.runs.map((r) => <li key={r.id}><RunRow run={r} workflow={workflow} onSignedOut={onSignedOut} onRunChanged={onRunChanged} show={show} /></li>)}</ol>}
+            : <ol className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">{load.data.runs.map((r) => <li key={r.id}><RunRow run={r} workflow={workflow} onRunChanged={onRunChanged} show={show} /></li>)}</ol>}
     </section>
   )
 }
 
-function RunRow({ run, workflow, onSignedOut, onRunChanged, show }: { run: RunItem; workflow: WorkflowDetail; onSignedOut: () => void; onRunChanged: () => void; show: (id: string) => void }) {
+function RunRow({ run, workflow, onRunChanged, show }: { run: RunItem; workflow: WorkflowDetail; onRunChanged: () => void; show: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState<Load<RunDetail | null> | null>(null)
   const read = () => {
     getRun(run.id).then((d) => setDetail({ status: "ready", data: d }), (e) => {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setDetail({ status: "error", error: reasonOf(e) })
     })
   }
@@ -769,14 +766,14 @@ function RunRow({ run, workflow, onSignedOut, onRunChanged, show }: { run: RunIt
           {!detail || detail.status === "loading" ? <p className="m-0 text-meta text-muted-foreground">Lecture de l’exécution…</p>
             : detail.status === "error" ? <p role="alert" className="m-0 text-meta text-destructive">Exécution illisible : {detail.error}.</p>
               : detail.data === null ? <p className="m-0 text-meta text-muted-foreground">Le moteur n’a plus cette exécution.</p>
-                : <><Run run={detail.data} workflow={workflow} onChanged={() => { read(); onRunChanged() }} onSignedOut={onSignedOut} /><Button size="sm" variant="outline" className="mt-3" data-action="run-on-canvas" onClick={() => show(run.id)}>Afficher sur le canevas</Button></>}
+                : <><Run run={detail.data} workflow={workflow} onChanged={() => { read(); onRunChanged() }} /><Button size="sm" variant="outline" className="mt-3" data-action="run-on-canvas" onClick={() => show(run.id)}>Afficher sur le canevas</Button></>}
         </div>
       )}
     </div>
   )
 }
 
-function Run({ run, workflow, onChanged, onSignedOut }: { run: RunDetail; workflow: WorkflowDetail; onChanged: () => void; onSignedOut: () => void }) {
+function Run({ run, workflow, onChanged }: { run: RunDetail; workflow: WorkflowDetail; onChanged: () => void }) {
   // Branches are named only for a run of the active version, whose graph is the one shown.
   const trace = runTrace(workflow.graph, workflow, run)
   const kinds = new Map(workflow.graph?.nodes.map((node) => [node.id, node.kind]))
@@ -793,7 +790,7 @@ function Run({ run, workflow, onChanged, onSignedOut }: { run: RunDetail; workfl
         <code className="font-mono">{run.id}</code>
         <RunEnd run={run} />
       </p>
-      <RunCancel run={run} onChanged={onChanged} onSignedOut={onSignedOut} />
+      <RunCancel run={run} onChanged={onChanged} />
       <Part title="Chemin">
         <ol className="m-0 flex list-none flex-col gap-0.5 p-0">
            {run.path.map((s, index) => {

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { typo, visible } from "../display/values"
 import { Callout, Pill } from "../ui"
 import { ProposalAbilities } from "./proposal-abilities"
-import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, ownerDoneBinding, parseDefinition, proposedSource, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, undescribed, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, ownerDoneBinding, parseDefinition, proposedSource, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
 import type { ProposedChange } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
@@ -476,18 +476,6 @@ function ToolRequest({ reading: { proposed } }: RequestProps) {
   )
 }
 
-/** What the definition holds that no sentence above speaks of: quoted as written, never left out. */
-function Undescribed({ definition }: { definition: Definition }) {
-  const found = undescribed(definition)
-  if (!found.length) return null
-  return (
-    <div data-undescribed className="rounded-lg border border-warn/50 bg-warn/6 p-3 [overflow-wrap:anywhere]">
-      <p className="m-0 font-medium">Cette page ne sait pas décrire cette partie de la définition :</p>
-      {found.map(([where, value]) => <p key={where} className="m-0 text-meta"><code className="font-mono">{where}</code> : <code className="font-mono">{value}</code></p>)}
-    </div>
-  )
-}
-
 const REQUESTS = [SourceRequest, ClockRequest, CronRequest, OwnerDoneRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
 
 /** A proposal in the order the owner decides: what will happen, when, what it may do; the definition is folded. */
@@ -510,7 +498,6 @@ function ChangeRequest({ change: bound }: { change: ProposedChange }) {
         ? "Dit en une phrase, rien ne change : les différences sont dans le détail exact." : typo(`Avant : ${change.base_sentence}`)}</p>}
       <RightsAlert change={bound} />
       <WithdrawnRequest change={change} />
-      <Undescribed definition={drawn.proposed} />
       <AskTelegram reading={drawn} />
       <ProposalAbilities reading={drawn} />
       <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers === null ? "non vérifié" : change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>

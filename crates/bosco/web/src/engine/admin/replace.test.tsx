@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
 import { wire } from "./wire"
+import { disconnected } from "../api"
 
 // Replacing a model everywhere it is used: the dialog starts empty, the preview says what changes and what does not,
 // the toast and a banner carry the undo for ten minutes. The shared safety behaviours stay in admin.test.tsx.
@@ -12,6 +13,7 @@ type Reply = { status: number; body?: unknown; problem?: boolean }
 type Route = (call: Call) => Reply | undefined
 let calls: Call[] = []
 const signedOut = vi.fn()
+disconnected.subscribe(signedOut)
 
 function serve(route: Route) {
   calls = []
@@ -129,7 +131,7 @@ const picker = () => inside().getByLabelText("Remplacer par") as HTMLSelectEleme
 
 async function openModels(over: Overrides = {}) {
   serve(route(over))
-  render(<Admin onSignedOut={signedOut} />)
+  render(<Admin />)
   await screen.findByText("OmniRoute")
   nav("Modèles")
 }

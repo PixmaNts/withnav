@@ -19,17 +19,17 @@ function markerOf(tool: WorkflowTool): string {
  * the owner could not otherwise see what a pin or an allow list changed for the model. Read-only: nothing here grants
  * or removes a tool, and the engine checks each call again.
  */
-export function WorkflowTools({ persona, onUnauthorized }: { persona: string; onUnauthorized: () => void }) {
+export function WorkflowTools({ persona }: { persona: string }) {
   const [read, setRead] = useState<Read>({ status: "loading" })
   useEffect(() => {
     let live = true
     setRead({ status: "loading" })
-    personaWorkflowTools(persona, onUnauthorized).then(
+    personaWorkflowTools(persona).then(
       (tools) => { if (live) setRead({ status: "ready", tools }) },
       () => { if (live) setRead({ status: "error" }) },
     )
     return () => { live = false }
-  }, [persona, onUnauthorized])
+  }, [persona])
   const who = nameOf(persona)
   return (
     <div role="group" aria-label="Outils de workflows" data-section="workflow-tools" className="flex flex-col gap-2 rounded-xl border bg-card px-3 py-2.5">

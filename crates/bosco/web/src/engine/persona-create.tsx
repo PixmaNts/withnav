@@ -51,7 +51,7 @@ function refusalOf(e: unknown): { field: string; text: string } {
  * Creates a persona from an empty template or from a copy of another one's definition, through the definition route
  * Bosco's drafts are saved with. Everything else (rights, automatic tasks) is edited once it is served.
  */
-export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[]; onCreated: () => void; onUnauthorized: () => void }) {
+export function CreatePersona({ ids, onCreated }: { ids: string[]; onCreated: () => void }) {
   const at = useId()
   const [fields, setFields] = useState<Fields>(BLANK)
   const [source, setSource] = useState("")
@@ -66,18 +66,18 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
   useEffect(() => {
     if (!any) return
     let live = true
-    personaModels(any, onUnauthorized).then((m) => { if (live) setModels(m.map((x) => x.name)) }, () => { if (live) setModels([]) })
+    personaModels(any).then((m) => { if (live) setModels(m.map((x) => x.name)) }, () => { if (live) setModels([]) })
     return () => { live = false }
-  }, [any, onUnauthorized])
+  }, [any])
   useEffect(() => {
     if (!any) return
     let live = true
     setRights(null)
     setReadError(null)
     const read = async () => {
-      const reference = await getDefinition(any, onUnauthorized)
+      const reference = await getDefinition(any)
       if (!source) { if (live) setRights(noRights(reference)); return }
-      const view = source === any ? reference : await getDefinition(source, onUnauthorized)
+      const view = source === any ? reference : await getDefinition(source)
       if (!live) return
       // Without another persona to compare with, which of Bosco's rights may be shared is unknown: none is.
       setRights(ordinary ? rightsOf(view, reference) : noRights(view))
@@ -85,7 +85,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
     }
     read().catch((e: unknown) => { if (live) setReadError((e instanceof EngineError && e.fields[0]?.message) || reasonOf(e)) })
     return () => { live = false }
-  }, [source, any, ordinary, onUnauthorized])
+  }, [source, any, ordinary])
 
   const set = (field: keyof Fields) => (ev: { currentTarget: { value: string } }) => {
     const { value } = ev.currentTarget
@@ -111,13 +111,12 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
       revision: "new", ...(name ? { name } : {}), description: fields.description, role: fields.role, model: fields.model || null, access: fields.access, root: fields.root.trim() || null, ...rights,
     }
     try {
-      await putDefinition(id, body, onUnauthorized)
+      await putDefinition(id, body)
       setCreated(id)
       setFields(BLANK)
       setSource("")
       onCreated()
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) return
       setRefusal(refusalOf(e))
     } finally { setBusy(false) }
   }

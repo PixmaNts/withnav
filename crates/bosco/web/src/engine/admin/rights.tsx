@@ -133,7 +133,7 @@ function Right({ id, title, label, facts, warning, confirming, busy, ask, cancel
 /**
  * What the owner allowed beyond the personas' definitions, and the only thing to do about it here: take it back.
  */
-export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void; notify: Notify }) {
+export function RightsScreen({ notify }: { notify: Notify }) {
   const [rights, setRights] = useState<Rights | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -144,11 +144,10 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
     try {
       setRights(await getRights())
     } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) return onSignedOut()
       setRights(null)
       setError(describe(failure))
     }
-  }, [onSignedOut])
+  }, [])
 
   useEffect(() => { void read() }, [read])
 
@@ -160,7 +159,6 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
       await withdraw()
       notify({ tone: "ok", text: done })
     } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) return onSignedOut()
       const text = failure instanceof EngineError && failure.unknown
         ? "Réponse perdue : on ne sait pas si le retrait a abouti. La liste relue fait foi."
         : failure instanceof EngineError && failure.status === 404

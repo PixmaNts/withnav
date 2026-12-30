@@ -8,7 +8,7 @@ import { Loading } from "../ui"
 import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { needsFirstRun } from "./admin/shared"
-import { EngineError, listProposals, listTasks, logout, reasonOf, type EngineTask, type ProposalItem } from "./api"
+import { disconnected, listProposals, listTasks, logout, reasonOf, type EngineTask, type ProposalItem } from "./api"
 import { PROPOSAL_ANSWERED } from "./proposal"
 import { EngineToday, needsYou } from "./today"
 import { listQuestions, type OwnerQuestion } from "../apps/client"
@@ -76,6 +76,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
   const [waiting, setWaiting] = useState<[number, number]>([0, 0])
+  useEffect(() => disconnected.subscribe(onSignedOut), [onSignedOut])
   const refresh = useCallback(async () => {
     setBusy(true)
     void refreshKeptList()
@@ -84,7 +85,6 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       // empty list would say that nothing waits.
       let unread: string | null = null
       const kept = (what: string) => (e: unknown) => {
-        if (e instanceof EngineError && e.status === 401) throw e
         unread = `${what}, ${reasonOf(e)}`
         return null
       }
@@ -95,11 +95,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         return { status: "ready", data: { tasks, questions: questions ?? before?.questions ?? [], proposals: proposals ?? before?.proposals ?? [], at: new Date() }, error: unread }
       })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       // Keep what was read before, and say the last read failed.
       setLoad((l) => (l.status === "ready" ? { ...l, error: reasonOf(e) } : { status: "error", error: reasonOf(e) }))
     } finally { setBusy(false) }
-  }, [onSignedOut])
+  }, [])
   // Read again on every screen change too: a task Bosco just created shows when Tasks opens.
   useEffect(() => {
     void refresh()
@@ -116,14 +115,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     let live = true
     getAdmin().then(
       (state) => { if (live) setSetup(needsFirstRun(state) ? "needed" : "done") },
-      (e: unknown) => {
-        if (!live) return
-        if (e instanceof EngineError && e.status === 401) onSignedOut()
-        else setSetup("done")
-      },
+      () => { if (live) setSetup("done") },
     )
     return () => { live = false }
-  }, [onSignedOut])
+  }, [])
   const at = useHashArg().split("?")[0]
   const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
   const label = screen === "bar" ? "Apps" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
@@ -135,7 +130,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   }
   // What waits on the owner: proposals, questions and the owner's own tasks to do. The rest is the team's or merely expected.
   // Each unread reminder is one thing to read; a reminder still to come is not.
-  useRemindersPolling(onSignedOut)
+  useRemindersPolling()
   const reminders = useReminders()
   const open = (load.status === "ready" ? needsYou(load.data).length : 0) + reminders.firings.length
   const layout = useLayout()
@@ -178,7 +173,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const side = layout.nav === "left" || layout.nav === "right"
   if (setup === "checking") return <Page><Loading rows={3} label="Lecture de l’installation" /></Page>
   // Administration stays reachable on a home that needs the flow: the owner may prefer to set it up there.
-  if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
+  if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onDone={() => setSetup("done")} /></>
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-two={two || undefined} data-section="shell"
       data-bar={barPlace === "left" && layout.barFolded ? "folded" : barPlace ?? undefined}
@@ -201,7 +196,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       </header>
       {barPlace && <PagesBar bar={bar} place={barPlace} folded={!!layout.barFolded} at={screen === "page" ? at : ""} />}
       {!fullChat && <main id="contenu" tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 min-w-0 flex-col overflow-auto outline-none">
-        <Screen screen={screen} load={load} retry={refresh} onSignedOut={onSignedOut} />
+        <Screen screen={screen} load={load} retry={refresh} />
       </main>}
       {mounted.map((slot) => {
         const side = fullChat ? slot !== chats.pageSlot : slot === sideSlot
@@ -209,7 +204,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         return <ChatPane key={slot} slot={slot} side={side} away={away} docked={side && dockOn}
           plain={side && fullChat} two={two} focused={!away && (!two || side === inSide)} onTouch={() => { setInSide(side); if (side) sideUsed() }}
           other={fullChat && beside && !two ? { label: side ? "Conversation de la page" : "Chat à côté", count: waiting[side ? chats.pageSlot : sideSlot], show: () => { setAsideShown(!side); if (!side) sideUsed() } } : null}
-          beside={label} work={work} reread={refresh} onSignedOut={onSignedOut} onWaitingChange={counts[slot]} />
+          beside={label} work={work} reread={refresh} onWaitingChange={counts[slot]} />
       })}
       <nav aria-label="Onglets" className="wn-tabs shrink-0 border-t bg-sidebar pb-[env(safe-area-inset-bottom)]">
         <NavList screen={screen} {...badges} chatHref={chatHref} variant="tabs" />
@@ -319,7 +314,7 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
 type PaneProps = {
   slot: Slot; side: boolean; away: boolean; docked: boolean; two: boolean; plain: boolean; focused: boolean; onTouch: () => void
   other: { label: string; count: number; show: () => void } | null
-  beside: string; work: Data | null; reread: () => void; onSignedOut: () => void; onWaitingChange: (count: number) => void
+  beside: string; work: Data | null; reread: () => void; onWaitingChange: (count: number) => void
 }
 
 /**
@@ -327,7 +322,7 @@ type PaneProps = {
  * thread the owner is in there; picking or starting a thread in it never moves the screen shown, and « Plein écran »
  * makes it the Conversation screen's. `docked`: in the column of the frame. `away`: kept but out of sight.
  */
-function ChatPane({ slot, side, away, docked, two, plain, focused, onTouch, other, beside, work, reread, onSignedOut, onWaitingChange }: PaneProps) {
+function ChatPane({ slot, side, away, docked, two, plain, focused, onTouch, other, beside, work, reread, onWaitingChange }: PaneProps) {
   return (
     <ChatContainer docked={docked || away} two={two} inert={away} aria-hidden={away || undefined} onPointerDownCapture={onTouch} onFocusCapture={onTouch}
       aria-label={side ? "Conversation à côté" : "Conversation"} data-section={side ? "chat-dock" : "chat-full"}
@@ -348,7 +343,7 @@ function ChatPane({ slot, side, away, docked, two, plain, focused, onTouch, othe
       {!side && other && <div className="flex shrink-0 justify-end border-b bg-sidebar px-2 py-1">
         <OtherChat {...other} />
       </div>}
-      <EngineConversation slot={slot} docked={side} plain={plain} focused={focused} onSignedOut={onSignedOut} work={work} reread={reread} onWaitingChange={onWaitingChange} />
+      <EngineConversation slot={slot} docked={side} plain={plain} focused={focused} work={work} reread={reread} onWaitingChange={onWaitingChange} />
     </ChatContainer>
   )
 }
@@ -439,12 +434,12 @@ function ChatContainer({ docked, two, ...props }: ComponentProps<"main"> & { doc
   return <main {...props} id={docked ? undefined : "contenu"} role={docked ? "complementary" : undefined} tabIndex={docked || two ? undefined : -1} />
 }
 
-function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
+function Screen({ screen, load, retry }: { screen: EngineScreen; load: Load; retry: () => void }) {
   if (screen === "page") return <OwnPageScreen />
   if (screen === "bar") return <PagesGrid />
-  if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
-  if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
-  if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} proposals={load.status === "ready" ? load.data.proposals ?? [] : []} />
+  if (screen === "personas") return <EnginePersonas />
+  if (screen === "administration") return <Admin />
+  if (screen === "workflows") return <EngineWorkflows proposals={load.status === "ready" ? load.data.proposals ?? [] : []} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (
     <Page>
@@ -457,5 +452,5 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; lo
       </div>
     </Page>
   )
-  return screen === "taches" ? <EngineWork tasks={load.data.tasks} asks={load.data.questions?.flatMap((q) => q.kind === "agent" ? [q.detail] : [])} at={load.data.at} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
+  return screen === "taches" ? <EngineWork tasks={load.data.tasks} asks={load.data.questions?.flatMap((q) => q.kind === "agent" ? [q.detail] : [])} at={load.data.at} reread={retry} /> : <EngineToday data={load.data} reread={retry} />
 }

@@ -25,7 +25,6 @@ type ScheduledTasks = { scheduled_tasks: EngineScheduledTask[]; at: Date | null;
 const store = createStore<ScheduledTasks>({ scheduled_tasks: [], at: null, error: null })
 export const useScheduledTasks = store.use
 
-let signedOut: () => void = () => {}
 let inflight: Promise<void> | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let running = 0
@@ -36,7 +35,6 @@ export function refreshScheduledTasks(): Promise<void> {
     try {
       store.set({ scheduled_tasks: await listScheduledTasks(), at: new Date(), error: null })
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { signedOut(); return }
       store.set({ ...store.get(), error: reasonOf(e) })
     } finally {
       inflight = null
@@ -53,13 +51,12 @@ export function refreshScheduledTasks(): Promise<void> {
 }
 
 /** Keeps the scheduled tasks read while a view shows them: a minute apart at most, a moment after the next firing. */
-function useScheduledTasksPolling(onSignedOut: () => void) {
+function useScheduledTasksPolling() {
   useEffect(() => {
-    signedOut = onSignedOut
     running++
     void refreshScheduledTasks()
     return () => { running--; if (running === 0 && timer) { clearTimeout(timer); timer = null } }
-  }, [onSignedOut])
+  }, [])
 }
 
 const SCHEDULE_FR: Record<string, string> = { active: "Programmée", done: "Programme terminé", stopped: "Arrêtée" }
@@ -94,10 +91,9 @@ const perDay = (every: number) => (every < 1440 ? `, soit jusqu’à ${Math.floo
  * some time). Nothing is chosen for the owner beyond « une fois, dans 4 h »: a repetition is only ever picked by hand.
  * The form says what each firing costs before it is sent; one click sends it once. `initial`: a proposed one, to correct.
  */
-export function ScheduledTaskForm({ personas, initial, onSignedOut, send = schedule, submitLabel = "Programmer la tâche" }: {
+export function ScheduledTaskForm({ personas, initial, send = schedule, submitLabel = "Programmer la tâche" }: {
   personas: string[]
   initial?: NewScheduledTask
-  onSignedOut?: () => void
   /** Sends the request: what was done, or nothing when the sender says it itself. */
   send?: (request: NewScheduledTask) => Promise<string | void>
   submitLabel?: string
@@ -132,7 +128,6 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
         setDone(said)
       }
     } catch (err) {
-      if (err instanceof EngineError && err.status === 401) { onSignedOut?.(); return }
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown
@@ -232,8 +227,8 @@ function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: EngineSchedu
 }
 
 /** Travail's scheduled tasks: the active ones with their next firing, the finished ones folded away, and the form. */
-export function ScheduledTasksPanel({ personas, onSignedOut }: { personas: string[]; onSignedOut: () => void }) {
-  useScheduledTasksPolling(onSignedOut)
+export function ScheduledTasksPanel({ personas }: { personas: string[] }) {
+  useScheduledTasksPolling()
   const { scheduled_tasks, error, at } = useScheduledTasks()
   const active = scheduled_tasks.filter((m) => m.state === "active")
   const past = scheduled_tasks.filter((m) => m.state !== "active")
@@ -264,7 +259,7 @@ export function ScheduledTasksPanel({ personas, onSignedOut }: { personas: strin
           <ul aria-label="Tâches programmées terminées ou arrêtées" className="m-0 list-none divide-y border-t p-0">{past.map((m) => <ScheduledTaskLine key={m.id} scheduled_task={m} />)}</ul>
         </details>
       )}
-      {open && <ScheduledTaskForm personas={personas} onSignedOut={onSignedOut} />}
+      {open && <ScheduledTaskForm personas={personas} />}
     </section>
   )
 }

@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Loading } from "../../ui"
-import { EngineError } from "../api"
 import { getAdminTimeZone, writeAdminTimeZone, type AdminTimeZone, type AdminZone } from "../admin-api"
-import { Banner, FieldError, Group, ReadError, type Notify } from "./parts"
-import { describe, explain } from "./shared"
+import { Banner, FieldError, Group, ReadError, useSetting, type Notify } from "./parts"
+import { explain } from "./shared"
 import { setOwnerZone } from "../owner-zone"
 
 /** « UTC+05:30 » for an offset in minutes, as the zone has it now. */
@@ -19,73 +18,39 @@ function offsetText(minutes: number) {
 /** Searched without accents or case, with the underscores of zone names read as spaces. */
 const plain = (text: string) => text.toLowerCase().replaceAll("_", " ")
 
+const zoneOf = (state: AdminTimeZone) => state.timezone
+
 /**
  * « Fuseau horaire » : the owner's zone, chosen from every name a schedule accepts. It applies at once; approved
  * schedules keep theirs and the ones that differ are listed. The chosen zone stays listed whatever is searched.
  */
-export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
-  onSignedOut: () => void
+export function TimeZoneSection({ notify, onDirty, onSaved }: {
   notify: Notify
   onDirty: (dirty: boolean) => void
   /** The settings file changed: what shares its revision has to be read again. */
   onSaved: () => void
 }) {
-  const [state, setState] = useState<AdminTimeZone | null>(null)
-  const [draft, setDraft] = useState("")
   const [search, setSearch] = useState("")
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [conflict, setConflict] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const adopted = useCallback(() => setError(null), [])
+  const { state, draft, setDraft, show, read, readError, conflict, busy, dirty, write } = useSetting(getAdminTimeZone, zoneOf, onDirty, adopted)
 
-  const read = useCallback(async () => {
-    setLoadError(null)
-    try {
-      const next = await getAdminTimeZone()
-      setState(next)
-      setDraft(next.timezone)
-      setConflict(false)
-      setError(null)
-    } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) onSignedOut()
-      else setLoadError(describe(failure))
-    }
-  }, [onSignedOut])
-
-  useEffect(() => { void read() }, [read])
-
-  const dirty = state !== null && draft !== state.timezone
-  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
-
-  if (!state) {
-    return loadError
-      ? <ReadError title="Impossible de lire le fuseau horaire" detail={loadError} onRetry={() => void read()} />
+  if (!state || draft === null) {
+    return readError
+      ? <ReadError title="Impossible de lire le fuseau horaire" detail={readError} onRetry={() => void read()} />
       : <Loading rows={1} label="Fuseau horaire" />
   }
 
   const choose = (name: string) => { setDraft(name); setError(null) }
-  const save = async () => {
-    setBusy(true)
+  const save = () => {
     notify(null)
-    try {
+    return write(async () => {
       const next = await writeAdminTimeZone(state.revision, draft)
-      setState(next)
-      setDraft(next.timezone)
-      setError(null)
+      show(next)
       notify({ tone: "ok", text: "Fuseau horaire enregistré, appliqué immédiatement." })
       setOwnerZone(next.timezone)
       onSaved()
-    } catch (failure) {
-      if (failure instanceof EngineError && failure.status === 401) {
-        onSignedOut()
-      } else if (failure instanceof EngineError && failure.code === "settings_changed") {
-        setConflict(true)
-      } else {
-        setError(explain(failure, new Set()).text)
-      }
-    } finally {
-      setBusy(false)
-    }
+    }, (failure, moved) => { if (!moved) setError(explain(failure, new Set()).text) })
   }
 
   const wanted = plain(search.trim())

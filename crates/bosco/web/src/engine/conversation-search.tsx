@@ -15,14 +15,14 @@ const REST_MS = 250
 type Read = { answer: SearchAnswer | null; error: string | null; busy: boolean }
 
 /** The answer for `query`, asked once the typing rests; the previous one stays until the next arrives. */
-function useSearch(query: string, onUnauthorized: () => void): Read {
+function useSearch(query: string): Read {
   const [read, setRead] = useState<Read>({ answer: null, error: null, busy: false })
   useEffect(() => {
     if (query.length < MIN) { setRead({ answer: null, error: null, busy: false }); return }
     const abort = new AbortController()
     setRead((r) => ({ ...r, busy: true }))
     const timer = setTimeout(() => {
-      searchConversations(query, onUnauthorized, abort.signal).then(
+      searchConversations(query, abort.signal).then(
         (answer) => { if (!abort.signal.aborted) setRead({ answer, error: null, busy: false }) },
         (e) => {
           if (abort.signal.aborted) return
@@ -33,7 +33,7 @@ function useSearch(query: string, onUnauthorized: () => void): Read {
       )
     }, REST_MS)
     return () => { clearTimeout(timer); abort.abort() }
-  }, [query, onUnauthorized])
+  }, [query])
   return read
 }
 
@@ -56,11 +56,11 @@ const threadOf = (f: FoundConversation): Thread => ({
  * One field that searches what the owner and every persona said, and the conversations it finds in place of the list
  * while it holds something. `onOpen` opens a result in place (the docked chat); without it a result is a plain link.
  */
-export function ConversationSearch({ query, onQuery, selected, onOpen, onUnauthorized }: {
-  query: string; onQuery: (query: string) => void; selected: string | null; onOpen?: (thread: Thread) => void; onUnauthorized: () => void
+export function ConversationSearch({ query, onQuery, selected, onOpen }: {
+  query: string; onQuery: (query: string) => void; selected: string | null; onOpen?: (thread: Thread) => void
 }) {
   const asked = query.trim()
-  const { answer, error, busy } = useSearch(asked, onUnauthorized)
+  const { answer, error, busy } = useSearch(asked)
   const count = answer?.results.length ?? 0
   return (
     <div role="search" className="flex flex-col gap-1.5">

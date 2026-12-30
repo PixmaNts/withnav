@@ -33,7 +33,6 @@ export type ModelsProps = {
   filter: string
   setFilter: (providerId: string) => void
   notify: Notify
-  onSignedOut: () => void
   goRoles: () => void
   goProviders: () => void
   onAdd: () => void
@@ -61,24 +60,24 @@ const usersOf = (state: AdminState, draft: ModelDraft) => {
  * The saved chat models whose context size nobody states, so that no conversation can use them. The host says it: a
  * model without a size here can still get one from its provider's list at each start.
  */
-function useUnsized(revision: string, onSignedOut: () => void): ReadonlySet<string> {
+function useUnsized(revision: string): ReadonlySet<string> {
   const [unsized, setUnsized] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => {
     let live = true
     // Without this answer the screen shows no such mark; it says nothing false.
-    personaModels(DEFAULT_PERSONA, onSignedOut).then(
+    personaModels(DEFAULT_PERSONA).then(
       (list) => { if (live) setUnsized(new Set(list.filter((entry) => entry.disabled_reason === "model context window unavailable").map((entry) => entry.name))) },
       () => {},
     )
     return () => { live = false }
-  }, [revision, onSignedOut])
+  }, [revision])
   return unsized
 }
 
 export function ModelsScreen(props: ModelsProps) {
   const { models, providers, state, busy, selected, setSelected, replace, problems, filter, setFilter, notify, onAdd } = props
   const current = selected !== null ? models[selected] : undefined
-  const reported = useUnsized(state.revision, props.onSignedOut)
+  const reported = useUnsized(state.revision)
   const unsized = (model: ModelDraft) => model.api === "chat" && model.context_window === undefined && reported.has(aliasFor(model.provider, model.model))
   const [tab, setTab] = useState<"list" | "discover">("list")
   const [discoverSeen, setDiscoverSeen] = useState(false)
@@ -146,7 +145,7 @@ export function ModelsScreen(props: ModelsProps) {
       {discoverSeen && (
         <div hidden={tab !== "discover"} role="tabpanel" aria-label="Découvrir">
           <Discover models={models} providers={providers} state={state} busy={busy} initialProvider={filter} replace={replace} notify={notify}
-            onSignedOut={props.onSignedOut} goRoles={props.goRoles} goProviders={props.goProviders}
+            goRoles={props.goRoles} goProviders={props.goProviders}
             seeSelection={(providerId) => { setFilter(providerId); open("list") }} />
         </div>
       )}
@@ -237,7 +236,7 @@ export function ModelsScreen(props: ModelsProps) {
   )
 }
 
-function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, onSignedOut, goRoles, acceptCapabilities, onReplace, sizing, unsized }: ModelsProps & { index: number; model: ModelDraft; unsized: boolean }) {
+function ModelDetail({ index, model, providers, state, busy, replace, models, setSelected, problems, notify, goRoles, acceptCapabilities, onReplace, sizing, unsized }: ModelsProps & { index: number; model: ModelDraft; unsized: boolean }) {
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)
   const [reading, setReading] = useState(false)
   useEffect(() => {
@@ -289,8 +288,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
       if (Object.keys(fresh).length === 0) setLookupNote("models.dev n’apporte rien de plus que ce qui est déjà renseigné.")
       else setProposal(fresh)
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else if (error instanceof EngineError && error.code === "proxy_alias") setLookupNote("Cet identifiant est un alias de proxy : models.dev ne peut pas savoir quel modèle il cache. Saisissez ses capacités vous-même.")
+      if (error instanceof EngineError && error.code === "proxy_alias") setLookupNote("Cet identifiant est un alias de proxy : models.dev ne peut pas savoir quel modèle il cache. Saisissez ses capacités vous-même.")
       else if (error instanceof EngineError && error.code === "no_match") setLookupNote("models.dev ne trouve aucun modèle sans ambiguïté pour cet identifiant : rien n’est proposé. Saisissez ses capacités vous-même.")
       else if (error instanceof EngineError && error.status === 404) setLookupNote("models.dev ne connaît pas cet identifiant : rien n’est proposé.")
       else if (error instanceof EngineError && (error.status === 503 || error.unknown)) setLookupNote("models.dev est injoignable pour le moment : réessayez plus tard.")
@@ -322,8 +320,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
     try {
       setUsage(await modelUsage(alias))
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else notify({ tone: "bad", text: explain(error).text })
+      notify({ tone: "bad", text: explain(error).text })
     } finally {
       setReading(false)
     }

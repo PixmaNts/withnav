@@ -12,10 +12,8 @@ import { FoldSummary } from "./admin/parts"
 import { DEFAULT_PERSONA } from "./persona"
 import { nameOf } from "./persona-names"
 
-const signedOut = (e: unknown) => e instanceof EngineError && e.status === 401
-
 /** Pausing and resuming a persona. Acts at once, apart from the definition's Save, and says exactly what a pause does. */
-export function PauseSection({ persona, paused, onPaused, onUnauthorized }: { persona: string; paused: boolean; onPaused: (paused: boolean) => void; onUnauthorized: () => void }) {
+export function PauseSection({ persona, paused, onPaused }: { persona: string; paused: boolean; onPaused: (paused: boolean) => void }) {
   const id = useId()
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null)
@@ -28,7 +26,6 @@ export function PauseSection({ persona, paused, onPaused, onUnauthorized }: { pe
       onPaused(done.paused)
       setNote({ bad: false, text: done.paused ? `${name} est en pause.` : `${name} a repris.${done.released > 0 ? ` ${plural(done.released, "exécution")} de workflow retenue${done.released > 1 ? "s" : ""} pendant la pause ${done.released > 1 ? "sont remises" : "est remise"} en file.` : ""}` })
     } catch (e) {
-      if (signedOut(e)) { onUnauthorized(); return }
       setNote({ bad: true, text: e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la page pour voir si la pause a changé." : `La pause n’a pas changé (${reasonOf(e)}).` })
     } finally { setBusy(false) }
   }
@@ -108,7 +105,7 @@ type Read = { status: "closed" } | { status: "loading" } | { status: "error"; er
  * Deleting a persona: folded, read only once opened, and never sent before the owner typed the persona's id under the
  * list of what is erased. What prevents it replaces the confirmation, so the button is never dead without a reason.
  */
-export function DeleteSection({ persona, onDeleted, onUnauthorized }: { persona: string; onDeleted: () => void; onUnauthorized: () => void }) {
+export function DeleteSection({ persona, onDeleted }: { persona: string; onDeleted: () => void }) {
   const id = useId()
   const [read, setRead] = useState<Read>({ status: "closed" })
   const [typed, setTyped] = useState("")
@@ -119,10 +116,9 @@ export function DeleteSection({ persona, onDeleted, onUnauthorized }: { persona:
     try {
       setRead({ status: "ready", view: await personaDeletion(persona) })
     } catch (e) {
-      if (signedOut(e)) { onUnauthorized(); return }
       setRead({ status: "error", error: reasonOf(e) })
     }
-  }, [persona, onUnauthorized])
+  }, [persona])
   const remove = async (view: PersonaDeletion) => {
     setBusy(true)
     setRefusal(null)
@@ -130,7 +126,6 @@ export function DeleteSection({ persona, onDeleted, onUnauthorized }: { persona:
       await deletePersona(persona, typed, view.folder?.path ?? null)
       onDeleted()
     } catch (e) {
-      if (signedOut(e)) { onUnauthorized(); return }
       setTyped("")
       if (e instanceof EngineError && e.unknown) setRefusal("Résultat inconnu : la suppression a peut-être eu lieu. Rechargez la page avant de recommencer.")
       else if (e instanceof EngineError && (e.code === "persona_in_use" || e.code === "deletion_changed")) {
@@ -226,7 +221,7 @@ const FOR: Record<string, string> = {
 }
 
 /** What the running Bosco does not reflect yet: personas created, restored or deleted, and those to restore. */
-export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes: PersonaChange[]; onChanged: () => void; onUnauthorized: () => void }) {
+export function PersonaChanges({ changes, onChanged }: { changes: PersonaChange[]; onChanged: () => void }) {
   const id = useId()
   const [error, setError] = useState<string | null>(null)
   const busy = useRef(false)
@@ -239,7 +234,6 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
       await restorePersona(persona)
       onChanged()
     } catch (e) {
-      if (signedOut(e)) { onUnauthorized(); return }
       setError(e instanceof EngineError && e.unknown ? `Résultat inconnu : ${nameOf(persona)} a peut-être été ${failed}. Rechargez la page avant de recommencer.` : `${nameOf(persona)} n’a pas été ${failed} (${reasonOf(e)}).`)
     } finally { busy.current = false }
   }

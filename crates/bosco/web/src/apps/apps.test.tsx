@@ -288,7 +288,7 @@ describe("Aujourd’hui", () => {
   })
 
   it("does not say that nothing waits above a card that may ask something", async () => {
-    await act(async () => { render(<EngineToday data={{ tasks: [], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], at: new Date() }} reread={() => {}} />) })
     expect(await screen.findByRole("heading", { level: 1, name: "Aucune décision ne vous attend." })).toBeTruthy()
     expect(screen.getByRole("region", { name: "Budget" })).toBeTruthy()
   })
@@ -530,7 +530,7 @@ describe("a button that acts outside", () => {
 
   it("is listed on Aujourd’hui, read there whole and answered", async () => {
     answers["/api/v1/questions/app%3Aq1"] = () => ({ body: { sent: "Bosco : la demande a été reçue." } })
-    await act(async () => { render(<EngineToday data={{ tasks: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false } }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false } }], at: new Date() }} reread={() => {}} />) })
     expect(screen.getByRole("heading", { level: 1, name: "1 chose vous attend." })).toBeTruthy()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Voir la demande" })) })
     const dialog = await popup("[data-section=question-box]")
@@ -541,7 +541,7 @@ describe("a button that acts outside", () => {
 
   it("says why a send that waits can no longer leave, and only takes it off", async () => {
     answers["/api/v1/questions/app%3Aq1"] = () => ({ body: { said: "Rien n’est parti." } })
-    await act(async () => { render(<EngineToday data={{ tasks: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false, over: "Bosco n’a plus le fichier : déposez-le de nouveau." } }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false, over: "Bosco n’a plus le fichier : déposez-le de nouveau." } }], at: new Date() }} reread={() => {}} />) })
     expect(screen.getByText(/déposez-le de nouveau/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Voir la demande" })).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retirer" })) })

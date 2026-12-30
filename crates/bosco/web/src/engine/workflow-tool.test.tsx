@@ -244,7 +244,7 @@ describe("the workflow inspector of a tool step", () => {
       if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
       return new Response(null, { status: 404 })
     }))
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="lookup"]')).toBeTruthy())
     fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
@@ -288,7 +288,7 @@ describe("a workflow whose app no longer fits", () => {
       ? jsonReply({ ...workflow, problem: "L’action « add » de l’app « Veille » demande maintenant « day »." })
       : path.startsWith("/api/v1/workflows") ? jsonReply({ items: [workflow] }) : jsonReply({ items: [] })))
     window.location.hash = "#workflows/fixture-note"
-    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
+    render(<EngineWorkflows proposals={[]} />)
     await settle()
     expect(document.querySelector("[data-workflow-problem]")?.textContent).toContain("demande maintenant « day »")
   })

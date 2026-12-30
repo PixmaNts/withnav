@@ -24,10 +24,8 @@ export async function answerRefusedChange(error: unknown, screen: {
   read: () => Promise<unknown>
   place: (errors: Record<string, string>) => void
   say: (note: Note) => void
-  onSignedOut: () => void
 }) {
   const known = error instanceof EngineError ? error : null
-  if (known?.status === 401) return screen.onSignedOut()
   const placed: Record<string, string> = {}
   for (const field of known?.fields ?? []) {
     const text = screen.fields[`${field.path} ${field.code}`]

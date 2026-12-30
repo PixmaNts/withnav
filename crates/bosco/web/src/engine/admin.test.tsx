@@ -3,10 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "./admin"
 import { wire } from "./admin/wire"
+import { disconnected } from "./api"
 
 type Call = { method: string; path: string; body: unknown; headers: Record<string, string> }
 let calls: Call[] = []
 const signedOut = vi.fn()
+disconnected.subscribe(signedOut)
 
 type Reply = { status: number; body?: unknown; problem?: boolean }
 type Route = (call: Call) => Reply | undefined
@@ -80,7 +82,7 @@ const catalogueBody = () => catalogueWrites()[0].body as { catalogue: { provider
 describe("the administration shell", () => {
   it("switches between the screens from the sub-navigation, and offers no other", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
     expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Agents extérieurs", "Appareils", "Connexion", "Données de côté", "Réglages"])
@@ -94,7 +96,7 @@ describe("the administration shell", () => {
 
   it("says nothing of the settings' last writing under the data set aside", async () => {
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, changed_at: "2026-12-24T10:00:00Z" } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     expect(document.querySelector("[data-section=admin-last-change]")).toBeTruthy()
     nav("Données de côté")
@@ -103,7 +105,7 @@ describe("the administration shell", () => {
 
   it("says the installed version", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     expect(document.querySelector("[data-section=installed-version]")?.textContent).toBe("Version installée : 0.16.0.")
   })
@@ -112,14 +114,14 @@ describe("the administration shell", () => {
     location.hash = "#administration/appareils"
     try {
       serve(readState)
-      render(<Admin onSignedOut={signedOut} />)
+      render(<Admin />)
       expect(await screen.findByRole("heading", { level: 1, name: "Appareils" })).toBeTruthy()
     } finally { location.hash = "" }
   })
 
   it("shows a skeleton while the first read is pending", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     expect(screen.getByRole("status", { name: "Administration" }).getAttribute("aria-busy")).toBe("true")
     expect(screen.queryByRole("navigation", { name: "Administration" })).toBeNull()
   })
@@ -131,7 +133,7 @@ describe("the administration shell", () => {
       attempts += 1
       return attempts === 1 ? { status: 500, problem: true, body: { code: "config_unreadable", errors: [{ code: "unreadable", path: "models.json", message: "models.json: line 2 column 3" }] } } : { status: 200, body: STATE }
     })
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     expect(await screen.findByText("Impossible de lire la configuration")).toBeTruthy()
     expect(screen.getByText("unreadable : models.json: line 2 column 3")).toBeTruthy()
     expect(calls.every((call) => call.method === "GET")).toBe(true)
@@ -142,7 +144,7 @@ describe("the administration shell", () => {
 
   it("signs the browser out when the session is gone", async () => {
     serve(() => ({ status: 401, problem: true, body: { code: "unauthenticated" } }))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await waitFor(() => expect(signedOut).toHaveBeenCalled())
   })
 
@@ -150,7 +152,7 @@ describe("the administration shell", () => {
     serve((call) => (call.path === "/api/v1/admin"
       ? { status: 200, body: { ...STATE, providers: [{ ...STATE.providers[0], credential: "missing" }], models: STATE.models.map((model) => ({ ...model, enabled: model.api !== "chat" ? model.enabled : false })) } }
       : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).textContent).toContain("1")
@@ -162,7 +164,7 @@ describe("the administration shell", () => {
     // jsdom has no layout, so a 360 px width cannot be measured here: this pins the structure that keeps the
     // actions reachable (a scrolling row of buttons, the main action in the page head), not the pixels.
     serve(readState)
-    render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
+    render(<div style={{ width: 360 }}><Admin /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
     expect(within(menu).getAllByRole("button")).toHaveLength(11)
@@ -180,7 +182,7 @@ describe("the administration shell", () => {
 describe("Fournisseurs", () => {
   it("shows each connection as a card: name, API, URL, credential, models, last test, switch; and never a key", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     expect(await screen.findByText("OmniRoute du homelab")).toBeTruthy()
     const card = within(document.querySelector('[data-provider="omniroute"]') as HTMLElement)
     expect(card.getByText("Compatible OpenAI")).toBeTruthy()
@@ -202,14 +204,14 @@ describe("Fournisseurs", () => {
     ["missing", "Clé manquante"],
   ])("says the credential is %s with the words of the design", async (credential, label) => {
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, providers: [{ ...STATE.providers[0], credential }] } } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     expect(within(document.querySelector('[data-provider="omniroute"]') as HTMLElement).getByText(label)).toBeTruthy()
   })
 
   it("keeps the advanced settings closed until opened", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     editProvider()
     const advanced = document.querySelector("[data-section=provider-advanced]") as HTMLDetailsElement
@@ -219,7 +221,7 @@ describe("Fournisseurs", () => {
 
   it("shows an empty state with the one action to take when there is no connection", async () => {
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, providers: [], models: [], agents: [], layers: [] } } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     expect(await screen.findByText("Aucun fournisseur")).toBeTruthy()
     expect(screen.getAllByRole("button", { name: /Ajouter un fournisseur/ })).toHaveLength(2)
   })
@@ -227,7 +229,7 @@ describe("Fournisseurs", () => {
   it("tests a connection from its card and shows the latency, then an error with its status", async () => {
     let answer: Reply = { status: 200, body: { provider: "omniroute", ok: true, status: 200, models: 2, elapsed_ms: 42 } }
     serve((call) => (call.path === "/api/v1/admin/providers/omniroute/test" ? answer : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     const card = within(document.querySelector('[data-provider="omniroute"]') as HTMLElement)
     fireEvent.click(card.getByRole("button", { name: "Tester" }))
@@ -241,7 +243,7 @@ describe("Fournisseurs", () => {
 
   it("saves the catalogue with the revision it read, keeps what the form does not edit, and toasts the result", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     // Nothing to save yet: no save bar.
     expect(screen.queryByRole("button", { name: SAVE_CATALOGUE })).toBeNull()
@@ -267,7 +269,7 @@ describe("Fournisseurs", () => {
 
   it("gives up an unsaved edit on request, writing nothing", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     fireEvent.click(screen.getByRole("button", { name: "Annuler les modifications des fournisseurs et des modèles" }))
@@ -280,7 +282,7 @@ describe("Fournisseurs", () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue"
       ? { status: 409, problem: true, body: { code: "settings_changed", errors: [{ code: "admin", path: "", message: "settings are at revision 9" }] } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     saveCatalogue()
@@ -307,7 +309,7 @@ describe("Fournisseurs", () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue"
       ? { status: 422, problem: true, body: { code: "invalid", errors: [{ code: "invalid_base_url", path: "/providers/omniroute/base_url", message: "expected an absolute http or https URL" }] } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     saveCatalogue()
@@ -320,7 +322,7 @@ describe("Fournisseurs", () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue"
       ? { status: 422, problem: true, body: { code: "invalid", errors: [{ code: "too_many", path: "/models", message: "at most 512 models" }] } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     saveCatalogue()
@@ -331,7 +333,7 @@ describe("Fournisseurs", () => {
     serve((call) => (call.path === "/api/v1/admin/providers/omniroute/key" && call.method === "POST"
       ? { status: 200, body: { provider: "omniroute", credential: "stored", replaced: false } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     editProvider()
     fireEvent.change(providerField("key"), { target: { value: "sk-very-secret" } })
@@ -346,7 +348,7 @@ describe("Fournisseurs", () => {
 
   it("asks for consent, and carries it, when a stored key would move to another address", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     editProvider()
     fireEvent.change(providerField("url"), { target: { value: "https://elsewhere.example/v1" } })
@@ -362,7 +364,7 @@ describe("Fournisseurs", () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue"
       ? { status: 200, body: { ...environment, revision: 8 } }
       : call.path === "/api/v1/admin" ? { status: 200, body: environment } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     editProvider()
     expect(screen.queryByText("Une clé utilisable serait envoyée ailleurs")).toBeNull()
@@ -376,7 +378,7 @@ describe("Fournisseurs", () => {
 
   it("sends no consent when the address of a keyed connection is unchanged", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     expect(screen.queryByText("Une clé utilisable serait envoyée ailleurs")).toBeNull()
@@ -389,7 +391,7 @@ describe("Fournisseurs", () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue"
       ? { status: 409, problem: true, body: { code: "redirect_unconfirmed", errors: [{ code: "redirect_unconfirmed", path: "/providers/omniroute/base_url", message: "a key is already stored for omniroute at another address" }] } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     editProvider()
     fireEvent.change(providerField("url"), { target: { value: "https://elsewhere.example/v1" } })
@@ -399,7 +401,7 @@ describe("Fournisseurs", () => {
 
   it("shows which extra headers a connection has, and sends none of them back", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     const headers = within(document.querySelector("[data-section=provider-headers]") as HTMLElement)
@@ -413,7 +415,7 @@ describe("Fournisseurs", () => {
 
   it("disables a connection with a warning that its models stay selected, and sends it disabled", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     fireEvent.click(screen.getByRole("switch", { name: "Fournisseur OmniRoute du homelab activé" }))
     expect(toast().textContent).toContain("ses 2 modèles restent sélectionnés, leurs appels échoueront")
@@ -426,7 +428,7 @@ describe("Fournisseurs", () => {
   describe("removing a connection", () => {
     it("is refused while a role, persona or workflow names one of its models, and says which", async () => {
       serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, models: STATE.models.map((model, at) => ({ ...model, used_by: at === 0 ? ["agents.bosco", "persona bosco", "workflow classer-factures"] : [] })) } } : undefined))
-      render(<Admin onSignedOut={signedOut} />)
+      render(<Admin />)
       await screen.findByText("OmniRoute du homelab")
       editProvider()
       fireEvent.click(screen.getByRole("button", { name: /Retirer ce fournisseur/ }))
@@ -440,7 +442,7 @@ describe("Fournisseurs", () => {
 
     it("removes an unused connection with its models only after a confirmation", async () => {
       serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...unused, revision: 8 } } : call.path === "/api/v1/admin" ? { status: 200, body: unused } : undefined))
-      render(<Admin onSignedOut={signedOut} />)
+      render(<Admin />)
       await screen.findByText("OmniRoute du homelab")
       editProvider()
       fireEvent.click(screen.getByRole("button", { name: /Retirer ce fournisseur/ }))
@@ -460,7 +462,7 @@ describe("Fournisseurs", () => {
 
     it("refuses a provider without an identifier, at its field, without sending anything", async () => {
       serve(readState)
-      render(<Admin onSignedOut={signedOut} />)
+      render(<Admin />)
       await screen.findByText("OmniRoute du homelab")
       fireEvent.click(screen.getByRole("button", { name: /Ajouter un fournisseur/ }))
       // The presets are not served here: the picker offers the blank form.
@@ -473,7 +475,7 @@ describe("Fournisseurs", () => {
 
     it("refuses two providers with the same identifier", async () => {
       serve(readState)
-      render(<Admin onSignedOut={signedOut} />)
+      render(<Admin />)
       await screen.findByText("OmniRoute du homelab")
       fireEvent.click(screen.getByRole("button", { name: /Ajouter un fournisseur/ }))
       // The presets are not served here: the picker offers the blank form.
@@ -500,7 +502,7 @@ describe("Fournisseurs", () => {
         return call.path === "/api/v1/admin" ? { status: 200, body: state } : undefined
       })
     const open = async () => {
-      render(<Admin onSignedOut={signedOut} />)
+      render(<Admin />)
       await screen.findByText("OmniRoute du homelab")
       editProvider()
       fireEvent.click(screen.getByRole("button", { name: /Tester et lister les modèles/ }))
@@ -572,7 +574,7 @@ describe("Modèles", () => {
       }
       return readState(call)
     })
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     fireEvent.click(screen.getByRole("button", { name: /Déclarer un modèle/ }))
@@ -583,7 +585,7 @@ describe("Modèles", () => {
 
   it("lists each model with its identifier, connection, kind, variant, who uses it and its switch", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     const flash = within(row(FLASH))
@@ -596,7 +598,7 @@ describe("Modèles", () => {
 
   it("shows an empty state that points at the connections when there is none, and offers to declare when there is one", async () => {
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, providers: [], models: [], agents: [], layers: [] } } : undefined))
-    const first = render(<Admin onSignedOut={signedOut} />)
+    const first = render(<Admin />)
     await screen.findByText("Aucun fournisseur")
     nav("Modèles")
     const empty = within(document.querySelector("[data-section=models-empty]") as HTMLElement)
@@ -605,7 +607,7 @@ describe("Modèles", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Fournisseurs" })).toBeTruthy()
     first.unmount()
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, models: [], agents: [], layers: [] } } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     expect(within(document.querySelector("[data-section=models-empty]") as HTMLElement).getByRole("button", { name: /Déclarer un modèle/ })).toBeTruthy()
@@ -615,7 +617,7 @@ describe("Modèles", () => {
     serve((call) => (call.path === "/api/v1/admin"
       ? { status: 200, body: { ...STATE, models: [{ ...STATE.models[0], used_by: ["agents.bosco", "persona bosco", "workflow classer-factures"] }, STATE.models[1]] } }
       : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     select(FLASH)
@@ -634,7 +636,7 @@ describe("Modèles", () => {
 
   it("refuses to disable a model a role still names, says who, and changes nothing", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     fireEvent.click(within(row(FLASH)).getByRole("switch", { name: `Modèle ${FLASH} activé` }))
@@ -645,7 +647,7 @@ describe("Modèles", () => {
 
   it("refuses to remove a model a role still names, and disables an unused one in the draft", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     select(FLASH)
@@ -655,7 +657,7 @@ describe("Modèles", () => {
 
   it("disables a model nobody names and sends it disabled", async () => {
     serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...unused, revision: 8 } } : call.path === "/api/v1/admin" ? { status: 200, body: unused } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     fireEvent.click(within(row(FLASH)).getByRole("switch", { name: `Modèle ${FLASH} activé` }))
@@ -666,7 +668,7 @@ describe("Modèles", () => {
 
   it("refuses to change the API kind of a model a role uses as another kind", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     select(JEV)
@@ -679,7 +681,7 @@ describe("Modèles", () => {
     serve((call) => (call.path.startsWith("/api/v1/admin/models/usage")
       ? { status: 200, body: { alias: JEV, roles: ["layers.instinct"], personas: [], workflows: ["tri"], conversations: 2 } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     select(JEV)
@@ -694,7 +696,7 @@ describe("Modèles", () => {
     const second = { ...STATE.providers[0], id: "mistral", label: "Mistral", models: 1 }
     const model = { ...STATE.models[0], alias: "mistral/large", provider: "mistral", model: "large", used_by: [] }
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, providers: [STATE.providers[0], second], models: [...STATE.models, model] } } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("Mistral")
     fireEvent.click(within(document.querySelector('[data-provider="mistral"]') as HTMLElement).getByRole("button", { name: "Modèles" }))
     expect(row("mistral/large")).toBeTruthy()
@@ -703,7 +705,7 @@ describe("Modèles", () => {
 
   it("refuses a model declared twice under the same alias, and a model without an identifier", async () => {
     serve(readState)
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     fireEvent.click(screen.getByRole("button", { name: /Déclarer un modèle/ }))
@@ -720,7 +722,7 @@ describe("Rôles", () => {
   const documentOf = () => (assignmentWrites()[0].body as { assignments: Record<string, any> }).assignments
   const open = async (state: unknown = STATE) => {
     serve((call) => (call.path === "/api/v1/admin/assignments" ? { status: 200, body: { ...STATE, revision: 8 } } : call.path === "/api/v1/admin" ? { status: 200, body: state } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Rôles")
   }
@@ -844,7 +846,7 @@ const JEV_ALIAS = "omniroute/openrouter/typesafe/jev-1.14"
 describe("independent drafts", () => {
   it("keeps an unsaved catalogue edit when the roles are saved", async () => {
     serve((call) => (call.path === "/api/v1/admin/assignments" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     nav("Rôles")
@@ -858,7 +860,7 @@ describe("independent drafts", () => {
 
   it("keeps an unsaved role edit when the catalogue is saved", async () => {
     serve((call) => (call.path === "/api/v1/admin/catalogue" && call.method === "POST" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Rôles")
     fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
@@ -874,7 +876,7 @@ describe("independent drafts", () => {
     serve((call) => (call.path === "/api/v1/admin/catalogue" && call.method === "POST"
       ? { status: 409, problem: true, body: { code: "settings_changed", errors: [{ code: "admin", path: "", message: "settings are at revision 9" }] } }
       : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Rôles")
     fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
@@ -895,7 +897,7 @@ describe("independent drafts", () => {
 
   it("keeps both drafts when a key is stored", async () => {
     serve((call) => (call.path === "/api/v1/admin/providers/omniroute/key" ? { status: 200, body: { provider: "omniroute", credential: "stored", replaced: true } } : readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     rename()
     nav("Rôles")
@@ -930,7 +932,7 @@ describe("Secrets", () => {
       }
       return secretsRoute(items)(call)
     })
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     expect(await screen.findByText(NAME)).toBeTruthy()
@@ -977,7 +979,7 @@ describe("Secrets", () => {
       }
       return secretsRoute(items)(call)
     })
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     await screen.findByText(NAME)
@@ -996,7 +998,7 @@ describe("Secrets", () => {
   it("says when what names a secret could not be read", async () => {
     serve((call) => call.method === "DELETE" ? { status: 409, problem: true, body: { code: "secret_in_use", errors: [{ code: "unreadable", path: "", message: "persona-mcp.json" }] } }
       : secretsRoute([{ name: NAME, set_at: "2026-12-20T09:00:00Z" }])(call))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     await screen.findByText(NAME)
@@ -1008,7 +1010,7 @@ describe("Secrets", () => {
 
   it("sends the owner to Réglages for the bot token of Telegram", async () => {
     serve(secretsRoute([]))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans Administration › Réglages/)).toBeTruthy()
@@ -1016,7 +1018,7 @@ describe("Secrets", () => {
 
   it("shows an empty state when no secret is stored", async () => {
     serve(secretsRoute([]))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     expect(await screen.findByText("Aucun secret enregistré")).toBeTruthy()
@@ -1031,7 +1033,7 @@ describe("Secrets", () => {
       }
       return readState(call)
     })
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     expect(await screen.findByText("Impossible de lire les secrets")).toBeTruthy()
@@ -1044,7 +1046,7 @@ describe("Secrets", () => {
     ["locked:key_wrong", "Coffre verrouillé : clé incorrecte."],
   ])("shows the locked vault state %s and disables edits", async (state, label) => {
     serve(secretsRoute([{ name: NAME, set_at: "2026-12-20T09:00:00Z" }], state))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
     expect(await screen.findByText(label)).toBeTruthy()
@@ -1067,7 +1069,7 @@ describe("Réglages", () => {
   const setting = (key: string) => document.querySelector(`[data-setting="${key}"]`) as HTMLInputElement
   const open = async (route: (call: Call) => Reply | undefined) => {
     serve((call) => (call.path === "/api/v1/admin/settings" && call.method === "GET" ? { status: 200, body: SETTINGS } : route(call) ?? readState(call)))
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
     await waitFor(() => expect(setting("auto_total")).toBeTruthy())
@@ -1127,7 +1129,7 @@ describe("Réglages", () => {
       }
       return readState(call)
     })
-    render(<Admin onSignedOut={signedOut} />)
+    render(<Admin />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
     const failed = (await screen.findByText("Impossible de lire les réglages")).closest("[data-section=admin-read-error]") as HTMLElement

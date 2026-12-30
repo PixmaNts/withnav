@@ -27,13 +27,12 @@ const REASON: Record<DecisionTestReason, string> = {
 }
 
 /** « Tester » for one decision choice: asks the saved model, never an unsaved one. */
-export function DecisionTest({ label, alias, unsaved, disabled, revision, onSignedOut }: {
+export function DecisionTest({ label, alias, unsaved, disabled, revision }: {
   label: string
   alias: string
   unsaved: boolean
   disabled?: boolean
   revision: string
-  onSignedOut: () => void
 }) {
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<{ key: string; ok: boolean; text: string } | null>(null)
@@ -50,10 +49,6 @@ export function DecisionTest({ label, alias, unsaved, disabled, revision, onSign
         text: test.ok ? `Réponse correcte en ${test.elapsed_ms} ms.` : `${(test.reason && REASON[test.reason]) || "Le test a échoué."}${time}`,
       })
     } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
       const busy = error instanceof EngineError && error.code === "test_running"
       setResult({ key, ok: false, text: busy ? "Un autre test est en cours : réessayez dans quelques secondes." : `Test impossible (${describe(error)}). Réessayez.` })
     } finally {

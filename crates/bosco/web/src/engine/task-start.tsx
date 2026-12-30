@@ -10,10 +10,9 @@ type Props = {
   personas: string[]
   onClose: (latest: EngineTaskDetail | null | undefined, verify: boolean) => void
   onStarted: (task: EngineTaskDetail) => void
-  onSignedOut: () => void
 }
 
-export function TaskStartDialog({ task, detail, personas, onClose, onStarted, onSignedOut }: Props) {
+export function TaskStartDialog({ task, detail, personas, onClose, onStarted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const submitted = useRef(false)
@@ -46,7 +45,6 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
       else if (!canLaunch(fresh, personas) && !canRelaunch(fresh, personas)) setError(`Cette tâche ne peut plus être lancée. État actuel : ${stateFr(fresh.state)}.`)
     } catch (e) {
       if (signal.aborted) return
-      if (e instanceof EngineError && e.status === 401) onSignedOut()
       else setError("Impossible de vérifier la tâche. Aucun lancement n’a été demandé.")
     } finally { if (!signal.aborted) setReading(false) }
   })
@@ -69,7 +67,6 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
       dialog.current?.close()
       onStarted(running)
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       if (!(e instanceof EngineError) || e.unknown) {
         setVerify(true)
         setError("Résultat inconnu : le persona a peut-être démarré. Relisez la tâche avant toute nouvelle action.")
@@ -120,8 +117,8 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
  * Follow a visible running task for the host's turn budget, with time for opening and recording it. An outside
  * agent's work has no such bound, its waits for the owner not counting: it is followed until it ends.
  */
-export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
-  task: EngineTask & Pick<EngineTaskDetail, "stoppable">; onRead: (task: EngineTaskDetail | null) => void; onSignedOut: () => void
+export function TaskTurnWatch({ task, onRead, watchStoppable }: {
+  task: EngineTask & Pick<EngineTaskDetail, "stoppable">; onRead: (task: EngineTaskDetail | null) => void
   watchStoppable?: boolean
 }) {
   const publish = useEffectEvent((fresh: EngineTaskDetail | null) => {
@@ -129,7 +126,6 @@ export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
     if (!fresh || fresh.revision > task.revision
       || (watchStoppable && fresh.revision === task.revision && fresh.stoppable !== task.stoppable)) onRead(fresh)
   })
-  const signOut = useEffectEvent(onSignedOut)
   const { id, revision } = task
   const unbounded = !!task.agent
   useEffect(() => {
@@ -142,9 +138,7 @@ export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
         if (controller.signal.aborted) return
         publish(fresh)
         if (!fresh || (fresh.revision > revision && fresh.state !== "running")) return
-      } catch (e) {
-        if (e instanceof EngineError && e.status === 401 && !controller.signal.aborted) { signOut(); return }
-      }
+      } catch { /* read again */ }
       if (!controller.signal.aborted && performance.now() < deadline) timer = setTimeout(poll, 4_000)
     }
     timer = setTimeout(poll, 1_000)

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Loading } from "../../ui"
 import { EngineError, coded } from "../api"
 import { getConversationSettings, writeConversationSettings, type ConversationSettingsState } from "../admin-api"
-import { FieldError, Group, SELECT } from "./parts"
+import { FieldError, Group, SELECT, useSetting } from "./parts"
 import { describe } from "./shared"
 
 /** `""` is a setting left at its default. */
@@ -36,44 +36,24 @@ const REVIEW_CONSEQUENCE: Record<string, string> = {
  * Conversations: the settings of `config.json` a conversation reads when it starts. A setting left
  * at its default is removed from the file. Turning the review on or off asks for a confirmation.
  */
-export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: () => void; onDirty: (dirty: boolean) => void }) {
-  const [state, setState] = useState<ConversationSettingsState | null>(null)
-  const [draft, setDraft] = useState<Draft | null>(null)
+export function ConversationSettings({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   const [confirmed, setConfirmed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [moved, setMoved] = useState(false)
   const [note, setNote] = useState<{ bad: boolean; text: string } | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
-
-  const adopt = useCallback((next: ConversationSettingsState) => {
-    setState(next)
-    setDraft(draftOf(next))
+  const adopted = useCallback((next: ConversationSettingsState) => {
     setConfirmed(false)
-    setMoved(false)
     setErrors(Object.fromEntries(next.problems.map((problem) => [problem.path.slice(1), problem.message])))
   }, [])
-
-  const read = useCallback(async () => {
-    setNote(null)
-    try {
-      adopt(await getConversationSettings())
-    } catch (error) {
-      if (error instanceof EngineError && error.status === 401) onSignedOut()
-      else setNote({ bad: true, text: `Lecture impossible : ${describe(error)}` })
-    }
-  }, [adopt, onSignedOut])
-
-  useEffect(() => { void read() }, [read])
-
-  const dirty = state !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftOf(state))
-  useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
+  const { state, draft, setDraft, show, read, readError, conflict: moved, setConflict, busy, dirty, write } = useSetting(getConversationSettings, draftOf, onDirty, adopted)
+  const reload = () => { setNote(null); void read() }
+  const said = note ?? (readError === null ? null : { bad: true, text: `Lecture impossible : ${readError}` })
 
   if (!state || !draft) {
     return (
       <Group title="Conversations" data-section="admin-conversations">
         <div className="flex flex-col gap-2 px-4 py-3">
-          {note ? <><p role="alert" className="m-0 text-destructive">{note.text}</p>
-            <div><Button size="sm" variant="outline" onClick={() => void read()}>Réessayer</Button></div></> : <Loading rows={2} label="Conversations" />}
+          {said ? <><p role="alert" className="m-0 text-destructive">{said.text}</p>
+            <div><Button size="sm" variant="outline" onClick={reload}>Réessayer</Button></div></> : <Loading rows={2} label="Conversations" />}
         </div>
       </Group>
     )
@@ -91,11 +71,10 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
     setConfirmed(false)
     setDraft({ ...draft, ...patch })
   }
-  const save = async () => {
-    setBusy(true)
+  const save = () => {
     setNote(null)
-    try {
-      adopt(await writeConversationSettings({
+    return write(async () => {
+      show(await writeConversationSettings({
         revision: state.revision,
         review: draft.review || null,
         compaction_writer: draft.compaction_writer || null,
@@ -103,24 +82,17 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
         confirm_review: needsConfirm && confirmed,
       }))
       setNote({ bad: false, text: "Enregistré. S’applique aux conversations ouvertes ou reprises à partir de maintenant." })
-    } catch (error) {
-      if (error instanceof EngineError && error.status === 401) {
-        onSignedOut()
-        return
-      }
+    }, (error, changed) => {
       if (error instanceof EngineError && error.unknown) {
-        setMoved(true)
+        setConflict(true)
         setNote({ bad: true, text: "Issue inconnue : la réponse s’est perdue, l’enregistrement a peut-être eu lieu. Rechargez pour voir la valeur en place." })
-      } else if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
-        setMoved(true)
+      } else if (changed) {
         setNote({ bad: true, text: "Rien n’a été enregistré : la configuration a changé depuis votre lecture." })
       } else {
         if (error instanceof EngineError) setErrors(Object.fromEntries(error.fields.map((f) => [f.path.slice(1), coded(f)])))
         setNote({ bad: true, text: `Rien n’a été enregistré : ${describe(error)}` })
       }
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
   const problem = (key: keyof Draft) => errors[key] && <FieldError id={`conversation-${key}-error`}>{errors[key]}</FieldError>
@@ -176,10 +148,10 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
             <a className="text-info" href="#administration/roles">Choisir dans Rôles</a>
           </p>
         )}
-        {note && <p role={note.bad ? "alert" : "status"} className={note.bad ? "m-0 text-destructive" : "m-0"}>{note.text}</p>}
+        {said && <p role={said.bad ? "alert" : "status"} className={said.bad ? "m-0 text-destructive" : "m-0"}>{said.text}</p>}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={!dirty || busy || tooSmall || (needsConfirm && !confirmed)} onClick={() => void save()}>Enregistrer les conversations</Button>
-          {moved && <Button size="sm" variant="outline" onClick={() => void read()}>Recharger (abandonne la saisie)</Button>}
+          {moved && <Button size="sm" variant="outline" onClick={reload}>Recharger (abandonne la saisie)</Button>}
         </div>
       </div>
     </Group>

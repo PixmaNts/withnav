@@ -15,7 +15,7 @@ const refuse = (code: string) => vi.stubGlobal("fetch", vi.fn(async () => new Re
 
 it.each([
   ["a pairing", () => exchange("code")],
-  ["a conversation", () => boscoSessionClient("bosco", () => {}).create({})],
+  ["a conversation", () => boscoSessionClient("bosco").create({})],
   ["an MCP server", () => mcpRequest("POST", undefined, {})],
 ])("says why %s was refused at this address, and which setting corrects it", async (_, action) => {
   render(<OriginRefused />)

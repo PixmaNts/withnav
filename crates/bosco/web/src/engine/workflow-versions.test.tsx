@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { WorkflowVersions } from "./workflow-versions"
+import { disconnected } from "./api"
 
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
 let calls: Call[] = []
@@ -41,8 +42,8 @@ const row = (version: number) => document.querySelector<HTMLElement>(`[data-vers
 const rollbackButton = (version: number) => document.querySelector<HTMLButtonElement>(`[data-rollback-version="${version}"]`)
 const note = () => document.querySelector<HTMLElement>("[data-versions-note]")
 
-async function shown(onSignedOut = () => {}) {
-  render(<WorkflowVersions id="matin" activeVersion={3} onSignedOut={onSignedOut} />)
+async function shown() {
+  render(<WorkflowVersions id="matin" activeVersion={3} />)
   await waitFor(() => expect(row(3)).toBeTruthy())
 }
 
@@ -119,12 +120,13 @@ describe("a workflow's version history", () => {
 
   it("reports an unreadable or missing history instead of inventing one, and a 401 signs out", async () => {
     serve(() => ({ status: 500, problem: "internal" }), () => undefined)
-    render(<WorkflowVersions id="matin" activeVersion={3} onSignedOut={() => {}} />)
+    render(<WorkflowVersions id="matin" activeVersion={3} />)
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Lecture des versions échouée"))
     cleanup()
     const out = vi.fn()
+    disconnected.subscribe(out)
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: 401, title: "x", code: "unauthenticated" }), { status: 401, headers: { "content-type": "application/problem+json" } })))
-    render(<WorkflowVersions id="matin" onSignedOut={out} />)
+    render(<WorkflowVersions id="matin" />)
     await waitFor(() => expect(out).toHaveBeenCalled())
   })
 })

@@ -127,6 +127,16 @@ describe("a host without authentication", () => {
     expect(notice()).toBeTruthy()
   })
 
+  it("leaves the screen as it is when the session alone is refused", async () => {
+    session = () => json(200, { via: "cookie", timezone: "Europe/Paris" })
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
+    await open("aujourdhui")
+    session = () => json(401, { code: "unauthenticated" })
+    act(() => { vi.advanceTimersByTime(POLL_MS) })
+    await settle()
+    expect(screen.queryByRole("heading", { name: /appairer ce navigateur/i })).toBeNull()
+  })
+
   it.each([
     ["that asks for a link", () => json(401, { code: "unauthenticated" }), /appairer ce navigateur/i],
     ["that says the server does not answer", () => json(500, { code: "internal" }), /moteur injoignable/i],

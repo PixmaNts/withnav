@@ -30,7 +30,7 @@ export function RunEnd({ run }: { run: RunItem }) {
  * until the host has answered that reading, so a host without the route shows no button. `onChanged` reads the run,
  * the lists and the workflow again.
  */
-export function RunCancel({ run, onChanged, onSignedOut }: { run: RunItem; onChanged: () => void; onSignedOut: () => void }) {
+export function RunCancel({ run, onChanged }: { run: RunItem; onChanged: () => void }) {
   const live = unfinished(run.state)
   // Whether the host can act on it now; a run already asked to stop is offered again once nobody executes it.
   const [offered, setOffered] = useState<"no" | "yes" | "stopping">("no")
@@ -52,7 +52,6 @@ export function RunCancel({ run, onChanged, onSignedOut }: { run: RunItem; onCha
   }, [run.cancel_requested])
 
   const failed = (e: unknown, words: string) => {
-    if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
     setNotice(words)
   }
   const open = async () => {

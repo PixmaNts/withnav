@@ -9,11 +9,10 @@ type Props = {
   task: EngineTask
   onClose: (latest: EngineTaskDetail | null | undefined, stale: boolean) => void
   onSaved: (task: EngineTaskDetail) => void
-  onSignedOut: () => void
 }
 
 /** Both entry points keep the reason draft and the exact revision it was written against. */
-export function TaskWaitDialog({ task, onClose, onSaved, onSignedOut }: Props) {
+export function TaskWaitDialog({ task, onClose, onSaved }: Props) {
   const editing = manualWait(task)
   const dialog = useRef<HTMLDialogElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
@@ -49,8 +48,7 @@ export function TaskWaitDialog({ task, onClose, onSaved, onSignedOut }: Props) {
       setError("")
       field.current?.focus()
     } catch (e) {
-      if (e instanceof EngineError && e.status === 401) onSignedOut()
-      else setError("Impossible de relire la tâche. Votre motif est conservé ; réessayez de relire.")
+      setError("Impossible de relire la tâche. Votre motif est conservé ; réessayez de relire.")
     }
   })
   const submit = () => {
@@ -71,7 +69,6 @@ export function TaskWaitDialog({ task, onClose, onSaved, onSignedOut }: Props) {
         dialog.current?.close()
         onSaved(updated)
       } catch (e) {
-        if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
         if (e instanceof EngineError && (e.status === 412 || e.code === "task_changed" || e.status === 404 || e.unknown)) {
           setStale(true)
           setError(e.unknown

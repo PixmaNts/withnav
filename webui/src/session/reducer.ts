@@ -307,7 +307,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         // A written message settles what waits: the agent reads it in place of a secret, or as the
         // answer to a choice.
         next.items = next.items.map((item) => item.kind === "turn" ? { ...item, parts: item.parts.map((part) => {
-          if (part.type !== "question") return part;
+          if (part.type !== "question" || part.withdrawn) return part;
           if (part.secret && !part.secretNote) return { ...part, secretNote: { name: part.secret.name, outcome: "declined" as const, requestId: part.questionCallId } };
           if (part.choices && !part.answer && !part.ignored && !p.answer) return { ...part, answer: { question_call_id: part.questionCallId!, selected: [] } };
           return part;

@@ -677,6 +677,24 @@ it("marks a hidden tab done once its question is withdrawn with the cancelled tu
   }
 });
 
+it("no longer asks for an answer on the card of a question or a secret withdrawn with the cancelled turn", async () => {
+  await hiddenTab();
+  await emit("agent.yield", { turn_id: "T", question: "Which one?", question_call_id: "q", choices: { multiple: false, allow_custom: true, options: [{ label: "A" }] } });
+  await emit("agent.yield", { turn_id: "T", question: "A key?", question_call_id: "s", kind: "secret", details: { name: "KEY", label: "Key", reason: "to call" } });
+  await emit("turn.end", { turn_id: "T", outcome: "yielded" });
+  await emit("agent.state", { actor_id: "agent:main", from: "yielded", to: "idle", reason: "cancelled" });
+  await click(tab("Title B"));
+  expect(shown().querySelector<HTMLButtonElement>(".question-option")!.disabled).toBe(true);
+  expect(shown().querySelector(".question-custom")).toBeNull();
+  expect(shown().querySelector('input[type="password"]')).toBeNull();
+  expect(button("Provide anyway", shown())).toBeUndefined();
+  expect(times("Cancelled: the turn stopped before an answer.")).toBe(2);
+  // What the Captain writes next answers nothing that was withdrawn.
+  await write("never mind");
+  expect(times("Cancelled: the turn stopped before an answer.")).toBe(2);
+  expect(button("Provide anyway", shown())).toBeUndefined();
+});
+
 it("keeps a conversation waiting for an authorisation in that filter once its tab is closed", async () => {
   await listed();
   await key(search(), "Enter");

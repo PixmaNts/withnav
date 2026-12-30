@@ -8,7 +8,7 @@ use super::local;
 use super::reading::{Origin, Reading};
 use super::tool::tool_step;
 use super::waits::{ask_step, call_step, wait_until};
-use super::{Driven, HostPorts};
+use super::{Driven, HostPorts, run_error};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskStepUpdate};
 use crate::ports::clock::Clock;
@@ -98,6 +98,10 @@ pub(super) struct Step<'a, 'd> {
 impl<'d> Step<'_, 'd> {
     pub(super) fn iteration(&self) -> i64 {
         self.at.iteration
+    }
+
+    pub(super) fn now(&self) -> Result<i64, EngineError> {
+        crate::run::clock_ms(self.clock.as_ref()).map_err(run_error)
     }
 
     pub(super) fn done(&self, result: Value) -> StepEnd<'d> {

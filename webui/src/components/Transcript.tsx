@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { McpAppDescriptor } from "../api/types";
 import { readDelegation, readEditorContext } from "../lib/compose";
 import type { Item, Permission, SessionView, Turn } from "../session/reducer";
-import { Markdown } from "./Markdown";
+import { FileLink, Markdown } from "./Markdown";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { SecretCard, type SecretActions } from "./SecretCard";
@@ -210,7 +210,10 @@ function Wake({ item }: { item: Extract<Item, { kind: "wake" }> }) {
       <div className="wake-head">
         <ArrowUp size={13} aria-hidden />
         Wake · metacognition → nav
-        <span className="right">{[where, note.score ? `score ${note.score}` : ""].filter(Boolean).join(" · ")}</span>
+        <span className="right">
+          {note.path && <FileLink path={note.path} line={note.line}>{where}</FileLink>}
+          {note.score ? `${where ? " · " : ""}score ${note.score}` : ""}
+        </span>
       </div>
       <div>{note.reason ? capitalize(note.reason) : "Nav raised something for your attention."}</div>
       {hasDetails && (

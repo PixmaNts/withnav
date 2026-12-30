@@ -801,3 +801,26 @@ it("shows no box when no editor is open, and attaches nothing", async () => {
   await write("hello");
   expect(texts()).toEqual(["hello"]);
 });
+
+it("opens a file from the text, code, a link, a tool line and a wake", async () => {
+  nav.conversation("A", "see `src/a.py:6`, ./src/b.py#L3 and [notes](docs/notes.md:2); not https://example.com/x/y.html, e.g. v0.7.1\n\n```\nsrc/fenced.py:2\n```");
+  await open({ sessions: ["A"], active: 0 });
+  await act(async () => {
+    nav.emit("A", "turn.start", { turn_id: "T" });
+    nav.emit("A", "tool.pre_call", { tool_call_id: "c", name: "read", args: { path: "src/read.py", offset: 7 } });
+    nav.emit("A", "message.received", { source: "nav", content: "Navigator noticed: unused name (0.9) in src/w.py:4" });
+  });
+  await settle();
+  host.posted.length = 0;
+  const links = [...shown().querySelectorAll<HTMLButtonElement>(".file-link")];
+  expect(links.map((link) => link.title)).toEqual(["Open src/a.py:6", "Open ./src/b.py:3", "Open docs/notes.md:2", "Open src/read.py:7", "Open src/w.py:4"]);
+  for (const link of links) await click(link);
+  expect(posts("openFile")).toEqual([
+    { type: "openFile", path: "src/a.py", line: 6 },
+    { type: "openFile", path: "./src/b.py", line: 3 },
+    { type: "openFile", path: "docs/notes.md", line: 2 },
+    { type: "openFile", path: "src/read.py", line: 7 },
+    { type: "openFile", path: "src/w.py", line: 4 },
+  ]);
+  expect(shown().querySelector("pre button")).toBeNull();
+});

@@ -9,15 +9,17 @@ const noop = () => ({ dispose() {} });
 let provider;
 const commands = new Map();
 const panels = [];
+const said = [];
 const listeners = {};
 const on = (name) => (fn) => ((listeners[name] = fn), noop());
 const vscode = {
   Uri: { joinPath: (base, ...parts) => [base, ...parts].join("/") },
   ViewColumn: { Active: -1, Beside: -2 },
-  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }], asRelativePath: (uri) => uri.path.replace("/work/", "") },
+  workspace: { workspaceFolders: [{ uri: { fsPath: "/work" } }], asRelativePath: (uri) => uri.path.replace("/work/", ""), getWorkspaceFolder: () => undefined },
   commands: { registerCommand: (name, run) => (commands.set(name, run), noop()) },
   window: {
     visibleTextEditors: [],
+    showInformationMessage: async (text) => void said.push(text),
     tabGroups: { all: [], onDidChangeTabs: on("tabs") },
     onDidChangeActiveTextEditor: on("editor"),
     onDidChangeTextEditorSelection: on("selection"),
@@ -278,4 +280,12 @@ test("the page is told what the editor shows, when it is ready and when that cha
   listeners.selection();
   t.mock.timers.tick(200);
   assert.match(page.got.at(-1).block, /^<editor-context>\nfocused: src\/a\.py .*\nselection: lines 9-14\n/);
+});
+
+test("a path the page asks to open outside the folder is said so, and nothing opens", async (t) => {
+  const { server } = await served(t);
+  const page = open(server);
+  page.send({ type: "openFile", path: "../secret.txt", line: 2 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(said, ["WithNav: file missing or outside the workspace: ../secret.txt"]);
 });

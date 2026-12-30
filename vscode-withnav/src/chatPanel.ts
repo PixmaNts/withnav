@@ -5,6 +5,7 @@
 import * as vscode from "vscode";
 import { buildEditorContext } from "./editorContext";
 import { openMcpAppPanel, serverMcpBackend } from "./mcpAppPanel";
+import { openFile } from "./reveal";
 import type { ConversationBindingParams } from "./protocol";
 import type { Server } from "./server";
 
@@ -35,6 +36,7 @@ export function registerChatPanel(
   let view: vscode.WebviewView | undefined;
   let shown: string | undefined;
   const post = (message: unknown) => void view?.webview.postMessage(message);
+  const report = (error: unknown) => void vscode.window.showErrorMessage(`WithNav: ${error instanceof Error ? error.message : String(error)}`);
 
   // What the editor shows, for the box above the composer and the message it goes with.
   const tellEditor = () => post({ type: "editor", block: buildEditorContext() });
@@ -102,11 +104,13 @@ export function registerChatPanel(
           case "session":
             show(typeof message.id === "string" ? message.id : undefined, typeof message.incarnation === "string" ? message.incarnation : undefined);
             break;
+          case "openFile":
+            if (typeof message.path === "string") void openFile(message.path, typeof message.line === "number" ? message.line : undefined).catch(report);
+            break;
           case "openApp":
             // The session is the one on screen: the page does not get to name another.
             if (shown && typeof message.app?.server === "string") {
-              void openMcpAppPanel(mcp, { ...message.app, sessionId: shown })
-                .catch((error) => vscode.window.showErrorMessage(`WithNav: ${error instanceof Error ? error.message : String(error)}`));
+              void openMcpAppPanel(mcp, { ...message.app, sessionId: shown }).catch(report);
             }
             break;
         }

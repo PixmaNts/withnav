@@ -1,12 +1,13 @@
 import { Crew } from "./Crew";
-import { AppWindow, Check, TreeStructure, Warning, X } from "@phosphor-icons/react";
-import { useState } from "react";
+import { AppWindow, ArrowSquareOut, Check, TreeStructure, Warning, X } from "@phosphor-icons/react";
+import { useContext, useState } from "react";
 import type { McpAppDescriptor, McpMediaItem, McpUiMeta } from "../api/types";
 import type { Child, ToolCall } from "../session/reducer";
 import { toolLine } from "../session/toolText";
 import { useChatWords } from "../session/labels";
 import { Spinner } from "./Spinner";
 import { Thumbnails } from "./ImageScope";
+import { FileLink, OpenFileContext } from "./Markdown";
 import type { ImageRef } from "../api/types";
 
 /** The images a tool returned, as the server stored them (`metadata.images`). */
@@ -81,6 +82,7 @@ export function ToolList({
   childCalls?: Record<string, number>;
 }) {
   const words = useChatWords().tools;
+  const editor = useContext(OpenFileContext);
   const [open, setOpen] = useState<string | null>(null);
   const [zoomed, setZoomed] = useState<string | null>(null);
   if (!calls.length) return null;
@@ -118,6 +120,7 @@ export function ToolList({
         const hasOutput = !!call.output && call.status !== "running";
         const media = extractMcpMedia(call);
         const app = extractMcpApp(call);
+        const path = ["read", "write", "edit"].includes(call.name) && typeof call.args?.path === "string" ? call.args.path : null;
         return (
           <div className="tool-wrap" key={call.id}>
             <div className="tool-row-inline">
@@ -133,6 +136,11 @@ export function ToolList({
                 {line.target && <span className="target mono">{line.target}</span>}
                 {line.meta && <span className="meta">{line.meta}</span>}
               </button>
+              {editor && path && (
+                <FileLink path={path} line={typeof call.args.offset === "number" ? call.args.offset : undefined}>
+                  <ArrowSquareOut size={13} aria-hidden />
+                </FileLink>
+              )}
               {app && onOpenApp && (
                 <button
                   type="button"

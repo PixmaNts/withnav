@@ -46,3 +46,12 @@ it("offers no way to open a subagent without an opener", () => {
   expect(spawn.disabled).toBe(true);
   expect(spawn.title).toBe("");
 });
+
+it("leaves paths as plain text where the chat has no editor", () => {
+  const host = document.createElement("div");
+  root = createRoot(host);
+  const said = reduceAll(emptyView(), [env("message.received", { source: "user:http", content: "see `src/a.py:6` and src/b.py" })]);
+  act(() => root!.render(<Transcript view={said} onAnswer={async () => {}} />));
+  expect(host.querySelector("button, a")).toBeNull();
+  expect(host.textContent).toContain("src/b.py");
+});

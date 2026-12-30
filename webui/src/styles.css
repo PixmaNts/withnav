@@ -895,6 +895,11 @@ a:hover {
   color: var(--at);
   font-size: 12px;
 }
+.file-link {
+  font: inherit;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+}
 .link-btn:hover {
   text-decoration: underline;
 }

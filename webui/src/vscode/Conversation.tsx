@@ -12,6 +12,7 @@ import { CommandPalette, type PalettePage } from "../components/CommandPalette";
 import { Composer, type ComposerHandle } from "../components/Composer";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ImageProvider } from "../components/ImageScope";
+import { OpenFileContext } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
 import { PermissionBadges } from "../components/PermissionBadges";
 import { CardActionsContext, PermissionFocusContext } from "../components/PermissionCard";
@@ -23,6 +24,8 @@ import { withLines } from "../session/useSessionChat";
 import { readEditorContext } from "../lib/compose";
 import { vscode } from "./bridge";
 import { statusOf, type Status } from "./status";
+
+const openFile = (path: string, line?: number) => vscode.postMessage({ type: "openFile", path, ...(line ? { line } : {}) });
 
 interface Props {
   workspace: string | null;
@@ -147,6 +150,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
     <SessionClientContext.Provider value={chat.client}>
       {/* A card that takes the keyboard would let an Enter typed in the editor allow a call. */}
       <PermissionFocusContext.Provider value={false}>
+        <OpenFileContext.Provider value={openFile}>
         <ImageProvider sessionId={session}>
           <div className="vsc-chat">
             {shown && aside && createPortal(
@@ -220,6 +224,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
             )}
           </div>
         </ImageProvider>
+        </OpenFileContext.Provider>
       </PermissionFocusContext.Provider>
     </SessionClientContext.Provider>
   );

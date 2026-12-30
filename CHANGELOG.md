@@ -79,6 +79,8 @@ requests land in `develop`.
   call.
 - Bosco: the « Relancer les cas » button of a proposed workflow is removed, with its route. The
   report of the cases Bosco ran stays on the proposal; ask Bosco to run them again.
+- Bosco: the cards of a workflow's graph can no longer be moved by hand (« Réinitialiser les
+  positions » goes too): they are placed automatically.
 
 ### Changed
 

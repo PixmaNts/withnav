@@ -17,10 +17,9 @@ import { loopLimits } from "./loop-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { RunCancel, RunEnd } from "./run-cancel"
 import { ErasedNotice, ErasedPill } from "./runs"
-import { branchWords, definitionPlaces, definitionSteps, layoutGraph, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, definitionPlaces, definitionSteps, layoutGraph, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { objectValue } from "../json"
 import { usePersonaIds } from "./persona-names"
-import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
 import { WorkflowRetire } from "./workflow-retire"
 import { FoldSummary } from "./admin/parts"
@@ -322,17 +321,16 @@ function WorkflowPage({ id, wide, onSignedOut, onChanged }: { id: string; wide: 
   if (load.status === "loading") return <section className="wf-empty"><Loading rows={3} label="Lecture du workflow" /></section>
   if (load.status === "error") return <section className="wf-empty"><Failed error={load.error} retry={() => void read()} /></section>
   if (!load.data) return <section className="wf-empty"><p role="alert" className="m-0">Le moteur n’a pas de workflow « {id} ».</p></section>
-  const layoutKey = positionKey(id, load.data.active_version, load.data.definition_hash)
-  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
+  // A new version starts from a fresh studio: nothing selected, the default zoom.
+  return <WorkflowStudio key={`${id}:${load.data.active_version}`} workflow={load.data} wide={wide} onSignedOut={onSignedOut} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
 }
 
-function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, onChanged }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; refresh: () => void; onChanged: () => void }) {
+function WorkflowStudio({ workflow: w, wide, onSignedOut, refresh, onChanged }: { workflow: WorkflowDetail; wide: boolean; onSignedOut: () => void; refresh: () => void; onChanged: () => void }) {
   const [view, setView] = useState<Tab>()
   const tab = view ?? (wide ? "canvas" : "steps")
   const [zoom, setZoom] = useState(INITIAL_ZOOM)
   const [selected, setSelected] = useState<string | null>(null)
   const [runId, setRunId] = useState("")
-  const [positions, setPositions] = useState(() => readPositions(layoutKey))
   const canvas = useRef<HTMLDivElement>(null)
   const inspector = useRef<HTMLElement>(null)
   const lastStepFocus = useRef<HTMLElement>(null)
@@ -348,18 +346,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, on
   const definition = definitionInfo?.definition
   const steps = useMemo(() => definitionSteps(definition), [definition])
   const places = useMemo(() => definitionPlaces(definition), [definition])
-  const layout = useMemo(() => w.graph ? layoutGraph(w.graph, steps, positions) : undefined, [w.graph, steps, positions])
-  const move = (id: string, point: Point) => {
-    const next = new Map(positions).set(id, point)
-    setPositions(next)
-    writePositions(layoutKey, next)
-  }
-  const resetPositions = () => {
-    const next = new Map<string, Point>()
-    setPositions(next)
-    writePositions(layoutKey, next)
-    canvas.current?.scrollTo?.({ top: 0, left: 0 })
-  }
+  const layout = useMemo(() => w.graph ? layoutGraph(w.graph, steps) : undefined, [w.graph, steps])
   const persona = w.persona ?? definitionInfo?.persona
   const latestRun = history.status === "ready" ? history.data.runs[0] : undefined
   const clearSelection = () => {
@@ -437,15 +424,11 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, on
               <Button size="icon-sm" variant="outline" data-action="zoom-in" aria-label="Zoomer" onClick={() => changeZoom(.1)} disabled={zoom >= 1.5}><PlusIcon aria-hidden /></Button>
               <Button size="sm" variant="ghost" data-action="canvas-fit" aria-label="Ajuster le canevas au panneau" onClick={fit}>Ajuster</Button>
             </div> : null}
-            {tab === "canvas" && layout?.nodes.length ? <>
-              <Button size="sm" variant="outline" data-action="reset-positions" disabled={!positions.size} onClick={resetPositions}>Réinitialiser les positions</Button>
-              <p id="wf-move-help" className="sr-only">Faites glisser les étapes ou déplacez-les avec les flèches du clavier (Maj pour un petit pas). Cela ne change pas le workflow.</p>
-            </> : null}
           </div>
           <TabsContent value="canvas" className="wf-pane wf-canvas" data-view="canvas">
             <div ref={canvas} className="wf-viewport" data-section="workflow-canvas" role="region" aria-label="Canevas du workflow" tabIndex={0} onClick={(event) => { if (event.target === event.currentTarget) setSelected(null) }}>
-              {w.graph && layout?.nodes.length ? <WorkflowCanvas id={w.id} graph={w.graph} steps={steps} persona={persona} selected={selected} onSelect={selectNode} zoom={zoom} trace={trace} run={run}
-                layout={layout} positions={positions} move={move} viewport={canvas} movable={!!layoutKey} />
+              {layout?.nodes.length ? <WorkflowCanvas id={w.id} steps={steps} persona={persona} selected={selected} onSelect={selectNode} zoom={zoom} trace={trace} run={run}
+                layout={layout} />
                 : <p className="wf-copy">{w.graph ? "Aucune étape à afficher." : unavailable(w)}</p>}
             </div>
           </TabsContent>

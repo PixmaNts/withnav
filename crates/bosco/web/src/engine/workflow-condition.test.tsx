@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createRef } from "react"
 import { cleanup, render } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import type { RunDetail, WorkflowDetail } from "./api"
@@ -52,8 +51,8 @@ const steps = definitionSteps(definition)
 
 function draw(run?: RunDetail) {
   const trace = runTrace(graph, workflow, run)
-  return render(<WorkflowCanvas id="tri-notes" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
-    layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+  return render(<WorkflowCanvas id="tri-notes" steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
+    layout={layoutGraph(graph, steps)} />)
 }
 const proposal = (id: string) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!
 const ports = (id: string) => [...proposal(id).querySelectorAll<HTMLElement>(".wf-port")].map((port) => [port.dataset.portLabel, port.textContent, port.dataset.route])
@@ -139,8 +138,8 @@ describe("a condition with an empty else branch", () => {
     expect(takenBranch(trace, "triage")).toBe("else")
     expect([...trace.wires].map((edge) => edge.to)).toEqual(["triage"])
     expect(nodeRunStatus(endGraph.nodes[1], trace, run)).toBe("Branche prise : sinon")
-    render(<WorkflowCanvas id="empty-end" graph={endGraph} steps={endSteps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
-      layout={layoutGraph(endGraph, endSteps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    render(<WorkflowCanvas id="empty-end" steps={endSteps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
+      layout={layoutGraph(endGraph, endSteps)} />)
     expect(ports("triage")).toEqual([["then", "si vrai", "skipped"], ["else", "sinon", "taken"]])
     expect(proposal("urgent_task").dataset.trace).toBe("off")
     expect(document.querySelectorAll('path[data-trace="taken"]')).toHaveLength(1)

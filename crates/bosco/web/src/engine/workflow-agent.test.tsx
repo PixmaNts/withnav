@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createRef } from "react"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, agentAsk, agentAsks, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
@@ -154,8 +153,8 @@ const runOf = (state: string, path: string[], failure_cause?: string): RunDetail
   id: "run", workflow_id: "persona-note", definition_version: 1, state, event_kind: "owner.note@1", failure_cause,
   path: path.map((node_id) => ({ node_id, iteration: 0 })), truncated: false, outputs: [], effects: [],
 })
-const draw = (run?: RunDetail) => render(<WorkflowCanvas id="persona-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1}
-  trace={runTrace(graph, workflow, run)} run={run} layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+const draw = (run?: RunDetail) => render(<WorkflowCanvas id="persona-note" steps={steps} selected={null} onSelect={() => {}} zoom={1}
+  trace={runTrace(graph, workflow, run)} run={run} layout={layoutGraph(graph, steps)} />)
 const node = (id: string) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!
 
 describe("a persona step on the canvas and in a run", () => {

@@ -6,6 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use bosco_core::canonical;
 use bosco_core::n0::{schema, value};
 use bosco_engine::ports::transform::{TransformReply, TransformRequest};
 use bosco_engine::{Engine, EngineError, SourceAdmission};
@@ -152,12 +153,15 @@ async fn unhealthy(
 
 /// Project the program's result onto the declared payload object schema: required fields and
 /// declared properties are kept with their declared types, undeclared fields are dropped, and a
-/// non-object, missing required field or wrong type fails.
+/// non-object, missing required field or wrong type fails. So does an integer beyond 2^53, which a
+/// reader of JSON such as the page would round.
 fn project_payload(result: &Value, payload_schema: &Value) -> Option<Value> {
     let schema_type = schema::from_schema(payload_schema).ok()?;
     let decoded = value::Value::from_json(result, &schema_type).ok()?;
     match decoded {
-        value::Value::Object(_) => decoded.to_json().ok(),
+        value::Value::Object(_) => {
+            canonical::parse(decoded.to_json().ok()?.to_string().as_bytes()).ok()
+        }
         _ => None,
     }
 }
@@ -385,6 +389,32 @@ mod tests {
         let sources = engine.sources().unwrap();
         assert_eq!(sources[0].health, "could_not_check");
         assert_eq!(sources[0].last_error.as_deref(), Some("program_failed"));
+    }
+
+    // Given a source whose program returns an integer JSON readers would round, or an empty id
+    // When one source run projects it
+    // Then nothing is admitted and health says so, while the largest exact integer is admitted
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_payload_that_would_be_rounded_or_has_no_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = open_engine(&dir.path().join("engine.db"));
+        let addr = serve_loopback(Router::new().route("/feed", get(feed))).await;
+        for (id, program, admitted) in [
+            ("exact", "{'id': 'a', 'amount': 9007199254740991}", true),
+            ("rounded", "{'id': 'a', 'amount': 9007199254740992}", false),
+            ("unnamed", "{'id': '', 'amount': 1}", false),
+        ] {
+            let url = "https://example.test/feed";
+            approve_source(&engine, &source_definition(id, url, program)).await;
+            let source = format!("source.{id}");
+            let run = run_source_once(&engine, &source, None, loopback_fetch(addr))
+                .await
+                .unwrap();
+            let refused = SourceRun::Unhealthy {
+                reason: "payload_invalid".into(),
+            };
+            assert_eq!(run != refused, admitted, "{id}: {run:?}");
+        }
     }
 
     // Given a feed whose JSON body fits the fetch cap but whose whole worker request does not

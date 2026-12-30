@@ -118,8 +118,7 @@ impl Engine {
     /// [`Engine::drain_runs`] for a host that has just started. The database is locked to this
     /// process, so a run claimed when it was opened was left by a stopped one: its claim is taken
     /// back at once, and it is recovered (mid-step, or with an MCP call recorded as dispatching)
-    /// without waiting for the next note. The runs of the HTTP sources, stopped ones included, are
-    /// recovered the same way. Returns how many runs finished.
+    /// without waiting for the next note. Returns how many runs finished.
     pub async fn drain_at_startup(&self) -> Result<u64, EngineError> {
         let left = std::mem::take(&mut *self.left.lock().unwrap_or_else(|e| e.into_inner()));
         self.store.expire_claims(left, self.clock_now_ms()?).await?;

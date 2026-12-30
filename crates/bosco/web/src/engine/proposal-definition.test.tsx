@@ -102,12 +102,6 @@ const STARTS: [string, object][] = [
 
 const callable = { description: "Range.", input: { type: "object", properties: { a: { type: "string" } }, required: ["a"] }, allow: ["shopper"], pin: ["shopper"] }
 
-const source = {
-  lang: 1, kind: "source", id: "prices", description: "Lit les prix", schedule: { expression: "*/5 * * * *", timezone: "UTC" }, fetch: { url: "https://example.org/feed.json" },
-  program: "1", event: { payload: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, id_field: "id" },
-}
-const proposedSource = (definition: string, change: Partial<ProposedChange> = {}) => runQuestionOf(definition, { rights: ["net:https://example.org"], change: { target_kind: "source", ...change } })
-
 const modified = (definition: string, base: string | undefined, extra: Extra = {}) =>
   runQuestionOf(definition, { ...extra, change: { base_version: 1, version: 2, base_definition: base, base_sentence: "Avant." } })
 
@@ -124,7 +118,6 @@ const PROPOSALS: [string, RunQuestion][] = [
   ["modification new trigger", modified(workflow([output], { subscribe: [{ event: "clock.once@1", at: "2027-01-02T08:00:00Z" }] }), workflow([output]))],
   ["rights the definition does not ask", runQuestionOf(workflow([tool]))],
   ["hidden character in a tool", runQuestionOf(workflow([{ ...tool, tool: { ...tool.tool, name: "a\u202eb" } }]), { rights: ["mcp:banque/a\u202eb"] })],
-  ["source", proposedSource(JSON.stringify(source))],
 ]
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })

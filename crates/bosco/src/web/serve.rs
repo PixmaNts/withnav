@@ -209,9 +209,6 @@ fn start_acting(engine: &Engine, state: &HostState) -> JoinSet<()> {
     // a previous server left are run; a tool step waits there, within its own time, for its
     // persona's MCP server to be ready.
     let mut acting = engine.run_workers();
-    // The installed HTTP input sources: due occurrences claimed and fetched in their own tasks,
-    // bounded so one slow fetch never blocks the others.
-    acting.spawn(crate::source_schedule::run_source_schedule(engine.clone()));
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     acting.spawn(state.clone().run_auto_tasks());

@@ -53,7 +53,7 @@ A copy marked **« faite par une autre version, ne se restaure qu’avec elle »
    mv ~/bosco-home/config/persona-mcp.json ~/bosco-home/config/persona-mcp.off
    ```
 
-   As soon as it starts, the workflows active in the backup run again, with the rights of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
+   As soon as it starts, the workflows active in the backup run again, with the rights of that day. Without these servers, they cannot use their tools. Telegram, your model and the `bash` and `fetch` tools stay active.
 
 5. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links. If `pair` answers that the first start is not finished, wait a few seconds and run it again. If you open Bosco at another address than `http://127.0.0.1:8711`, add it with `--url`:
 
@@ -73,7 +73,7 @@ If the password was on, it still works, as it was on the day of the backup.
 
 Bosco does not redo what he had started. He stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in « Travail » lists them.
 
-A source, or a workflow that reads a mailbox, may handle a second time what arrived after the backup. Pause it if that matters.
+A workflow that reads a mailbox may handle a second time what arrived after the backup. Pause it if that matters.
 
 Keep `~/bosco-before` until everything works. Never run both folders at the same time.
 

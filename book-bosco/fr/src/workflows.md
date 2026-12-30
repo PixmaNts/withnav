@@ -10,7 +10,6 @@ Pour en créer un, dites à Bosco quoi faire et quand, puis [acceptez la proposi
 |---|---|---|
 | Un horaire répété | « chaque lundi à 9 h » | rien |
 | Une date | « le 12 janvier à 8 h » | rien |
-| Une source | « quand ce flux météo publie une alerte » | une source à accepter |
 | Une note de vous | « quand je t’envoie une note pour ce workflow » | un droit à cocher |
 
 ### Un horaire répété
@@ -24,16 +23,6 @@ Au plus un passage par minute. Dites quoi faire des départs manqués pendant un
 ### Une date
 
 Dans 366 jours au plus, et la proposition doit être acceptée avant l’heure prévue. Si Bosco est arrêté à ce moment-là, le workflow part une fois à son retour.
-
-### Une source
-
-Une **source** est une adresse web publique, relue régulièrement ; une adresse de votre réseau local est refusée. Chaque nouveauté lance le workflow.
-
-1. Donnez l’adresse et la fréquence à Bosco.
-2. Acceptez la source : « Ce qu’elle peut faire » montre l’adresse exacte.
-3. Demandez le workflow qui réagit à cette source, puis acceptez-le.
-
-L’adresse commence par `https://`, répond en JSON et ne demande aucune clé. « Sources HTTP », dans « Workflows », dit si la dernière lecture a réussi et permet d’arrêter la source.
 
 ### Une note de vous
 

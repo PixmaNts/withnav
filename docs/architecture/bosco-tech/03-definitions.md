@@ -4,7 +4,7 @@ Status: **in service in part**. Planned: approval from Telegram, optional output
 readers of a changed output, export and import. Product specification:
 [bosco-engine.md](../bosco-engine.md) (sections 4.2, 4.3, 4.7, 4.9, 6.3).
 
-A **definition** is the reviewed description of something the engine runs: a workflow, an HTTP source or an
+A **definition** is the reviewed description of something the engine runs: a workflow or an
 event kind. Bosco writes it; the owner reads it as a graph and as a difference.
 
 A **persona is not one of them**. It is the file `config/personas/<id>.md`, edited by the owner, without
@@ -68,8 +68,7 @@ later: a call records the outputs it expects, and fails if they changed.
 ## 4. Event kinds
 
 An event kind is a name with a version (`owner.note@1`) and the shape of its data. The engine installs those
-of its own inputs. The approval of an HTTP source installs `source.<id>@1`, whose shape can never change,
-because workflows subscribe to it.
+of its own inputs.
 
 ## 5. Versions, activation, rollback
 

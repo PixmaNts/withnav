@@ -117,7 +117,8 @@ fn configure(dirs: &BoscoDirs, base: &str, judge: bool, scratch: &Path) {
     withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
 }
 
-/// Budget and Bosco granted the five file tools (Bosco its skill too).
+/// Budget and Bosco granted the five file tools (Bosco its skill too). Bosco's file still names
+/// `source_propose`, a tool of an earlier version: the host starts all the same.
 fn define(dirs: &BoscoDirs) {
     std::fs::create_dir_all(&dirs.personas_dir).unwrap();
     std::fs::write(
@@ -747,7 +748,7 @@ async fn a_revoked_write_is_refused_in_the_root() {
 // When a task conversation is opened before its turn, while the owner's own
 //   conversation runs in the same host
 // Then the task conversation's advertised tools and the tools sent to the model exclude
-//   task_create, workflow_propose and source_propose, a call is still refused by host policy,
+//   task_create and workflow_propose, a call is still refused by host policy,
 //   and the owner's own conversation still offers them
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_conversation_is_not_offered_the_engine_writes() {
@@ -766,7 +767,6 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
     let writes = [
         crate::engine_tools::TASK_CREATE,
         crate::engine_tools::WORKFLOW_PROPOSE,
-        crate::engine_tools::SOURCE_PROPOSE,
     ];
     let advertised = service.advertised_tools(task_id).unwrap();
     assert!(
@@ -795,7 +795,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
         .call(
             Persona::Bosco,
             Some(task_id),
-            crate::engine_tools::SOURCE_PROPOSE,
+            crate::engine_tools::WORKFLOW_PROPOSE,
             &json!({"definition": "{}"}),
         )
         .await;
@@ -803,7 +803,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
         &home,
         Persona::Bosco,
         &refused,
-        "source_propose in a task conversation",
+        "workflow_propose in a task conversation",
     )
     .await;
 

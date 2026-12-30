@@ -12,12 +12,7 @@ use crate::{AutoTaskLimits, DelegatedTask, Engine, EngineError, NewTask, OwnerCl
 impl Engine {
     /// Propose a workflow no persona prepared in a conversation.
     pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(false, bytes, None, None).await
-    }
-
-    /// [`Engine::propose_workflow`] for a source definition.
-    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(true, bytes, None, None).await
+        self.propose_definition(bytes, None, None).await
     }
 
     /// A task persona `creator` creates, waiting for no other.

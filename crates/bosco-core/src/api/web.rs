@@ -553,7 +553,7 @@ pub struct RunQuestion {
     pub display: Option<Display>,
 }
 
-/// A version to accept: of a workflow or a source in its proposal, of an app in its question.
+/// A version to accept: of a workflow in its proposal, of an app in its question.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DefinitionChange {
     /// `workflow` today.
@@ -591,10 +591,6 @@ pub struct DefinitionChange {
     /// The workflow is retired: approving this version does not bring it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
-    /// For a source change, its schedule in one sentence (the cron sentence the server renders);
-    /// absent for a workflow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<String>,
     /// The whole proposed definition, as indented canonical JSON. For a new target every line
     /// is an addition.
     pub definition: String,
@@ -788,41 +784,10 @@ pub struct ClockTrigger {
     pub run_state: Option<String>,
 }
 
-/// One approved HTTP input source, as `GET /api/v1/sources` lists it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceItem {
-    /// The source's id: `source.<definition id>`.
-    pub id: String,
-    /// The active definition version.
-    pub active_version: u64,
-    /// The approval generation; each approved version advances it.
-    pub generation: i64,
-    /// `active`, or `stopped` once the owner stops it.
-    pub state: String,
-    /// `unknown`, `checked` or `could_not_check`.
-    pub health: String,
-    /// When the last successful fetch was recorded, RFC 3339 in UTC; absent until one succeeds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success: Option<String>,
-    /// The short fixed reason of the last failed fetch or run; absent after a success.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    /// When the last failed check was recorded, RFC 3339 UTC; absent after a success.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error_at: Option<String>,
-}
-
-/// `GET /api/v1/sources`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Sources {
-    pub sources: Vec<SourceItem>,
-}
-
 /// `GET /api/v1/outages`: what does not work now.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Outages {
     pub workflows: Vec<WorkflowOutage>,
-    pub sources: Vec<SourceOutage>,
     /// The enabled workflows that reached their runs of the day.
     pub capped: Vec<CappedWorkflow>,
     /// The last nightly backup, when it failed.
@@ -853,17 +818,6 @@ pub struct WorkflowOutage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     /// When the first of the runs that ended so without another ending since did, RFC 3339 in UTC.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<String>,
-}
-
-/// An active HTTP input source that failed its last three checks or more.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceOutage {
-    pub source_id: String,
-    /// The last failure's short fixed reason, as [`SourceItem::last_error`].
-    pub reason: String,
-    /// When the first of these checks failed, RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
 }

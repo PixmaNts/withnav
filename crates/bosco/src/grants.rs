@@ -1369,12 +1369,7 @@ mod tests {
         tasks.open("s", Opening::default());
         // Before the writes: four refusals close a task turn.
         assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
-        for tool in [
-            "task_create",
-            "workflow_propose",
-            "workflow_test",
-            "source_propose",
-        ] {
+        for tool in ["task_create", "workflow_propose", "workflow_test"] {
             match check("s", tool) {
                 GateVerdict::Refuse(reason) => assert!(
                     reason.contains("only in the owner's own conversations"),

@@ -5087,7 +5087,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What Bosco's model is offered, in the registry's order: its skill, the five file
 /// tools, the engine tools, the display tools, the two settings tools and the eight app tools.
-const BOSCO_OFFERED: [&str; 36] = [
+const BOSCO_OFFERED: [&str; 35] = [
     "acp_agent_propose",
     "app_allow",
     "app_look",
@@ -5116,7 +5116,6 @@ const BOSCO_OFFERED: [&str; 36] = [
     "settings_propose",
     "settings_read",
     "skill",
-    "source_propose",
     "task_create",
     "tasks_read",
     "workflow_propose",
@@ -6268,75 +6267,6 @@ async fn a_waiting_proposal_is_changed_from_another_conversation() {
     let mut expected = definition;
     expected["subscribe"][0]["expression"] = json!("0 9 * * *");
     assert_eq!(active.definition, expected);
-    host.personas.close().await;
-}
-
-/// The owner's request the scripted model turns into a `source_propose` call: a source `id`
-/// fetching `url` on a daily schedule.
-fn propose_source(id: &str, url: &str) -> String {
-    let definition = json!({
-        "lang": 1, "kind": "source", "id": id,
-        "description": "Lit le flux des prix",
-        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
-        "fetch": {"url": url},
-        "program": "source['body']",
-        "event": {
-            "payload": {
-                "type": "object",
-                "properties": {"id": {"type": "string"}},
-                "required": ["id"]
-            },
-            "id_field": "id"
-        }
-    });
-    format!(
-        "call source_propose {}",
-        json!({"definition": definition.to_string()})
-    )
-}
-
-// Given a permission flow that finds the proposal requested and harmless
-// When Bosco's model calls source_propose
-// Then the call runs without a permission question and leaves one proposal whose rights hold the
-//   canonical network origin, with no source installed until the owner accepts it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_source_proposal_the_flow_allows_waits_with_its_net_right() {
-    let host = engine_host(support::Judge {
-        requested: 1.0,
-        read_only: 1.0,
-    })
-    .await;
-    let id = host.create_for("bosco").await;
-    let result = single_result(
-        &host
-            .turn(
-                "bosco",
-                &id,
-                &propose_source("prices", "https://Example.org/feed.json"),
-            )
-            .await,
-    );
-    assert_eq!(result["status"], "ok", "{result}");
-    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
-    assert_eq!(output["result"]["version"], 1, "{output}");
-    assert_eq!(output["result"]["state"], "open", "{output}");
-    let id = output["result"]["proposal"].as_str().unwrap();
-    let shown = host.proposal(id).await;
-    assert_eq!(shown["state"], "open", "{shown}");
-    let change = &shown["definition"];
-    assert_eq!(change["target_kind"], "source", "{shown}");
-    assert_eq!(change["target_id"], "source.prices", "{shown}");
-    assert_eq!(
-        change["rights_delta"],
-        json!({"added": ["net:https://example.org"], "removed": []}),
-        "{shown}"
-    );
-    assert_eq!(
-        change["schedule"], "chaque jour à 08:00 (Europe/Paris)",
-        "{shown}"
-    );
-    let sources = json_body(host.owner("GET", "/api/v1/sources", json!({})).await).await;
-    assert_eq!(sources["sources"], json!([]), "{sources}");
     host.personas.close().await;
 }
 

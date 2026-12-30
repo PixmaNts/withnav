@@ -1,6 +1,5 @@
 //! Drive queued runs to their end. A run belongs to the source of the event that started it (a
-//! demonstration invoice, an owner's note, a clock, a finished task, a called workflow,
-//! an HTTP source): [`drain`] claims the queued runs of the sources it is given, several at once
+//! demonstration invoice, an owner's note, a clock, a called workflow): [`drain`] claims the queued runs of the sources it is given, several at once
 //! but one per workflow, and [`drive`] takes each from its stored position until it ends or waits.
 //! The engine drains at startup, after an owner's note, and whenever a run may go on
 //! ([`crate::engine::Engine::run_workers`]).
@@ -66,9 +65,10 @@ pub(crate) const BOSCO: &str = "bosco";
 /// Expired claims looked at per drain and source; these runs are a handful.
 const EXPIRED_BATCH: u32 = 64;
 
-/// The source of the runs started by the owner finishing a task, a start an earlier version had:
-/// those it admitted and left unfinished still finish.
+/// Two starts an earlier version had, the owner finishing a task and an HTTP source: the runs
+/// they admitted and left unfinished still finish.
 const RETIRED_OWNER_DONE: &str = "kanban";
+pub(super) const RETIRED_HTTP_SOURCES: &str = "source.";
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
 /// or carry none (the clock).

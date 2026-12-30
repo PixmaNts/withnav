@@ -1,6 +1,6 @@
 //! What the first start of a restored home does before anything else runs: whatever the source
 //! home may have done after the backup is not done a second time. The unfinished runs end
-//! `stopped`, the schedules, scheduled tasks and HTTP sources skip what came due meanwhile, the tasks an
+//! `stopped`, the schedules and scheduled tasks skip what came due meanwhile, the tasks an
 //! automatic persona would start wait for the owner, and one incident tells him. All of it is one
 //! transaction: a start cut off has written nothing, and the incident, whose id comes from the
 //! restore, tells a second pass that the first one committed.
@@ -180,7 +180,6 @@ impl Store {
             super::app_actions::forget_consents(tx, None)?;
             let runs = stop_runs(tx, bosco, now)?;
             let schedules = skip_schedules(tx, now)?;
-            let sources = super::source::skip_missed(tx, now)?;
             let scheduled_tasks = skip_scheduled_tasks(tx, now)?;
             // The source home may have sent them since the backup.
             tx.execute(
@@ -196,14 +195,13 @@ impl Store {
             let mut text = "Bosco repart d’une sauvegarde. Rien n’a été renvoyé : ce qui était en cours est arrêté, car le Bosco d’origine a pu le terminer après la sauvegarde.".to_owned();
             paragraph(&mut text, "Exécutions arrêtées", &runs);
             paragraph(&mut text, "Workflows dont un horaire est passé sans être rattrapé", &schedules);
-            paragraph(&mut text, "Sources HTTP dont un relevé est passé sans être rattrapé", &sources);
             paragraph(&mut text, "Tâches programmées échues non lancées", &scheduled_tasks);
             paragraph(&mut text, "Tâches automatiques bloquées en attendant votre accord", &tasks);
             if running > 0 {
                 text.push_str(&format!("\n\nTâches en cours d’un persona, mises en échec sans être reprises : {running}."));
             }
             text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que le Bosco d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une tâche programmée d’une seule fois se recrée. Les prochains horaires partent normalement.");
-            text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles d’une source) est inconnu de celui-ci : un workflow qui le relit le traitera comme nouveau.");
+            text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles) est inconnu de celui-ci : un workflow qui le relit le traitera comme nouveau.");
             super::kanban::insert_incident(tx, Incident {
                 id: &incident,
                 // The creator the schema keeps for what the engine opens on its own; the

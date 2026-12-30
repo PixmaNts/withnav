@@ -100,7 +100,7 @@ pub(crate) enum Change {
     Setting(setting::Change),
     OutsideAgent(outside_agent::Change),
     McpServer(mcp_server::Change),
-    /// The id of the engine's own proposal of a workflow or a source.
+    /// The id of the engine's own proposal of a workflow.
     #[serde(skip)]
     Definition(String),
     /// The id of the engine's own proposal of an app.
@@ -266,6 +266,7 @@ pub(crate) async fn read(
         return Ok(None);
     };
     let Content { mut sheet, change } = match item.kind.as_str() {
+        // "source": an HTTP source proposed in an earlier version, which can only be refused.
         "workflow" | "source" => definition::content(&item),
         app::KIND => app::content(host, &item),
         _ => serde_json::from_str(&item.content).map_err(unreadable)?,

@@ -48,9 +48,7 @@ Status: **in service**. The diagram shows release 0.11.0; N2 extensions, postpon
 flowchart LR
     subgraph IN["Inputs"]
         clock["Clock<br/>(one instant, cron)"]
-        done["Task finished<br/>by the owner"]
         note["Owner's note"]
-        http["HTTP source<br/>(host fetches, N1 shapes)"]
     end
     env["Event<br/>admitted once"]
     wf["Workflow runs"]
@@ -141,9 +139,8 @@ runs it starts together:
 
 | Input | Event | What it carries |
 | --- | --- | --- |
-| Clock | `clock.once@1`, `clock.cron@1` | no data; `now` is the scheduled instant (3.5) |
+| Clock | `clock.once@1`, `clock.cron@1` | no data; `now` is the scheduled instant (3.4) |
 | Owner's note | `owner.note@1` | a reference, a text, optional items; sent by Bosco at the owner's request, if it was granted that tool |
-| HTTP source | `source.<id>@1` | the fields declared by the source (3.7) |
 
 A data-free event is a wake-up: the workflow then reads what it needs with a tool. This is how a
 workflow reads mail today, through an MCP server granted to its persona.
@@ -161,17 +158,9 @@ Status: **in service**.
 | payload | validated against the kind's schema |
 
 An event is admitted once per source and id. The same id with different content is refused as a
-conflict, not admitted as a new event. For an HTTP source, the first content seen for an id wins.
+conflict, not admitted as a new event.
 
-### 3.3 Source health
-
-Status: **in service**, on the page.
-
-An HTTP source reports, per check, **checked** or **couldn't check**, with the reason and the last
-success. A failed source is never read as "nothing new". Source health is separate from events. After
-three failed checks in a row Aujourd'hui shows the source as long as it lasts.
-
-### 3.4 Text from outside
+### 3.3 Text from outside
 
 Status: **in service** ([ADR 0037](../adr/0037-workflow-native-tools-and-text.md)).
 
@@ -179,7 +168,7 @@ A mail, a page or a tool's answer can hold instructions meant to deceive a model
 task whose title, data or result comes from an event, a tool, a called workflow or an `agent` step holding
 tools is shown, and given to a persona, as outside text to report and never to follow.
 
-### 3.5 Time
+### 3.4 Time
 
 Status: **in service**.
 
@@ -196,7 +185,7 @@ Status: **in service**.
 - A **reminder** is not a workflow event. It is a timer that leaves a notice on the page when due; it
   starts nothing. Sending reminders on Telegram is planned.
 
-### 3.6 Owner messages
+### 3.5 Owner messages
 
 Status: **in service**.
 
@@ -204,16 +193,6 @@ The owner's free messages are not workflow events. In a Telegram topic they go t
 persona; in the private chat and in General they go to Bosco. In the web app the owner talks
 to any persona. Each Telegram place keeps its own conversation, also listed in the web app. The
 persona calls a workflow if needed (free text needs a model to be shaped).
-
-### 3.7 HTTP sources
-
-Status: **in service** since 2026-12-20 ([ADR 0032](../adr/0032-http-input-sources.md)).
-
-A source reads one public JSON address on a schedule. Bosco proposes it; the owner approves
-its exact address, schedule and program. The host makes the request, an N1 program without
-network access shapes the answer into one event, and one field of that event is its identity, so the
-same item starts a workflow once. The owner can stop a source for good; only a new approval starts it
-again. Not covered: addresses that need a key, private addresses, several events per read.
 
 ## 4. Workflows
 
@@ -425,8 +404,7 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
 - **Cancel** ends one run. A run that is executing stops at its next step; a call already sent is not
   cut.
 - **Daily cap** (`limits.runs_per_day`, optional). Once reached, and until midnight in the owner's time
-  zone, a schedule's occurrence is skipped, and a note or a call is refused. An HTTP source's event
-  does not start the workflow; the other workflows of that source still run.
+  zone, a schedule's occurrence is skipped, and a note or a call is refused.
 
 ## 5. Personas
 
@@ -435,7 +413,7 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
 Status: **in service in part**. Planned: the incident tools of Bosco (6.4).
 
 - **Bosco**: the owner's main conversation. It reads the engine's tasks, workflows, runs and
-  questions, creates tasks, proposes workflows, HTTP sources, personas, scheduled tasks, apps and
+  questions, creates tasks, proposes workflows, personas, scheduled tasks, apps and
   settings, lists what the host is made of, and tests its proposals, **only on the
   owner's request**. It never takes initiative. A proposal does nothing until the owner accepts
   it (6.3).
@@ -565,21 +543,21 @@ flowchart LR
 
 ### 6.3 Questions and proposals
 
-Status: **in service in part**. Planned: approving a workflow or a source from Telegram.
+Status: **in service in part**. Planned: approving a workflow from Telegram.
 
 A **question** is an authorization request with the context, the request and up to 4 options. A
 **proposal** is a change that waits for the owner, without a deadline. Each is answered once.
 
 | Request | Answered |
 | --- | --- |
-| A proposed workflow version or HTTP source | in the web app |
+| A proposed workflow version | in the web app |
 | A question of an `ask` step | in the web app or with a Telegram button |
 | A persona's permission question, in the owner's conversation | in the web app or with a Telegram button |
 
 On Telegram, a planned approval must show the same thing as the page: the difference when it fits in a message,
 otherwise a summary, the change of rights and a link to the page, bound to the same exact version.
 
-- **Every change of a workflow or a source** goes through a proposal showing the exact change. A free-text
+- **Every change of a workflow** goes through a proposal showing the exact change. A free-text
   "yes" in a chat is never enough (defence against injected instructions). Personas, secrets, models
   and settings are changed by the owner himself, from a paired browser; no tool changes them.
 - **A proposal is bound to the exact change it shows.** Example: it shows "workflow Invoices:
@@ -759,7 +737,7 @@ keys in the vault, rotation of the vault key, scope and expiry of a secret, a on
 ## 8. N2 extensions
 
 Status: **postponed** (owner, 2026-12-21). **None of this section is built.** It is the design to start
-from. An HTTP source (3.7) and the MCP servers granted to personas cover part of the need today.
+from. The MCP servers granted to personas cover part of the need today.
 
 An extension is a manifest (declared inputs and tools, network domains, secret names, data schemas),
 code and tests on fake data, written against the WithNav extension API. The coordinator writes it
@@ -811,7 +789,7 @@ What Bosco keeps, in one SQLite file (`engine.db`) unless said otherwise:
 | Kanban | tasks, incidents, waiting keys, dependencies |
 | Workflow outputs | outputs with dates: latest = current fact, history = journal |
 | Schedules | waits of runs, reminders, scheduled tasks. A cron schedule needs no row: it is computed from its definition and the last admission |
-| Definitions | every version of workflows, HTTP sources and event kinds |
+| Definitions | every version of workflows and event kinds |
 | Runs and history | runs, saved step results, traces |
 | Rights | the rights of each workflow version and their withdrawal |
 | Effects | each tool call and its outcome: sent, failed, refused, unknown |
@@ -851,8 +829,7 @@ Status: **in service**. The six screens of release 0.11.0:
 
 1. **Aujourd'hui**: what needs the owner: proposals, questions, tasks, reminders.
 2. **Travail**: the kanban, reminders and scheduled tasks.
-3. **Workflows**: graph, steps, versions, run history, proposals and their tests, HTTP sources and
-   their health.
+3. **Workflows**: graph, steps, versions, run history, proposals and their tests.
 4. **Conversation**: with any persona.
 5. **Personas**: role, model, tools, folder, automatic tasks.
 6. **Administration**: models and providers, secrets, MCP servers, rights, devices, Telegram,
@@ -865,7 +842,7 @@ the interface grows without designing everything upfront.
 
 | # | As the owner, I want to... | so that... | Status |
 | --- | --- | --- | --- |
-| 1 | connect a new input (e.g. a mailbox) by asking Bosco | I never edit configuration files | in part: HTTP sources and MCP servers |
+| 1 | connect a new input (e.g. a mailbox) by asking Bosco | I never edit configuration files | in part: MCP servers |
 | 2 | describe a workflow in plain words and have Bosco turn it into a definition I can read | automations stay understandable | in service |
 | 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases with simulated answers, not my recent events |
 | 4 | create a persona with its own topic and tools | each domain has one voice | in service |
@@ -874,7 +851,7 @@ the interface grows without designing everything upfront.
 | 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |
 | 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
 | 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
-| 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: HTTP sources, on the page |
+| 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: an outside service that does not answer, on Aujourd'hui |
 | 13 | ask Bosco for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
 | 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
 | 15 | have a settings page (models and providers per role, API keys, decision model, budgets, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; the public address and the trusted proxies apply at the next start |

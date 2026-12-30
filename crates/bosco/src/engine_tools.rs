@@ -57,7 +57,6 @@ pub const QUESTIONS_READ: &str = "questions_read";
 pub const TASK_CREATE: &str = "task_create";
 pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
 pub const WORKFLOW_TEST: &str = "workflow_test";
-pub const SOURCE_PROPOSE: &str = "source_propose";
 pub const REMINDERS_READ: &str = "reminders_read";
 pub const REMINDER_CREATE: &str = "reminder_create";
 pub const REMINDER_CANCEL: &str = "reminder_cancel";
@@ -74,11 +73,10 @@ pub const READS: [&str; 5] = [
 /// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
 /// changes nothing live (it runs in a private copy) but is held back with them because it
 /// reads a waiting proposal.
-pub const WRITES: [&str; 7] = [
+pub const WRITES: [&str; 6] = [
     TASK_CREATE,
     WORKFLOW_PROPOSE,
     WORKFLOW_TEST,
-    SOURCE_PROPOSE,
     REMINDER_CREATE,
     REMINDER_CANCEL,
     WORKFLOW_START,
@@ -150,7 +148,7 @@ fn schema(name: &str) -> Value {
         ),
         QUESTIONS_READ => (
             true,
-            "Read what the owner has to decide: the workflows' questions, newest first, with the proposals still waiting, or one question or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's or a source's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
+            "Read what the owner has to decide: the workflows' questions, newest first, with the proposals still waiting, or one question or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
             page(json!({
                 "state": {"type": "string", "enum": ["pending", "approved", "refused", "ignored", "expired", "withdrawn"]}
             })),
@@ -229,18 +227,6 @@ fn schema(name: &str) -> Value {
                     }
                 },
                 "required": ["proposal", "cases"],
-                "additionalProperties": false
-            }),
-        ),
-        SOURCE_PROPOSE => (
-            false,
-            "Propose a new HTTP input source, or a new version of one when the definition keeps its `id`, to the owner. A source performs one HTTPS GET of a fixed URL on a recurring schedule, runs a sandboxed N1 program over the decoded JSON body (`source` = {body, status, fetched_at}) and admits one event of the kind `source.<id>@1` from the program's object result; the host broker performs the GET and the program has no network access. The engine validates the definition and proposes it to the owner, under your message and in Aujourd'hui, showing the exact network access (one URL, read-only GET), the schedule, the program and the event fields; nothing is fetched until the owner accepts it. A modification is based on the active version: if that version moves before the owner answers, the proposal can no longer be accepted. Use it only when the owner asks for a new source or a change to one. The result names the proposal (its id, the version and the sentence); tell the owner to review the network access and activate it, and never say the source is active before the sources list shows it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "definition": {"type": "string", "maxLength": bosco_engine::MAX_DEFINITION_BYTES, "description": "the whole source definition as JSON text (lang 1): id, description, schedule (five-field cron expression and timezone), fetch.url (one HTTPS URL), program (N1 Monty code), event.payload (closed object result schema) and event.id_field"}
-                },
-                "required": ["definition"],
                 "additionalProperties": false
             }),
         ),
@@ -384,7 +370,7 @@ async fn task_create(state: EngineState, args: Value) -> Result<ToolResult, Fail
 
 async fn workflow_propose(state: EngineState, args: Value) -> Result<ToolResult, Failure> {
     let now = SystemTime::now();
-    let body = state.propose(args, false).await?;
+    let body = state.propose(args).await?;
     let proposal = body["proposal"].clone();
     Ok(answered(&state, now, body).with_metadata(json!({"proposal": proposal})))
 }
@@ -393,13 +379,6 @@ async fn workflow_test(state: EngineState, args: Value) -> Result<ToolResult, Fa
     let now = SystemTime::now();
     let body = state.test_cases(args).await?;
     Ok(answered(&state, now, body))
-}
-
-async fn source_propose(state: EngineState, args: Value) -> Result<ToolResult, Failure> {
-    let now = SystemTime::now();
-    let body = state.propose(args, true).await?;
-    let proposal = body["proposal"].clone();
-    Ok(answered(&state, now, body).with_metadata(json!({"proposal": proposal})))
 }
 
 async fn reminders_read(state: EngineState, args: Value) -> Result<ToolResult, Failure> {
@@ -458,7 +437,6 @@ engine_tools! {
     TASK_CREATE => refusing(schema_task_create, refuse_task_create) task_create,
     WORKFLOW_PROPOSE => unasked(schema_workflow_propose) workflow_propose,
     WORKFLOW_TEST => refusing(schema_workflow_test, refuse_workflow_test) workflow_test,
-    SOURCE_PROPOSE => unasked(schema_source_propose) source_propose,
     REMINDERS_READ => reading(schema_reminders_read) reminders_read,
     REMINDER_CREATE => decided(schema_reminder_create) reminder_create,
     REMINDER_CANCEL => decided(schema_reminder_cancel) reminder_cancel,
@@ -614,7 +592,7 @@ impl EngineState {
         };
         let report = match outcome {
             TestCasesOutcome::Ran(report) => *report,
-            TestCasesOutcome::Missing | TestCasesOutcome::NotWorkflow => {
+            TestCasesOutcome::Missing => {
                 return Err(refused("no workflow proposal waits under this id"));
             }
             TestCasesOutcome::Blocked(why) => {
@@ -681,13 +659,8 @@ impl EngineState {
         }
     }
 
-    async fn propose(&self, args: Value, source: bool) -> Result<Value, Refusal> {
-        let tool = if source {
-            SOURCE_PROPOSE
-        } else {
-            WORKFLOW_PROPOSE
-        };
-        let args: ProposeArgs = parse_named(tool, args)?;
+    async fn propose(&self, args: Value) -> Result<Value, Refusal> {
+        let args: ProposeArgs = parse_named(WORKFLOW_PROPOSE, args)?;
         let limit = bosco_engine::MAX_DEFINITION_BYTES;
         if args.definition.len() > limit {
             return Err(Refusal::invalid(format!(
@@ -701,7 +674,6 @@ impl EngineState {
         let proposed = self
             .engine
             .propose_in(
-                source,
                 args.definition.into_bytes(),
                 self.creator.id(),
                 conversation,
@@ -859,7 +831,7 @@ struct CancelArgs {
     id: String,
 }
 
-/// `workflow_propose` and `source_propose` arguments: the definition as JSON text, nothing else.
+/// `workflow_propose` arguments: the definition as JSON text, nothing else.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProposeArgs {

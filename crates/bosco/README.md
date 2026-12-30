@@ -118,7 +118,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - Every unfinished run ends `stopped` (cause `home_restored`), its pending questions withdrawn. A
     call caught without an outcome keeps its own incident. None of it counts as a failure of the
     workflow, which runs normally at its next event.
-  - Schedules (cron, one instant, HTTP sources) skip what came due since the backup, whatever
+  - Schedules (cron, one instant) skip what came due since the backup, whatever
     `catch_up` says, and run at their next occurrence. A recurring scheduled task does the same; a one-time
     scheduled task already due is stopped.
   - The tasks to do of a persona whose « Tâches automatiques » are on are blocked: put back to do
@@ -129,7 +129,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - One incident for you, in Travail, gives the counts and
     the first names of each kind, and how to run again what still matters. A run is not resumed:
     its workflow runs at its next event or occurrence, and what is urgent has to be done by hand.
-  - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
+  - What arrived after the backup is unknown to the copy: a workflow that reads a
     mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
     it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
   - No browser stays signed in and no pairing link works: pair yours again with `pair`. The backup
@@ -257,13 +257,13 @@ also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, 
 task (`task_create`, recorded as created by Bosco), propose a new workflow or a new version of
 an existing one (`workflow_propose`, which only stores a version and a proposal the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
-(`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
+(`workflow_test`), all three in the owner's conversations
 only, and write apps there too (the eight `app_*` tools, see Apps); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 mail extraction, a reserved id that is not served, has none. Nothing but a definition can grant a tool. The task
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
 only in the owner's conversations of a persona with full access. The other engine tools
-(`workflows_read`, `runs_read`, `questions_read`, `workflow_propose`, `workflow_test`, `source_propose`)
+(`workflows_read`, `runs_read`, `questions_read`, `workflow_propose`, `workflow_test`)
 reach only Bosco's sessions whatever another definition grants.
 
 Every home has the approved event kind `owner.note@1`, installed with the owner
@@ -700,9 +700,7 @@ refused or replaced. Owner routes. A second proposal for the same thing, or one 
 
 `limits.runs_per_day` (1 to 1000) caps, per day in the owner's time zone, the runs a workflow may start,
 counted by when their event was received. Once the cap is reached, until midnight: a cron occurrence or a
-one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
-closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
-other workflows run, and it is not replayed). The proposal states the cap.
+one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`). The proposal states the cap.
 
 ## Pausing a workflow
 
@@ -806,32 +804,6 @@ request (the `apps` tools and the `app-authoring` skill).
 
 Not yet: sources it would watch and their events (`poll`), another persona that uses an app, reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`) and
 `persona.md`. The manifest refuses them in plain words.
-
-## Sources: a public feed read on a schedule
-
-A **source** is a built-in HTTP input with an owner-approved N1 data transform. Bosco
-proposes one with `source_propose` (owner conversation only); the owner accepts a proposal that
-shows its exact network access (« Accès réseau : <URL> (lecture seule, GET) »), its schedule, its
-program in full and the event it emits; accepting it installs the event kind `source.<id>@1`, which
-workflows subscribe to like any event. On each occurrence of its schedule (each occurrence once,
-missed ones collapsed into one), the host performs one `GET` of the approved `https` URL: the host
-is resolved once and only public addresses are used (loopback, private, link-local, CGNAT,
-unique-local, IPv4-mapped and NAT64 addresses refused), the hostname is kept for the certificate
-check, no redirect is followed, no proxy, cookie or credential is used, a 2xx JSON answer of at most
-1 MiB within 20 seconds is required. The program receives `source = {"body", "status",
-"fetched_at"}` in the N1 worker and must return one object of the declared shape (undeclared fields
-dropped); its `id_field` value is the event's id, and an id already admitted is not admitted again.
-Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
-`request_too_large`) shows in the Workflows page and `GET /api/v1/sources`; three failed checks in a
-row show on Aujourd'hui. The owner stops a source
-there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
-restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
-its events already started go on without it: after an answer, a called workflow's end or a restart.
-
-The host performs the fixed GET independently; user code receives data and has no network
-capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
-N2 apps of the architecture (their own process, filesystem and network isolation) remain
-disabled pending target-host verification (ADR 0017, ADR 0032).
 
 ## Personas
 

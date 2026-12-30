@@ -23,7 +23,6 @@ use super::reading::{self, clip, condition, literal, minutes, names, quoted, tex
 use super::{Engine, EngineError};
 use crate::clock::Timing;
 use crate::ports::tools::first_unfit;
-use crate::source::capitalised;
 use crate::store::definitions::callable::outputs;
 use crate::store::workflow_views::{WorkflowFilter, WorkflowRow};
 
@@ -128,7 +127,6 @@ impl Engine {
     pub fn outages(&self) -> Result<Outages, EngineError> {
         Ok(Outages {
             workflows: self.store.workflow_outages()?,
-            sources: self.source_outages()?,
             capped: self.store.capped_workflows(self.now_ms())?,
             backup: None,
         })
@@ -395,6 +393,15 @@ fn callable_trigger(workflow: &Workflow) -> Option<String> {
     } else {
         format!("Appelable par {allow} (épinglé pour {pin})")
     })
+}
+
+/// `text` with its first letter in capitals.
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// The subscribed kinds as `kind@version`, joined by `separator`.

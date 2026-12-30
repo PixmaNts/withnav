@@ -206,19 +206,3 @@ export function taskWaits(definition: Definition) {
   }
   return { creations, finds, autoStarts, resultRequests }
 }
-
-/** The source a change would install, or null for a workflow. */
-export function proposedSource({ change, proposed }: Reading) {
-  if (change.target_kind !== "source") return null
-  const source = proposed.root as unknown as {
-    id: string; description: string; fetch: { url: string }; schedule: { expression: string; timezone: string }; program: string
-    event: { payload: Schema; id_field: string }
-  }
-  const { payload, id_field } = source.event
-  return {
-    id: source.id, description: source.description, url: source.fetch.url,
-    schedule: change.schedule ?? `${source.schedule.expression} (${source.schedule.timezone})`,
-    program: source.program, eventKind: `source.${source.id}@1`, idField: id_field,
-    fields: Object.entries(payload.properties ?? {}).map(([name, field]) => ({ name, text: schemaText(field), optional: !payload.required?.includes(name) })),
-  }
-}

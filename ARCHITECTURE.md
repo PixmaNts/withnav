@@ -970,7 +970,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   through a tool of `crates/bosco/src/engine_tools.rs`, granted by exact name to its persona
   (the task board's two tools and the reminders' three to any persona, the others to Bosco alone; each persona
   service's `EngineHooks` records that persona as the creator).
-  A workflow or a source is installed only by the owner accepting its proposal, which the engine
+  A workflow is installed only by the owner accepting its proposal, which the engine
   writes with the numbered version and which activates that version in the transaction that records
   the answer.
   The loops that act while a host serves are started and stopped together by

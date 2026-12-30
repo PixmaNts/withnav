@@ -53,7 +53,7 @@ Une copie marquée « faite par une autre version, ne se restaure qu’avec ell
    mv ~/bosco-home/config/persona-mcp.json ~/bosco-home/config/persona-mcp.off
    ```
 
-   Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle, les sources HTTP et les outils `bash` et `fetch` restent actifs.
+   Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle et les outils `bash` et `fetch` restent actifs.
 
 5. Démarrez, puis appairez votre navigateur. La restauration a déconnecté tous les appareils et annulé les liens en attente. Si `pair` répond que le premier démarrage n’est pas fini, attendez quelques secondes et relancez-la. Si vous ouvrez Bosco à une autre adresse que `http://127.0.0.1:8711`, ajoutez-la avec `--url` :
 
@@ -73,7 +73,7 @@ Si le mot de passe était activé, il marche encore, tel qu’il était le jour 
 
 Bosco ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
 
-Une source HTTP ou un workflow qui lit une messagerie peut traiter une seconde fois ce qui est arrivé après la sauvegarde. Mettez-le en pause si cela compte.
+Un workflow qui lit une messagerie peut traiter une seconde fois ce qui est arrivé après la sauvegarde. Mettez-le en pause si cela compte.
 
 Gardez `~/bosco-before` jusqu’à ce que tout marche. Ne faites jamais tourner les deux dossiers à la fois.
 

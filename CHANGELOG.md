@@ -8,6 +8,11 @@ requests land in `develop`.
 
 ### Removed
 
+- Bosco: HTTP sources (a public address read on a schedule) are gone, with `source_propose`, « Sources
+  HTTP » in Workflows and `/api/v1/sources`. A home of 0.16.1 is read as it is: a persona that still
+  lists `source_propose` starts without it; no source is read any more; a workflow that waited for one
+  stays readable and never starts again, a run it had already admitted still finishes; a source still
+  waiting for your answer can only be refused. Bosco offers its new role on his persona page.
 - Bosco: « quand je termine cette tâche » is no longer a workflow start. A workflow that had it stays
   readable and never starts again; a run it had already admitted still finishes. A task's « Attend »
   fields, and the workflows that look tasks up by them, do not change. The data of 0.16.1 is read as it is.

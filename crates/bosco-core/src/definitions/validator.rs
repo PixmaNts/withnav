@@ -1,5 +1,5 @@
 //! What a definition means, checked before the owner is asked to accept it: every fault of a
-//! readable workflow or source is listed together, each at the field it is written in.
+//! readable workflow is listed together, each at the field it is written in.
 
 mod callable;
 mod steps;
@@ -7,8 +7,8 @@ mod subscriptions;
 mod tasks;
 mod walk;
 
+use super::blocks;
 use super::workflow::{self, Workflow};
-use super::{blocks, source};
 use crate::canonical::pointer;
 use crate::n0::schema;
 use serde_json::Value;
@@ -76,11 +76,11 @@ pub const DEFAULT_TRANSFORM_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 /// `DEFAULT_OUTPUT_BYTES` (1 MiB).
 pub const DEFAULT_TRANSFORM_OUTPUT_BYTES: u64 = 1024 * 1024;
 
-/// The longest `transform` or source program accepted, in bytes. Matches the N1 worker's
+/// The longest `transform` program accepted, in bytes. Matches the N1 worker's
 /// `MAX_PROGRAM_BYTES` (`crates/bosco-n1-worker/src/protocol.rs`): its parse and compile run
-/// outside Monty's checkpoint budget, so only a small source cap keeps that window bounded.
+/// outside Monty's checkpoint budget, so only a small cap keeps that window bounded.
 /// `bosco-core` never parses the program; the worker does, at execution.
-pub(super) const MAX_PROGRAM_BYTES: usize = 64 * 1024;
+const MAX_PROGRAM_BYTES: usize = 64 * 1024;
 /// The most containers (arrays or objects) a result field may nest.
 pub(super) const MAX_RESULT_CONTAINERS: usize = 3;
 /// The most bytes of a tool's text a `tool` step may keep. The step's stored result is limited to
@@ -90,7 +90,7 @@ pub(crate) const MAX_TOOL_TEXT_BYTES: i64 = 32_000;
 /// The most runs a workflow may admit in one Paris day.
 const MAX_RUNS_PER_DAY: i64 = 1000;
 
-/// Parse and validate a workflow or source document. No definition hash or storage state is
+/// Parse and validate a workflow document. No definition hash or storage state is
 /// changed here.
 pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<Diagnostic> {
     validate_with_callees(
@@ -113,9 +113,6 @@ pub fn validate_with_callees(
     let Ok((document, _)) = super::parse_deciding_on(bytes, decision_model) else {
         return vec![diag("parse", "", None, "invalid definition envelope")];
     };
-    if document["kind"] == source::KIND {
-        return source::validate(&document);
-    }
     if let Some(path) = first_null(&document, "") {
         return vec![diag(
             "schema",

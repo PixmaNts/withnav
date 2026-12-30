@@ -32,25 +32,9 @@ export function needsYou(data: { tasks: EngineTask[]; questions?: OwnerQuestion[
 
 type Notice = Outcome | null
 
-/** Why a source's last check failed, by the engine's code (the same words as the Telegram line). */
-const SOURCE_FAILURE: Record<string, string> = {
-  "fetch:timeout": "le serveur n’a pas répondu à temps",
-  "fetch:transport": "le serveur est injoignable",
-  "fetch:address_not_public": "son adresse n’est pas sur Internet",
-  "fetch:not_json": "la réponse n’est pas du JSON",
-  "fetch:body_too_large": "la réponse est trop grosse",
-  request_too_large: "la réponse et le programme de la source sont trop gros ensemble",
-  program_failed: "son programme n’a pas su lire la réponse",
-  payload_invalid: "la réponse n’a pas la forme attendue",
-}
-const sourceFailure = (reason: string) => {
-  const status = /^fetch:status_(\d+)$/.exec(reason)
-  return status ? `le serveur a répondu par une erreur HTTP ${status[1]}` : SOURCE_FAILURE[reason] ?? "la vérification a échoué"
-}
-
 /** The outages of now, read again with each reading of the page (`at`); a failed read keeps the last good one. */
 function useOutages(at: Date) {
-  const [state, setState] = useState<{ outages: EngineOutages; error: string | null }>({ outages: { workflows: [], sources: [], capped: [] }, error: null })
+  const [state, setState] = useState<{ outages: EngineOutages; error: string | null }>({ outages: { workflows: [], capped: [] }, error: null })
   useEffect(() => {
     let live = true
     listOutages().then(
@@ -88,7 +72,6 @@ export function EngineToday({ data, reread }: { data: Data; reread: () => void }
   const down = [
     ...outages.workflows.map((w) => ({ key: `down:${w.workflow_id}`, id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
       text: `Service extérieur indisponible depuis le ${dateTimeFr(w.since)}${w.step ? ` (étape ${w.step})` : ""}` })),
-    ...outages.sources.map((s) => ({ key: `source:${s.source_id}`, id: s.source_id, href: "#workflows", text: `Lecture impossible depuis le ${dateTimeFr(s.since)} : ${sourceFailure(s.reason)}` })),
     ...outages.capped.map((c) => ({ key: `capped:${c.workflow_id}`, id: c.workflow_id, href: `#workflows/${encodeURIComponent(c.workflow_id)}`,
       text: `Plafond du jour atteint (${c.runs_per_day} par jour) : les départs suivants sont ignorés jusqu’à minuit` })),
     ...(backup ? [{ key: "backup", id: "Sauvegarde automatique", href: partHref("sauvegardes"),

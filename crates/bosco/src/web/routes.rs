@@ -112,7 +112,7 @@ fn table() -> impl Iterator<Item = Declared> {
         administration(),
         sign_in_settings(),
         outside_services(),
-        rights_and_sources(),
+        rights_and_outages(),
         bar_and_apps(),
         personas(),
         conversations(),
@@ -322,7 +322,7 @@ fn outside_services() -> Vec<Declared> {
     ]
 }
 
-fn rights_and_sources() -> Vec<Declared> {
+fn rights_and_outages() -> Vec<Declared> {
     vec![
         Owner.get("/api/v1/admin/rights", rights::view),
         Owner.delete("/api/v1/admin/rights/rules/{id}", rights::withdraw_rule),
@@ -331,9 +331,7 @@ fn rights_and_sources() -> Vec<Declared> {
             "/api/v1/admin/rights/workflows/{id}/withdraw",
             rights::withdraw_right,
         ),
-        Read.get("/api/v1/outages", sources::outages),
-        Read.get("/api/v1/sources", sources::list),
-        Owner.post("/api/v1/sources/{id}/stop", sources::stop_source),
+        Read.get("/api/v1/outages", workflows::outages),
     ]
 }
 

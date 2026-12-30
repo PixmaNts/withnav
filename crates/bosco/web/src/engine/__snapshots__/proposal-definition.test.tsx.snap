@@ -244,46 +244,6 @@ exports[`a change proposal, for every kind of definition > says after approval w
 
 exports[`a change proposal, for every kind of definition > says after approval when note starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change proposal, for every kind of definition > source 1`] = `
-[
-  "nouvelle source jardin · version 1",
-  "Une phrase.",
-  "[rightsAdded=true]",
-  "Ajoute : lire https://example.org",
-  "Ce qu’elle peut faire",
-  "- Lit https://example.org/feed.json, sans rien y envoyer.",
-  "- Trie la réponse avec un petit programme, sans fichier ni réseau.",
-  "- Prévient les workflows qui attendent source.prices@1.",
-  "Autres workflows affectés : aucun",
-  "[proposalDetail=true]",
-  "Le détail exact",
-  "Droits demandés : ajoute net:https://example.org",
-  "[section=proposal-source]",
-  "Source HTTP",
-  "[sourceDescription=true]",
-  "Lit les prix",
-  "[sourceAccess=true]",
-  "Accès réseau : https://example.org/feed.json (lecture seule, GET)",
-  "[sourceSchedule=true]",
-  "Planification : */5 * * * * (UTC)",
-  "Programme",
-  "[sourceProgram=true]",
-  "1",
-  "Événement",
-  "[sourceEvent=true]",
-  "source.prices@1",
-  "Champs",
-  "[sourceFields=true]",
-  "id (string)",
-  "[sourceField=id]",
-  "Empreinte de la version : 7c1e90ab",
-  "[action=proposal-accept]",
-  "Activer",
-  "[action=proposal-refuse]",
-  "Écarter",
-]
-`;
-
 exports[`a change proposal, for every kind of definition > start clock 1`] = `
 [
   "nouveau workflow jardin · version 1",

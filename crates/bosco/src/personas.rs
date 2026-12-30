@@ -296,7 +296,6 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
             "workflow_propose",
             "workflow_test",
             "workflow_start",
-            "source_propose",
         ],
         whole: true,
         bosco_only: true,
@@ -390,6 +389,10 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         .contains(&name)
         .then(|| format!("{name} is never granted to a persona"))
 }
+
+/// Engine tools an earlier version had. A persona file that still names one is read as if it did
+/// not.
+const RETIRED_TOOLS: [&str; 1] = ["source_propose"];
 
 /// The file tools. A granted one acts on the target its call is bound to, checked by the
 /// persona's gate ([`crate::grants::Confinement`]): inside its root, outside it only in the
@@ -1059,6 +1062,9 @@ pub(crate) fn parse_definition(
         return Err(refused(("mode", "a persona is a primary agent".into())));
     }
     let declares_mode = agent.mode == AgentMode::Primary;
+    agent
+        .tools
+        .retain(|name, _| !RETIRED_TOOLS.contains(&name.as_str()));
     agent.mode = AgentMode::Primary;
     let header = read_header(std::mem::take(&mut agent.extra))
         .map_err(|(field, reason)| DefinitionError::new(file, Some(&field), reason))?;
@@ -1250,7 +1256,6 @@ mod tests {
                     "workflow_propose",
                     "workflow_test",
                     "workflow_start",
-                    "source_propose",
                     "personas_list",
                     "models_list",
                     "mcp_servers",
@@ -1468,6 +1473,20 @@ mod tests {
         }
     }
 
+    // Given a definition of an earlier version that still grants `source_propose`, a tool since
+    //   removed
+    // When it is read
+    // Then it is not refused, and the persona does not hold the tool
+    #[test]
+    fn a_removed_tool_is_dropped_rather_than_refused() {
+        let text = ops("tools:\n  source_propose: true\n  ask: true");
+        for persona in [Persona::Bosco, Persona::Ops] {
+            let definition = parse_definition(&persona, Path::new("p.md"), &text).unwrap();
+            assert_eq!(definition.tools, ["ask"]);
+            assert!(!definition.agent.tools.contains_key("source_propose"));
+        }
+    }
+
     // Given agent files with an unknown header key, a subagent or written `all` mode, an oversized
     //   file, an empty body, a tool name
     //   the harness does not know, an engine tool outside Bosco, an excluded
@@ -1487,7 +1506,6 @@ mod tests {
             (ops("tools:\n  Read: false"), "unknown tool"),
             (ops("tools:\n  workflows_read: true"), "Bosco only"),
             (ops("tools:\n  workflow_propose: true"), "Bosco only"),
-            (ops("tools:\n  source_propose: true"), "Bosco only"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (

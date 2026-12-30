@@ -21,6 +21,17 @@ use super::HostState;
 use super::problem::{self, Refusal};
 use super::request::{Empty, Object, PathOf, QueryOf, engine_read, found};
 
+/// `GET /api/v1/outages`: what does not work now, a failed nightly backup included.
+pub(super) async fn outages(State(state): State<HostState>) -> Result<impl IntoResponse, Refusal> {
+    let backups = state.automatic_backups();
+    let outages = engine_read(state.engine, move |engine| {
+        let mut outages = engine.outages()?;
+        outages.backup = backups.and_then(|backups| backups.failing());
+        Ok(outages)
+    });
+    Ok(Json(outages.await?))
+}
+
 pub(super) async fn list(
     State(state): State<HostState>,
     QueryOf(query): QueryOf<WorkflowQuery>,

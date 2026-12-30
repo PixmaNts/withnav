@@ -6,12 +6,11 @@ import { Button } from "@/components/ui/button"
 import { typo, visible } from "../display/values"
 import { Callout, Pill } from "../ui"
 import { ProposalAbilities } from "./proposal-abilities"
-import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, parseDefinition, proposedSource, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, askSteps, callableContract, clockAt, cronSchedule, decisions, mcpCalls, mcpRight, parseDefinition, readDefinitions, seenSteps, taskWaits, textCalls, transformAsks, type AgentAsk, type Definition, type McpCall, type Offered, type Reading, type TransformAsk } from "./definition"
 import type { ProposedChange } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
-import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowTestReport } from "./workflow-test-report"
 import { textRight, toolWords, type TextCall } from "./workflow-tool-text"
@@ -400,30 +399,6 @@ function AskStepsRequest({ reading: { proposed } }: RequestProps) {
   )
 }
 
-/** The source a change proposal would install: what it reads, its network access, schedule, program and event fields. */
-function SourceRequest({ reading }: RequestProps) {
-  const source = proposedSource(reading)
-  if (!source) return null
-  return (
-    <section data-section="proposal-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
-      <p className="m-0 font-medium">Source HTTP</p>
-      <p data-source-description className="m-0 [overflow-wrap:anywhere]">{source.description}</p>
-      <p data-source-access className="m-0 [overflow-wrap:anywhere]">Accès réseau : <code className="font-mono">{source.url}</code> (lecture seule, GET)</p>
-      <p data-source-schedule className="m-0">Planification : {source.schedule}</p>
-      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
-        <dt className="text-muted-foreground">Programme</dt>
-        <dd data-source-program className="m-0"><pre className="m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{source.program}</pre></dd>
-        <dt className="text-muted-foreground">Événement</dt>
-        <dd data-source-event className="m-0"><code className="font-mono">{source.eventKind}</code></dd>
-        <dt className="text-muted-foreground">Champs</dt>
-        <dd data-source-fields className="m-0">
-          {source.fields.map((field) => <span key={field.name} data-source-field={field.name} className="block"><code className="font-mono">{field.name}</code> ({field.text}{field.optional ? ", facultatif" : ""})</span>)}
-        </dd>
-      </dl>
-    </section>
-  )
-}
-
 /** A right as the engine names it (`mcp:…`, `native:…`, `execute:…`, `net:…`), in words. */
 const rightFr = (right: string) => right.startsWith("execute:") ? `être lancé par ${nameOf(right.slice(8))}` : right.startsWith("net:") ? `lire ${right.slice(4)}` : toolWords(right).replace(/^mcp:/, "")
 
@@ -454,7 +429,7 @@ function ToolRequest({ reading: { proposed } }: RequestProps) {
   )
 }
 
-const REQUESTS = [SourceRequest, ClockRequest, CronRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
+const REQUESTS = [ClockRequest, CronRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
 
 /** A proposal in the order the owner decides: what will happen, when, what it may do; the definition is folded. */
 function ChangeRequest({ change: bound }: { change: ProposedChange }) {
@@ -520,16 +495,15 @@ function WithdrawnRequest({ change }: { change: ProposedChange }) {
 /** An id may be long: on a phone the line that names it wraps instead of leaving the proposal. */
 const WRAP = "max-w-full shrink whitespace-normal [overflow-wrap:anywhere]"
 
-/** A workflow or source to accept: what it will do, what it may do, its tries, and the buttons when `answer` is given. */
+/** A workflow to accept: what it will do, what it may do, its tries, and the buttons when `answer` is given. */
 export function ProposedDefinition({ offered, busy = false, blocked = false, answer }: { offered: Offered; busy?: boolean; blocked?: boolean; answer?: (choice: "accept" | "refuse") => void }) {
   const change = offered.change!
-  const source = change.target_kind === "source"
   const named = `${change.target_id} version ${change.version}`
   return (
     <>
       <p className="m-0"><Pill className={WRAP}>{change.base_version !== undefined
-        ? `modification de ${source ? "la source " : ""}${change.target_id} · version ${change.version} (remplace la version ${change.base_version})`
-        : `${source ? "nouvelle source" : "nouveau workflow"} ${change.target_id} · version ${change.version}`}</Pill></p>
+        ? `modification de ${change.target_id} · version ${change.version} (remplace la version ${change.base_version})`
+        : `nouveau workflow ${change.target_id} · version ${change.version}`}</Pill></p>
       <ChangeRequest change={change} />
       {answer && (
         <div className="flex flex-wrap gap-2">
@@ -546,11 +520,10 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
 export type Outcome = { text: string; bad: boolean; workflow?: string; page?: string }
 
-/** What accepting a workflow or a source just did, in words. */
+/** What accepting a workflow just did, in words. */
 export function acceptedDefinition(change: ProposedChange): Outcome {
   const name = `« ${change.target_id} » version ${change.version}`
   const workflow = change.target_id
-  if (change.target_kind === "source") return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
   // A retired workflow's new version starts nothing.
   if (change.retired) return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow }
   const definition = parseDefinition(change.definition)

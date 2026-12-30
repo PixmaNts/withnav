@@ -1,5 +1,5 @@
 //! What Bosco prepared and the owner settles: one open proposal per kind and target, settled
-//! once. What it says is the host's, except a workflow's or a source's version, which the engine
+//! once. What it says is the host's, except a workflow's version, which the engine
 //! proposes and accepts itself (`definitions`).
 #![allow(clippy::disallowed_macros)]
 

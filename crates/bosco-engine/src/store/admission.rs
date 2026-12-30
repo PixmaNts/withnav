@@ -103,6 +103,8 @@ pub(super) fn store_for(
 /// Stores `event` with a run of every workflow subscribed to its kind; the event's admission id.
 /// A paused persona holds its workflow's run, a retired workflow gets none, and one at its daily
 /// cap misses the event: its id is stored all the same, so nothing is replayed after midnight.
+/// Only the sample events of the tests fan out this way.
+#[cfg(any(test, all(feature = "test-support", bosco_test_support)))]
 pub(crate) fn store_for_subscribers(
     tx: &Transaction<'_>,
     event: &Event,

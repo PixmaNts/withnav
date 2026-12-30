@@ -1106,8 +1106,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
         ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
         ("GET", "/api/v1/outages", Class::Read),
-        ("GET", "/api/v1/sources", Class::Read),
-        ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
         ("GET", "/api/v1/bar", Class::Owner),
         ("PUT", "/api/v1/bar", Class::Owner),
         ("GET", "/api/v1/bar/badges", Class::Owner),
@@ -3389,33 +3387,15 @@ async fn a_step_question_answer_is_recorded_only() {
     assert_eq!(state(&db), before);
 }
 
-/// An approved source or workflow, as the owner does it.
+/// An approved workflow, as the owner does it.
 async fn approve_document(engine: &Engine, document: &Value) {
     let bytes = serde_json::to_vec(document).unwrap();
-    let proposal = if document["kind"] == "source" {
-        engine.propose_source(bytes).await.unwrap()
-    } else {
-        engine.propose_workflow(bytes).await.unwrap()
-    };
+    let proposal = engine.propose_workflow(bytes).await.unwrap();
     let bosco_engine::Proposal::Proposed { proposal, .. } = proposal else {
         panic!("refused: {proposal:?}");
     };
     let accepted = engine.accept_definition(&proposal, Vec::new()).await;
     accepted.unwrap().unwrap();
-}
-
-fn price_source(description: &str) -> Value {
-    json!({
-        "lang": 1, "kind": "source", "id": "prices", "description": description,
-        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
-        "fetch": {"url": "https://example.test/feed"},
-        "program": "source['body']",
-        "event": {
-            "payload": {"type": "object", "properties": {"id": {"type": "string"}},
-                "required": ["id"]},
-            "id_field": "id"
-        }
-    })
 }
 
 /// A workflow of Budget's on `event`, with these steps after which it writes `ok`.
@@ -3444,23 +3424,18 @@ impl bosco_engine::ports::agents::PersonaAgents for Unreachable {
     }
 }
 
-// Given a workflow asking a persona whose model cannot be reached, and a source
-// When the workflow meets that outage three times, as its source fails three checks, then the
-//   workflow is retired and brought back, its last run ends otherwise, and a new version of the
-//   source is approved
-// Then GET /api/v1/outages names the workflow from its first run, since that run, and the source
-//   from its third check; not the retired workflow, nor one whose last run ended otherwise, nor
-//   the source until its new version has failed three times itself
+// Given a workflow asking a persona whose model cannot be reached
+// When the workflow meets that outage three times, then is retired and brought back, and its last
+//   run ends otherwise
+// Then GET /api/v1/outages names the workflow from its first run, since that run; not the retired
+//   workflow, nor one whose last run ended otherwise
 #[tokio::test]
 async fn the_outages_are_read_through_the_web_api() {
     let host = Host::new().await;
     let cookie = host.pair().await;
     let headers = [("cookie", cookie.as_str())];
     let read = async || json_body(host.get("/api/v1/outages", &headers).await).await;
-    assert_eq!(
-        read().await,
-        json!({"workflows": [], "sources": [], "capped": []})
-    );
+    assert_eq!(read().await, json!({"workflows": [], "capped": []}));
     host.engine.set_agents(std::sync::Arc::new(Unreachable));
     let agent = json!({"id": "demander", "agent": {"goal": "Classer.", "arguments": {},
         "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}});
@@ -3469,13 +3444,6 @@ async fn the_outages_are_read_through_the_web_api() {
         &budget_workflow("tri", "owner.note@1", vec![agent]),
     )
     .await;
-    approve_document(&host.engine, &price_source("Lit les prix")).await;
-    let fail = async |generation| {
-        host.engine
-            .record_source_unhealthy("source.prices", generation, "fetch:timeout")
-            .await
-            .unwrap();
-    };
     for n in 0..3 {
         let shown = read().await;
         assert_eq!(
@@ -3483,12 +3451,10 @@ async fn the_outages_are_read_through_the_web_api() {
             n.min(1),
             "{n}"
         );
-        assert_eq!(shown["sources"], json!([]), "{n}");
         host.engine
             .run_owner_note("tri", &format!("N-{n}"), "note", None)
             .await
             .unwrap();
-        fail(1).await;
     }
     let outages = read().await;
     let first = &host
@@ -3503,9 +3469,6 @@ async fn the_outages_are_read_through_the_web_api() {
         outages["workflows"],
         json!([{"workflow_id": "tri", "step": "demander", "since": first.finished_at}])
     );
-    assert_eq!(outages["sources"][0]["source_id"], "source.prices");
-    assert_eq!(outages["sources"][0]["reason"], "fetch:timeout");
-    assert!(outages["sources"][0]["since"].is_string());
 
     for (path, state) in [("retire", "enabled"), ("restore", "disabled")] {
         let body = json!({"state": state, "active_version": 1}).to_string();
@@ -3536,19 +3499,11 @@ async fn the_outages_are_read_through_the_web_api() {
         )
         .unwrap();
     assert_eq!(read().await["workflows"], json!([]));
-    approve_document(&host.engine, &price_source("Lit les prix du jour")).await;
-    for _ in 0..2 {
-        assert_eq!(read().await["sources"], json!([]));
-        fail(2).await;
-    }
-    assert_eq!(read().await["sources"], json!([]));
-    fail(2).await;
-    assert_eq!(read().await["sources"].as_array().unwrap().len(), 1);
 }
 
 // Given a callable workflow, one calling it inside a branch, one giving it to a persona step as a
-//   tool, one that is retired and calls it, and one started by a source's event
-// When a new version of the callable, of a workflow nobody calls, and of the source are proposed,
+//   tool, one that is retired and calls it, and one nobody calls
+// When a new version of the callable and of the workflow nobody calls are proposed,
 //   then the callers change while they wait, then a stored definition is damaged or missing
 // Then each names, when it is read, the other workflows in service its change affects, an
 //   empty list when there are none, and no list at all when it could not be read
@@ -3587,10 +3542,9 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
         &budget_workflow("retire", "owner.note@1", vec![call.clone()]),
     )
     .await;
-    approve_document(&host.engine, &price_source("Lit les prix")).await;
     approve_document(
         &host.engine,
-        &budget_workflow("abonne", "source.prices@1", vec![]),
+        &budget_workflow("libre", "owner.note@1", vec![]),
     )
     .await;
     let retire = json!({"state": "enabled", "active_version": 1}).to_string();
@@ -3609,16 +3563,12 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
         .await;
     assert_eq!(retired.status(), StatusCode::OK);
 
-    let mut unread = budget_workflow("abonne", "source.prices@1", vec![]);
+    let mut unread = budget_workflow("libre", "owner.note@1", vec![]);
     unread["limits"]["allowance_s"] = json!(30);
     let mut waiting = Vec::new();
-    for document in [callee("Un autre total"), unread, price_source("Autrement")] {
+    for document in [callee("Un autre total"), unread] {
         let bytes = serde_json::to_vec(&document).unwrap();
-        let proposal = if document["kind"] == "source" {
-            host.engine.propose_source(bytes).await.unwrap()
-        } else {
-            host.engine.propose_workflow(bytes).await.unwrap()
-        };
+        let proposal = host.engine.propose_workflow(bytes).await.unwrap();
         let bosco_engine::Proposal::Proposed { proposal, .. } = proposal else {
             panic!("refused: {proposal:?}");
         };
@@ -3629,7 +3579,6 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
     };
     assert_eq!(affected(&waiting[0]).await, json!(["appelant", "delegue"]));
     assert_eq!(affected(&waiting[1]).await, json!([]));
-    assert_eq!(affected(&waiting[2]).await, json!(["abonne"]));
 
     approve_document(
         &host.engine,
@@ -3674,151 +3623,6 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
     for id in &waiting {
         assert_eq!(affected(id).await, Value::Null, "the version is missing");
     }
-}
-
-// Given an approved HTTP input source
-// When its health is checked and then fails through the engine
-// Then GET /api/v1/sources shows its active version, generation, state and health with the time
-//   of the last success and the short failure reason
-#[tokio::test]
-async fn the_sources_list_shows_http_input_health_through_the_web_api() {
-    let host = Host::new().await;
-    let cookie = host.pair().await;
-    let headers = [("cookie", cookie.as_str())];
-    let document = json!({
-        "lang": 1, "kind": "source", "id": "prices",
-        "description": "Lit le flux des prix",
-        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
-        "fetch": {"url": "https://example.test/feed"},
-        "program": "source['body']",
-        "event": {
-            "payload": {
-                "type": "object",
-                "properties": {"id": {"type": "string"}, "amount": {"type": "integer"}},
-                "required": ["id", "amount"]
-            },
-            "id_field": "id"
-        }
-    });
-    approve_document(&host.engine, &document).await;
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["id"], "source.prices");
-    assert_eq!(listed["sources"][0]["active_version"], 1);
-    assert_eq!(listed["sources"][0]["generation"], 1);
-    assert_eq!(listed["sources"][0]["state"], "active");
-    assert_eq!(listed["sources"][0]["health"], "unknown");
-
-    host.engine
-        .admit_source_event("source.prices", 1, json!({"id": "i1", "amount": 2}), "i1")
-        .await
-        .unwrap();
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["health"], "checked");
-    assert!(
-        listed["sources"][0]["last_success"]
-            .as_str()
-            .unwrap()
-            .ends_with('Z')
-    );
-    assert!(listed["sources"][0].get("last_error").is_none());
-
-    host.engine
-        .record_source_unhealthy("source.prices", 1, "program_failed")
-        .await
-        .unwrap();
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["id"], "source.prices");
-    assert_eq!(listed["sources"][0]["health"], "could_not_check");
-    assert_eq!(listed["sources"][0]["last_error"], "program_failed");
-    assert!(
-        listed["sources"][0]["last_error_at"]
-            .as_str()
-            .unwrap()
-            .ends_with('Z')
-    );
-    host.engine
-        .admit_source_event("source.prices", 1, json!({"id": "i2", "amount": 3}), "i2")
-        .await
-        .unwrap();
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["health"], "checked");
-    assert!(listed["sources"][0].get("last_error").is_none());
-    assert!(listed["sources"][0].get("last_error_at").is_none());
-}
-
-// Given an approved HTTP input source
-// When the owner stops it at its generation, then with a stale generation, a malformed body or an
-// unknown source
-// Then the source is stopped at that generation, the stale stop is a conflict, the malformed body
-// is refused and the unknown source is not found
-#[tokio::test]
-async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_conflicts() {
-    let host = Host::new().await;
-    let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
-    let document = json!({
-        "lang": 1, "kind": "source", "id": "prices",
-        "description": "Lit le flux des prix",
-        "schedule": {"expression": "*/5 * * * *", "timezone": "UTC"},
-        "fetch": {"url": "https://example.test/feed"},
-        "program": "source['body']",
-        "event": {
-            "payload": {
-                "type": "object",
-                "properties": {"id": {"type": "string"}},
-                "required": ["id"]
-            },
-            "id_field": "id"
-        }
-    });
-    approve_document(&host.engine, &document).await;
-    let stopped = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.prices/stop",
-            r#"{"generation":1}"#,
-            &headers,
-        )
-        .await;
-    assert_eq!(stopped.status(), StatusCode::OK);
-    let body = json_body(stopped).await;
-    assert_eq!(body["id"], "source.prices");
-    assert_eq!(body["state"], "stopped");
-    assert_eq!(body["generation"], 1);
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["state"], "stopped");
-
-    let stale = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.prices/stop",
-            r#"{"generation":0}"#,
-            &headers,
-        )
-        .await;
-    assert_problem(stale, StatusCode::CONFLICT, "generation_changed").await;
-    let extra = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.prices/stop",
-            r#"{"generation":1,"extra":true}"#,
-            &headers,
-        )
-        .await;
-    assert_problem(extra, StatusCode::BAD_REQUEST, "malformed").await;
-    let missing = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.unknown/stop",
-            r#"{"generation":1}"#,
-            &headers,
-        )
-        .await;
-    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
 }
 
 /// Propose `definition` through the engine: its proposal's id.

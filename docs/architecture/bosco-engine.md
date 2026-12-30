@@ -29,8 +29,8 @@ one-off approval is rechecked against current state. One owner, self-hosted.
 - **An agent with automation tools** (2026-12-13, confirmed 2026-12-20). Mail is one example of use,
   not a feature of the product. The engine provides generic pieces; the workflows carry the domain.
   A new domain is assembled from the same pieces, under the owner's control.
-- **No graphical editing of a workflow's logic for now** (2026-12-20). The page shows the graph and
-  lets the owner move its boxes. A workflow is created and changed with Bosco.
+- **No graphical editing of a workflow's logic for now** (2026-12-20). The page shows the graph.
+  A workflow is created and changed with Bosco.
 - **Bosco chooses which workflows are pinned for a persona** (2026-12-20). A persona never
   pins its own tools. Pinning grants no right, and unpinning revokes none
   ([ADR 0034](../adr/0034-workflows-as-persona-tools.md)).
@@ -163,8 +163,8 @@ Status: **in service**.
 | payload | validated against the kind's schema |
 | evidence | an optional reference to the original |
 
-An event is admitted once per source and id. The same id with different content is recorded as a
-conflict, not a new event. For an HTTP source, the first content seen for an id wins.
+An event is admitted once per source and id. The same id with different content is refused as a
+conflict, not admitted as a new event. For an HTTP source, the first content seen for an id wins.
 
 ### 3.3 Source health
 

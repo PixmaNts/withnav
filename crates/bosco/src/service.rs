@@ -80,19 +80,26 @@ pub fn install(
     // Without a trailing `/`, so that the same home always writes the same unit.
     let home: PathBuf = std::path::absolute(home)?.components().collect();
     let credential_names = credential_names(&dirs.config_dir);
-    let render = |listen: Option<SocketAddr>, access: &PublicAccess| {
-        render_unit(
-            &pointer_binary(&home),
-            &home,
-            &env_path,
-            listen.unwrap_or(DEFAULT_LISTEN),
-            access,
-            &credentials_dir,
-            &credential_names,
-        )
+    let render =
+        |home: &Path, listen: Option<SocketAddr>, access: &PublicAccess, credentials: &[String]| {
+            render_unit(
+                &pointer_binary(home),
+                home,
+                &env_path,
+                listen.unwrap_or(DEFAULT_LISTEN),
+                access,
+                &credentials_dir,
+                credentials,
+            )
+        };
+    // Every line this command may have written: any of its credentials, sealed or not, and the
+    // home with the trailing `/` that earlier releases kept.
+    let may_have_written = |listen, access: &PublicAccess| {
+        render(&home, listen, access, &credential_names)
+            + &render(&home.join(""), listen, access, &credential_names)
     };
 
-    let (kept_listen, kept) = replaced_options(&unit_path, force, &credentials_dir, render)?;
+    let (kept_listen, kept) = replaced_options(&unit_path, force, may_have_written)?;
     let access = access.map_or_else(PublicAccess::default, |given| PublicAccess {
         public_origin: given.public_origin.or(kept.public_origin),
         trusted_proxies: if given.trusted_proxies.is_empty() {
@@ -103,7 +110,11 @@ pub fn install(
     });
 
     ensure_launch_pointer(&home)?;
-    let unit = render(listen.or(kept_listen), &access);
+    let (sealed, unsealed): (Vec<String>, Vec<String>) = credential_names
+        .iter()
+        .cloned()
+        .partition(|name| credentials_dir.join(format!("{name}.cred")).is_file());
+    let unit = render(&home, listen.or(kept_listen), &access, &sealed);
     create_private(&unit_dir)?;
     fs::write(&unit_path, unit).with_context(|| format!("write unit {}", unit_path.display()))?;
 
@@ -115,9 +126,8 @@ pub fn install(
         write_new_private(&env_path, env_template(&dirs.config_dir).as_bytes())?;
     }
     let vault_key = env_dir.join(crate::vault::DEFAULT_KEY_FILE);
-    let seal_commands = credential_names
+    let seal_commands = unsealed
         .iter()
-        .filter(|name| !credentials_dir.join(format!("{name}.cred")).is_file())
         .flat_map(|name| seal_commands(name, &credentials_dir, &vault_key))
         .collect();
     let uncommented_env_names = uncommented_env_names(&env_path);
@@ -184,12 +194,12 @@ fn credential_names(config_dir: &Path) -> Vec<String> {
 }
 
 /// What the unit being replaced gives to `serve`, nothing when there is none. A unit holding a line
-/// this command would not write is refused, forced or not: that line would be lost.
+/// that is not one of `may_have_written` for those options is refused, forced or not: that line
+/// would be lost.
 fn replaced_options(
     unit_path: &Path,
     force: bool,
-    credentials_dir: &Path,
-    render: impl Fn(Option<SocketAddr>, &PublicAccess) -> String,
+    may_have_written: impl Fn(Option<SocketAddr>, &PublicAccess) -> String,
 ) -> anyhow::Result<(Option<SocketAddr>, PublicAccess)> {
     let old = match fs::read_to_string(unit_path) {
         Ok(old) => old,
@@ -205,7 +215,7 @@ fn replaced_options(
         );
     }
     let (listen, access) = serve_options(&old);
-    let lost = lines_not_in(&old, &render(listen, &access), credentials_dir);
+    let lost = lines_not_in(&old, &may_have_written(listen, &access));
     if !lost.is_empty() {
         bail!(
             "{} is left as it is: replacing it would lose these lines, which this command does \
@@ -240,17 +250,11 @@ fn serve_options(unit: &str) -> (Option<SocketAddr>, PublicAccess) {
     (listen, access)
 }
 
-/// The lines of `unit` that `written` does not have. A credential of `credentials_dir` is this
-/// command's own, whether its file is still there or not.
-fn lines_not_in<'a>(unit: &'a str, written: &str, credentials_dir: &Path) -> Vec<&'a str> {
-    let credentials_dir = credentials_dir.to_string_lossy();
+/// The lines of `unit` that `written` does not have.
+fn lines_not_in<'a>(unit: &'a str, written: &str) -> Vec<&'a str> {
     unit.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !written.lines().any(|kept| kept == *line))
-        .filter(|line| {
-            !(line.starts_with("LoadCredentialEncrypted=")
-                && line.contains(credentials_dir.as_ref()))
-        })
         .collect()
 }
 
@@ -342,9 +346,6 @@ fn render_unit(
     let _ = writeln!(unit, "EnvironmentFile={env_setting}");
     for name in credential_names {
         let file = credentials_dir.join(format!("{name}.cred"));
-        if !file.is_file() {
-            continue;
-        }
         let argument = systemd_argument(&format!("{name}:{}", file.to_string_lossy()), false);
         let _ = writeln!(unit, "LoadCredentialEncrypted={argument}");
     }

@@ -605,3 +605,67 @@ fn reinstall_keeps_a_unit_the_owner_changed() {
         assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
     }
 }
+
+// Given a unit that loads one more credential from Bosco's own folder, added by hand
+// When `install-service --force` is run
+// Then it is shown and kept; a line Bosco wrote for a credential whose file is gone is not
+#[test]
+fn reinstall_keeps_a_credential_added_to_bosco_s_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "bosco-home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    let credentials = config_home.join("bosco/credentials");
+    write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
+    assert!(install(&home, &config_home, &[]).status.success());
+    let written = std::fs::read_to_string(&unit).unwrap();
+
+    let added = format!(
+        "LoadCredentialEncrypted=mine:{}",
+        credentials.join("mine.cred").display()
+    );
+    let changed = written.replace("Restart=on", &format!("{added}\nRestart=on"));
+    write_file(&unit, changed.as_bytes(), 0o644);
+    let output = install(&home, &config_home, &["--force"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&added));
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
+
+    write_file(&unit, written.as_bytes(), 0o644);
+    std::fs::remove_file(credentials.join("host-token.cred")).unwrap();
+    assert!(install(&home, &config_home, &["--force"]).status.success());
+    let unit = std::fs::read_to_string(&unit).unwrap();
+    assert!(!unit.contains("LoadCredentialEncrypted="), "{unit}");
+}
+
+// Given a unit an earlier release wrote for `--home <folder>/`, which kept the trailing slash
+// When `install-service --force` is run
+// Then it is replaced, unless another line of it was changed
+#[test]
+fn reinstall_takes_a_unit_written_with_a_trailing_slash_on_the_home() {
+    let root = tempfile::tempdir().unwrap();
+    let config_home = xdg_root(&root, "xdg");
+    let home = home_with_provider(root.path(), "bosco-home");
+    let unit = config_home.join("systemd/user/bosco.service");
+    assert!(install(&home, &config_home, &[]).status.success());
+    let written = std::fs::read_to_string(&unit).unwrap();
+    let home_abs = std::path::absolute(&home).unwrap().display().to_string();
+    let earlier = written
+        .replace(&format!("({home_abs})"), &format!("({home_abs}/)"))
+        .replace(
+            &format!("--home {home_abs} "),
+            &format!("--home {home_abs}/ "),
+        );
+    assert_eq!(earlier.len(), written.len() + 2, "{earlier}");
+
+    for given in [home.clone(), home.join("")] {
+        write_file(&unit, earlier.as_bytes(), 0o644);
+        let output = install(&given, &config_home, &["--force"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&unit).unwrap(), written);
+    }
+    let changed = earlier.replace("RestartSec=5", "RestartSec=10");
+    write_file(&unit, changed.as_bytes(), 0o644);
+    assert!(!install(&home, &config_home, &["--force"]).status.success());
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), changed);
+}

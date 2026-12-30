@@ -26,6 +26,9 @@ requests land in `develop`.
   not cover a call stopped by « Arrêter » or by a restart of Bosco: asked again, it leaves without a
   question. A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and
   counts as not sent.
+- **Bosco**: a persona's task stopped after it may have sent or changed something outside no longer
+  starts again by itself once reopened. Like a failed task, it offers « Relancer », which asks for your
+  confirmation, and no « Rouvrir ».
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
 

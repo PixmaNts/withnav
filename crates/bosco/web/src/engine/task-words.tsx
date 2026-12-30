@@ -96,11 +96,13 @@ export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.ki
 const startEligible = (t: EngineTask, personas: string[]) => personaTask(t)
   && personas.includes(t.assignee.id ?? "") && pendingAfter(t).length === 0
 export const canLaunch = (t: EngineTask, personas: string[]) => startEligible(t, personas) && t.state === "todo"
-/** Whether the owner may relaunch a failed persona task: the same target and prerequisite checks as a start, with the
- * failure state the relaunch claim replaces directly. */
-export const canRelaunch = (t: EngineTask, personas: string[]) => startEligible(t, personas) && t.state === "failure"
+/** Whether a persona's task is taken again only by the owner's confirmed relaunch, never put back to do: it failed, or
+ * it was stopped after it may have sent something. */
+export const relaunches = (t: EngineTask) => t.state === "failure" || (t.state === "cancelled" && !!t.may_have_sent)
+/** Whether the owner may relaunch such a task: the same target and prerequisite checks as a start. */
+export const canRelaunch = (t: EngineTask, personas: string[]) => startEligible(t, personas) && relaunches(t)
 
-/** Why a failed persona task cannot be relaunched now, from what the caller knows of it, or
+/** Why a persona task cannot be relaunched now, from what the caller knows of it, or
  * null when nothing blocks it (or it is not a persona task). */
 export const relaunchRefusal = (t: EngineTask, personas: string[]): string | null => {
   if (t.kind !== "task" || t.assignee.kind !== "persona" || !t.assignee.id) return null

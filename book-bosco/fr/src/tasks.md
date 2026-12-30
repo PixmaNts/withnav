@@ -20,7 +20,7 @@ Vous pouvez aussi le demander à Bosco dans une conversation.
 
 Vos tâches apparaissent aussi dans « Aujourd’hui », avec « Terminer ».
 
-**Confier une tâche à un persona ne la démarre pas.** Ouvrez-la, cliquez sur « Lancer » et confirmez. Il travaille seul, dans sa propre conversation, et sa réponse s’affiche sur la tâche. « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée.
+**Confier une tâche à un persona ne la démarre pas.** Ouvrez-la, cliquez sur « Lancer » et confirmez. Il travaille seul, dans sa propre conversation, et sa réponse s’affiche sur la tâche. « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée, ou arrêtée après avoir peut-être envoyé ou modifié quelque chose au-dehors : elle ne se rouvre pas, pour que rien ne reparte sans vous.
 
 ## Laisser un persona prendre ses tâches
 
@@ -38,7 +38,7 @@ Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une t�
 | « En attente » | Mise de côté par vous, ou attend un événement | Rien |
 | « Bloquée » | Il manque un accord ou une information | Lisez « Bloquée parce que » |
 | « Échouée » | N’a pas abouti | « Relancer » |
-| « Terminée », « Annulée » | Finie | La rouvrir si besoin |
+| « Terminée », « Annulée » | Finie | La rouvrir si besoin ; « Relancer » si « Arrêter » l’a coupée après un possible envoi |
 
 « Tableau » montre des colonnes, et « Déplacer… » change l’état. « Liste » ajoute des filtres.
 

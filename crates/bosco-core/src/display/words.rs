@@ -220,6 +220,7 @@ pub(crate) fn field_name(field: &str) -> Option<&'static str> {
         "request" => "demande",
         "result" => "résultat",
         "result_request" => "résultat demandé",
+        "may_have_sent" => "a peut-être déjà envoyé",
         "agent" => "agent extérieur",
         "retired" => "retiré",
         "revision" => "révision",

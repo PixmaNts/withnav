@@ -210,8 +210,21 @@ pub struct TaskItem {
     /// The outside agent this task was entrusted to; absent for every other task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<TaskAgent>,
+    /// The last attempt did not complete and had made a call that may act outside, such as a
+    /// send; absent unless set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub may_have_sent: bool,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
+}
+
+impl TaskItem {
+    /// Whether a persona's task is taken again only by the owner's confirmed relaunch, never put
+    /// back to do, where the board would start it alone: it failed, or it was stopped after it
+    /// may have sent something.
+    pub fn relaunches(&self) -> bool {
+        self.state == "failure" || (self.state == "cancelled" && self.may_have_sent)
+    }
 }
 
 /// `GET /api/v1/auto-tasks`: the configured automatic-start defaults, the live count running
@@ -1530,6 +1543,7 @@ mod tests {
                 result_request: false,
                 after: vec![],
                 agent: None,
+                may_have_sent: false,
                 revision: 3,
             },
             evidence: vec![],

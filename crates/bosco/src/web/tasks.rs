@@ -300,10 +300,10 @@ pub(super) async fn start(
     to_the_end(claim_task_turn(state, id, revision, OwnerClaim::Start)).await
 }
 
-/// `POST /api/v1/tasks/{id}/relaunch`: claim one existing ordinary failed task, assigned to a
-/// served, unpaused persona with every predecessor done, directly into
-/// a running owner turn before opening a conversation. The failed task is never reopened to
-/// `todo`, so the automatic dispatcher cannot claim it before confirmation or after a cancel.
+/// `POST /api/v1/tasks/{id}/relaunch`: claim one existing ordinary task that failed, or was
+/// stopped after it may have sent something, assigned to a served, unpaused persona with every
+/// predecessor done, directly into a running owner turn before opening a conversation. It is
+/// never reopened to `todo`, so the automatic dispatcher cannot claim it before confirmation or after a cancel.
 pub(super) async fn relaunch(
     State(state): State<HostState>,
     PathOf(id): PathOf,
@@ -323,10 +323,7 @@ fn claimable(task: &TaskDetail, revision: u64, claim: OwnerClaim) -> Result<(), 
         let why = diagnostic("agent_task", "state", bosco_engine::ASK_AGAIN.into());
         return Err(problem::problem(StatusCode::CONFLICT, "agent_task", vec![why]).into());
     }
-    if item.state != claim.from_state().name()
-        || item.kind != "task"
-        || item.assignee.kind != "persona"
-    {
+    if claim.takes(item).is_none() || item.kind != "task" || item.assignee.kind != "persona" {
         return Err(transition_refused());
     }
     let Some(before) = item.after.iter().find(|before| before.state != "done") else {

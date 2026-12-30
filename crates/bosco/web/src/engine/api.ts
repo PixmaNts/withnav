@@ -37,6 +37,8 @@ export type EngineTask = {
   after?: TaskDependency[]
   /** The outside agent the task was entrusted to; `mode` and `version` are what it said of itself. */
   agent?: { id: string; name: string; mode_wanted: string; mode?: string; version?: string }
+  /** The last attempt did not complete and had made a call that may act outside; absent unless set. */
+  may_have_sent?: boolean
   revision: number
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */

@@ -20,7 +20,7 @@ You can also ask Bosco for it in a conversation.
 
 Your tasks also appear in « Aujourd’hui », with **« Terminer »** (finish).
 
-**Giving a task to a persona does not start it.** Open it, click **« Lancer »** (launch) and confirm. It works alone, in its own conversation, and its answer shows on the task. **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task.
+**Giving a task to a persona does not start it.** Open it, click **« Lancer »** (launch) and confirm. It works alone, in its own conversation, and its answer shows on the task. **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task, or one stopped after it may have sent or changed something outside: that one cannot be reopened, so that nothing starts again without you.
 
 ## Let a persona take its tasks
 
@@ -38,7 +38,7 @@ Each task is a call to the model, which may be billed. At the start: one task at
 | **« En attente »** (waiting) | Set aside by you, or waiting for an event | Nothing |
 | **« Bloquée »** (blocked) | An agreement or a piece of information is missing | Read **« Bloquée parce que »** (blocked because) |
 | **« Échouée »** (failed) | Did not succeed | « Relancer » |
-| **« Terminée »** (finished), **« Annulée »** (cancelled) | Over | Reopen it if needed |
+| **« Terminée »** (finished), **« Annulée »** (cancelled) | Over | Reopen it if needed; « Relancer » if « Arrêter » cut it after a possible send |
 
 **« Tableau »** (board) shows columns, and **« Déplacer… »** (move) changes the state. **« Liste »** (list) adds filters.
 

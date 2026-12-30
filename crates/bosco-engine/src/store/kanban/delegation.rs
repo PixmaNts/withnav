@@ -358,9 +358,9 @@ pub(in crate::store) fn start_locked(
 }
 
 /// The shared start write: moves `task_id` from `from` to running under `session_id`'s lock,
-/// bumping the revision and lock generation once. A manual relaunch uses `Failure` so a failed
-/// task never passes through `todo`, where the automatic dispatcher could claim it before the
-/// owner confirms or after a cancel (observed 2026-12-20). Returns the lock's generation, or
+/// bumping the revision and lock generation once. A manual relaunch starts from the failed or
+/// stopped state, so the task never passes through `todo`, where the automatic dispatcher could
+/// claim it before the owner confirms or after a cancel (observed 2026-12-20). Returns the lock's generation, or
 /// `None` when the row no longer matches; nothing is written then.
 fn start_from_locked(
     tx: &Transaction<'_>,

@@ -5,7 +5,7 @@ import { EngineError, editTask, editable, getTask, reasonOf, type EngineTask, ty
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
-import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, relaunchRefusal, startedByWords, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
+import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, relaunchRefusal, relaunches, startedByWords, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
 
 /**
  * Travail as a board: four columns read from the engine's seven
@@ -72,10 +72,11 @@ function movesFor(t: EngineTask): Move[] {
   const moves: Move[] = []
   if (canStartWait(t)) moves.push({ to: "waiting", state: "waiting", label: "En attente : saisir un motif" })
   if (t.state === "todo" || t.state === "blocked" || manualWait(t) || workflowWait) moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
-  // Work given to an outside agent is never asked of it again. A failed persona task is
-  // relaunched through its confirmation, never reopened to todo first.
-  const failedPersona = t.state === "failure" && personaTask(t)
-  if (t.state !== "todo" && !t.agent && !failedPersona) moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
+  // Work given to an outside agent is never asked of it again. A persona task that failed, or
+  // may have sent something before it was stopped, is relaunched through its confirmation,
+  // never reopened to todo first.
+  const relaunchOnly = relaunches(t) && personaTask(t)
+  if (t.state !== "todo" && !t.agent && !relaunchOnly) moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
   if (t.state !== "cancelled" && t.state !== "done") moves.push({ to: "closed", state: "cancelled", label: "Fait : annuler la tâche" })
   return moves
 }
@@ -100,6 +101,7 @@ function refusalOf(t: EngineTask, to: ColumnId): string | null {
   if (locked) return locked
   if (to === "running") return "« En cours » est la colonne des personas : une tâche y entre quand un persona la prend dans sa conversation."
   if (to === "waiting") return "Seule une tâche à faire peut être mise en attente."
+  if (relaunches(t) && personaTask(t)) return "Cette tâche se relance avec « Relancer » : elle ne redevient pas « à faire »."
   return "Une tâche échouée se remet à faire ou s’annule depuis « Déplacer… »."
 }
 
@@ -257,8 +259,8 @@ export function WorkBoard({ tasks, asks, personas, reread }: Props) {
                          onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }}
                          onStart={canLaunch(t, personas)
                            ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined}
-                         relaunchWhy={t.state === "failure" && !t.agent && personaTask(t) ? relaunchRefusal(t, personas) : null}
-                         onRelaunch={t.state === "failure" && !t.agent && personaTask(t) && !relaunchRefusal(t, personas)
+                         relaunchWhy={relaunches(t) && !t.agent && personaTask(t) ? relaunchRefusal(t, personas) : null}
+                         onRelaunch={relaunches(t) && !t.agent && personaTask(t) && !relaunchRefusal(t, personas)
                            ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined} />
                     </li>
                   ))}

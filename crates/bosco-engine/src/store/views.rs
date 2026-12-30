@@ -40,7 +40,12 @@ const TASK_COLUMNS: &str =
     EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id) AS external,
     EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id) AS indexed,
     EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id) AS auto_start,
-    EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id) AS result_request";
+    EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id) AS result_request,
+    EXISTS(SELECT 1 FROM delegation_attempt a
+           JOIN delegation_attempt_call c ON c.task_id=a.task_id AND c.generation=a.generation
+           WHERE a.task_id=task.id AND a.outcome<>'completed'
+             AND a.generation=(SELECT max(generation) FROM delegation_attempt l WHERE l.task_id=task.id)
+             AND c.read_only=0 AND c.outcome IS NOT 'not_started') AS may_have_sent";
 const QUESTION_COLUMNS: &str = "run_question.rowid,run_question.id,run_question.state,run_question.run_id,run_question.node_id,run_question.iteration,run_question.request,run_question.options,run_question.binding,run_question.created_at,run_question.expires_at,run_question.answered_at,run_question.answer,run_question.client,w.reason";
 const QUESTION_FROM: &str =
     "run_question LEFT JOIN run_question_withdrawal w ON w.question_id=run_question.id";
@@ -374,6 +379,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         result_request: row.get("result_request")?,
         after: Vec::new(),
         agent: None,
+        may_have_sent: row.get("may_have_sent")?,
         revision: unsigned(row, "revision")?,
     })
 }

@@ -684,6 +684,117 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
     host.personas.close().await;
 }
 
+// Given two persona tasks stopped during their turn, one after a call that only reads, one after a
+//   call that may already have sent something
+// When the owner puts each back to do, with automatic tasks on
+// Then the first is to do again; the second stays stopped, nothing takes it by itself, and only
+//   his confirmed relaunch runs it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_task_that_may_have_sent_waits_for_the_owner_to_relaunch_it() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply("Sent ", "again"))
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::with_provider(provider, &base).await;
+    let stopped = async |title: &str, read_only: bool| {
+        let id = host.new_task(title, "", "persona:bosco").await;
+        let lease = Duration::from_secs(60);
+        let (lock, started) = host
+            .engine
+            .claim_for_owner(
+                bosco_engine::OwnerClaim::Start,
+                &id,
+                0,
+                "bosco",
+                title,
+                lease,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let generation = started.generation;
+        assert!(
+            host.engine
+                .open_delegation_attempt(&id, generation, &lock, title)
+                .await
+                .unwrap()
+        );
+        assert!(
+            host.engine
+                .record_attempt_call_dispatched(&id, generation, "call-1", "order", read_only)
+                .await
+                .unwrap()
+        );
+        let end = bosco_engine::DelegationEnd::Cancelled {
+            reason: "The owner requested a stop.".into(),
+            evidence: Vec::new(),
+        };
+        host.engine
+            .close_delegated_task(&id, &lock, generation, end)
+            .await
+            .unwrap()
+            .unwrap();
+        id
+    };
+    let read = stopped("Read the order", true).await;
+    let sent = stopped("Send the order", false).await;
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+        ("content-type", "application/json"),
+        ("if-match", "\"2\""),
+    ];
+    let reopen = async |id: &str| {
+        host.send(
+            "PATCH",
+            &format!("/api/v1/tasks/{id}"),
+            r#"{"state":"todo"}"#,
+            &headers,
+        )
+        .await
+    };
+
+    assert_eq!(reopen(&read).await.status(), StatusCode::OK);
+    assert_eq!(host.task_detail(&read).await.get("may_have_sent"), None);
+    let refused = reopen(&sent).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = json_body(refused).await.to_string();
+    assert!(
+        refused.contains("transition_refused") && refused.contains("Relancer"),
+        "{refused}"
+    );
+    let task = host.task_detail(&sent).await;
+    assert_eq!(task["state"], "cancelled", "{task}");
+    assert_eq!(task["may_have_sent"], true, "{task}");
+
+    // The only task to do is the one that sent nothing: the board takes it and no other.
+    host.set_auto_tasks("bosco", true).await;
+    assert!(host.state.start_auto_task().await);
+    assert!(!host.state.start_auto_task().await);
+    assert_eq!(host.task_detail(&sent).await["state"], "cancelled");
+
+    let relaunch = format!("/api/v1/tasks/{sent}/relaunch");
+    let relaunched = host.send("POST", &relaunch, "", &headers).await;
+    assert_eq!(relaunched.status(), StatusCode::ACCEPTED);
+    let task = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let task = host.task_detail(&sent).await;
+            if task["state"] != "running" {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task.get("may_have_sent"), None, "{task}");
+    host.personas.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_owner_stop_refuses_a_running_task_without_a_local_handle() {
     let host = Host::new().await;

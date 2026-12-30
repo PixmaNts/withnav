@@ -85,7 +85,7 @@ function SessionRow({ s, kids, selected, selectedChild, onOpen, onOpenChild, onD
           <span className="agent">└ <Crew id={k.agent} /></span>
           <PermissionBadges yolo={k.yolo} unavailable={k.permissions_unavailable} />
           {k.bypass && <span className="bypass-badge">⚠ bypass</span>}
-          <span className="meta">{k.child_status ?? (k.live ? "running" : "")}</span>
+          <span className="meta">{[k.child_status ?? (k.live ? "running" : ""), k.model.split("/").pop()].filter(Boolean).join(" · ")}</span>
         </button>
       ))}
     </>

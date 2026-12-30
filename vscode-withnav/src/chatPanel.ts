@@ -19,7 +19,7 @@ const PAGE_COMMANDS = {
 const TABS_KEY = "withnav.openTabs";
 
 /** The routes of a conversation. Nothing else the page asks for is carried. */
-const ROUTES = /^\/v1\/(sessions|models|agents|commands)(\/|$)/;
+const ROUTES = /^\/v1\/(sessions|models|agents|commands|waiting)(\/|$)/;
 /** Stands for "the server the page thinks it talks to": an address of anything else is refused. */
 const PAGE_ORIGIN = "http://nav.invalid";
 

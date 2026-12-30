@@ -115,6 +115,13 @@ test("the host adds the token, and no message or markup given to the page holds 
   assert.match(page.webview.html, /default-src 'none';/);
 });
 
+test("the list's read of what waits for the Captain is carried", async (t) => {
+  const { info, server } = await served(t);
+  const page = open(server);
+  assert.equal((await page.call(1, "/v1/waiting")).type, "end");
+  assert.equal(info.seen.at(-1).url, "/v1/waiting");
+});
+
 test("an address outside nav or a route off the list is refused without a request", async (t) => {
   const { info, server } = await served(t);
   const page = open(server);

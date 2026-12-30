@@ -1,6 +1,7 @@
 // The saved conversations of the workspace: nav web's rows, searched, filtered and walked with the keyboard.
 
 import { useRef, useState, type KeyboardEvent } from "react";
+import { useWaiting } from "../api/queries";
 import type { SessionListEntry } from "../api/types";
 import { rootSessions, subagentsOf } from "../components/SessionActions";
 import { SessionRows } from "../components/SessionRows";
@@ -22,7 +23,9 @@ export function Sessions({ rows, markOf, current, onOpen, onDelete }: {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const search = useRef<HTMLInputElement>(null);
-  const mark = (s: SessionListEntry): Mark => markOf(s.id) ?? (s.live ? "live" : "done");
+  // A conversation without a tab may still wait for an authorisation: nav tells.
+  const waiting = new Set(useWaiting().data?.map((entry) => entry.session_id));
+  const mark = (s: SessionListEntry): Mark => markOf(s.id) ?? (waiting.has(s.id) ? "waiting" : s.live ? "live" : "done");
   const matches: Record<Filter, (s: SessionListEntry) => boolean> = {
     all: () => true,
     active: (s) => mark(s) === "running" || mark(s) === "live",

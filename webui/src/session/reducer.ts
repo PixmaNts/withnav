@@ -31,6 +31,8 @@ export type Question = {
   type: "question"; text: string; questionCallId?: string; choices?: AskChoices; answer?: AskAnswer; ignored?: boolean;
   /** Set for a `request_secret`: the card asks for a value instead of an answer. */
   secret?: SecretRequest; secretNote?: SecretNote; agent?: string | null;
+  /** The turn that waited on it was cancelled: nav no longer takes an answer. */
+  withdrawn?: true;
 };
 
 const TTLS: SecretTtl[] = ["1h", "24h", "session"];
@@ -402,6 +404,10 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       // `yielded` (waiting on the Captain) leaves the activity turn.end set.
       if (p.to === "running") next.activity = "running";
       else if (p.to === "idle") next.activity = next.activity === "stopped" ? "stopped" : "idle";
+      // Cancelling a turn that waited on a question says nothing else of the question.
+      if (p.reason === "cancelled") {
+        next.items = next.items.map((item) => (item.kind === "turn" ? { ...item, parts: item.parts.map((part) => (part.type === "question" && !part.answer ? { ...part, withdrawn: true as const } : part)) } : item));
+      }
       return next;
     case "agent.yield": {
       if (p.kind === "budget" || p.kind === "watchdog") {
@@ -704,7 +710,7 @@ export function openPermissions(view: SessionView): Permission[] {
 export function waitingSecret(view: SessionView): Question | undefined {
   for (const item of view.items) {
     if (item.kind !== "turn") continue;
-    for (const part of item.parts) if (part.type === "question" && part.secret && !part.secretNote) return part;
+    for (const part of item.parts) if (part.type === "question" && part.secret && !part.secretNote && !part.withdrawn) return part;
   }
   return undefined;
 }

@@ -83,6 +83,13 @@ function fakeNav() {
       agent: "build", model: "gateway/vendor/m-one", variant: null, live: !session.stopped, read_only: !!session.readOnly,
       resume_disabled_reason: null, ...session.row,
     })) });
+    // As nav: the permission requests the sessions wait on, whatever client looks at them.
+    if (url.pathname === "/v1/waiting") {
+      return json({ waiting: [...sessions].flatMap(([id, session]) => {
+        const open = session.events.filter((e) => e.kind === "permission.requested" && !session.events.some((r) => r.kind === "permission.resolved" && (r.payload as any).request_id === (e.payload as any).request_id));
+        return open.map((e) => ({ session_id: id, workspace: "/work", turn_id: "T", request_id: (e.payload as any).request_id, tool: "bash", summary: "ls" }));
+      }) });
+    }
     if (url.pathname === "/v1/models") return json({ models: [], default_agent: "build" });
     if (url.pathname === "/v1/agents") return json({ agents: [], default_agent: "build" });
     if (url.pathname === "/v1/commands") return json({ commands: [] });
@@ -653,4 +660,34 @@ it("says in the strip that the conversation on screen is in YOLO or lacks its pe
   await click(tab("Title B"));
   expect(strips().textContent).not.toContain("YOLO");
   expect(strips().textContent).toContain("Permission rules unavailable");
+});
+
+it("marks a hidden tab done once its question is withdrawn with the cancelled turn", async () => {
+  for (const [question_call_id, extra] of [["q", { choices: { multiple: false, options: [{ id: "a", label: "A" }] } }], ["s", { kind: "secret", details: { name: "KEY", label: "Key", reason: "to call" } }]] as const) {
+    await hiddenTab();
+    await emit("agent.yield", { turn_id: "T", question: "Which one?", question_call_id, ...extra });
+    await emit("turn.end", { turn_id: "T", outcome: "yielded" });
+    expect(mark("Title B")).toBe("Waiting for you");
+    // As nav ends a cancelled turn that waited: no answer, no resolution, only this.
+    await emit("agent.state", { actor_id: "agent:main", from: "yielded", to: "idle", reason: "cancelled" });
+    expect(mark("Title B")).toBe("Done");
+    act(() => root!.unmount());
+    document.body.innerHTML = "";
+    host.posted.length = 0;
+  }
+});
+
+it("keeps a conversation waiting for an authorisation in that filter once its tab is closed", async () => {
+  await listed();
+  await key(search(), "Enter");
+  await act(async () => nav.emit("C", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } }));
+  await click(button("Close Fix the basket"));
+  await toggleList();
+  await click([...list().querySelectorAll("[aria-pressed]")].find((chip) => chip.textContent!.startsWith("Waiting")));
+  expect(rowTitles()).toEqual(["Fix the basket"]);
+});
+
+it("names the model of a subagent's row", async () => {
+  await listed();
+  expect(list().querySelector(".sess.child")!.textContent).toContain("m-one");
 });

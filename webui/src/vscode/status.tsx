@@ -12,7 +12,7 @@ const LABELS: Record<Mark, string> = { waiting: "Waiting for you", error: "Error
 export function statusOf(view: SessionView, { busy, failed }: { busy: boolean; failed: boolean }): Status {
   const last = view.items.findLast((item) => item.kind === "turn" || item.kind === "captain");
   const turn = last?.kind === "turn" ? last : undefined;
-  const asked = turn?.parts.some((part) => part.type === "question" && !part.answer && !part.ignored && !part.secretNote);
+  const asked = turn?.parts.some((part) => part.type === "question" && !part.answer && !part.ignored && !part.secretNote && !part.withdrawn);
   // A pending authorisation counts as running for nav web; here it waits for the Captain.
   if (openPermissions(view).length || waitingSecret(view) || view.pause || asked) return "waiting";
   if (failed || turn?.status === "error") return "error";

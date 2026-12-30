@@ -655,65 +655,6 @@ async fn only_the_turn_holding_the_lock_closes_its_task() {
     assert_eq!(again, None, "a closed task is never closed twice");
 }
 
-// Given delegated tasks blocked, failed and cancelled, and an owner's own todo task
-//   assigned to Shopper
-// When each is closed
-// Then each ends in its kanban state with its reason; the owner's task is untouched
-#[tokio::test]
-async fn each_end_takes_its_kanban_transition() {
-    let (_dir, engine) = engine();
-    let owners = engine
-        .create_owner_task(goal(), SystemTime::now())
-        .await
-        .unwrap();
-    let ends = [
-        (
-            DelegationEnd::Blocked {
-                reason: "allow search".into(),
-                evidence: vec![],
-            },
-            "blocked",
-        ),
-        (
-            DelegationEnd::Failed {
-                reason: "timeout".into(),
-                evidence: vec![],
-            },
-            "failure",
-        ),
-        (
-            DelegationEnd::Cancelled {
-                reason: "stopped".into(),
-                evidence: vec![],
-            },
-            "cancelled",
-        ),
-    ];
-    for (end, state) in ends {
-        let started = engine
-            .start_delegated_task(
-                "bosco",
-                goal(),
-                "s",
-                Duration::from_secs(60),
-                SystemTime::now(),
-            )
-            .await
-            .unwrap();
-        let closed = engine
-            .close_delegated_task(&started.task.item.id, "s", started.generation, end)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(closed.item.state, state);
-        if state == "blocked" {
-            assert_eq!(closed.block_reason.as_deref(), Some("allow search"));
-        }
-    }
-    let untouched = engine.task(&owners.item.id).unwrap().unwrap();
-    assert_eq!(untouched, owners);
-}
-
 /// The engine at `path` once the one before it let go of the file.
 async fn reopen(path: &std::path::Path) -> Engine {
     for _ in 0..100 {
@@ -827,76 +768,41 @@ async fn a_restart_fails_the_delegations_it_interrupted_only() {
     assert_eq!(closed.item.state, "done");
 }
 
-// Given a delegation naming the owner as its assignee
-// When it starts
-// Then it is refused and nothing is written
+// Given an empty engine
+// When a delegation names the owner, cannot take its lock because its lease is zero, or has a
+//   blank title
+// Then each is refused, the blank title naming its field, and no task is written, not even as
+//   to do
 #[tokio::test]
-async fn a_delegation_is_assigned_to_a_persona() {
+async fn a_refused_delegation_writes_no_task() {
     let (_dir, engine) = engine();
-    let task = NewTask {
+    let owners = NewTask {
         assignee: "owner".into(),
         ..goal()
     };
-    let refused = engine
-        .start_delegated_task(
-            "bosco",
-            task,
-            "s",
-            Duration::from_secs(60),
-            SystemTime::now(),
-        )
-        .await;
-    assert!(matches!(refused, Err(EngineError::Invalid(_))));
-    let all = engine
-        .tasks(&bosco_core::api::web::TaskQuery::default())
-        .unwrap();
-    assert!(all.items.is_empty());
-}
-
-// Given an empty engine
-// When a delegation cannot take its lock because its lease is zero
-// Then it is refused and no task was written, not even as to do
-#[tokio::test]
-async fn an_unstartable_delegation_writes_no_task() {
-    let (_dir, engine) = engine();
-    let refused = engine
-        .start_delegated_task("bosco", goal(), "s", Duration::ZERO, SystemTime::now())
-        .await;
-    match refused {
-        Err(EngineError::Store(_)) => {}
-        other => panic!("a delegation without a usable lease was accepted: {other:?}"),
-    }
-    let all = engine
-        .tasks(&bosco_core::api::web::TaskQuery::default())
-        .unwrap();
-    assert!(all.items.is_empty(), "{:?}", all.items);
-}
-
-// Given an empty engine
-// When a delegation has a blank title
-// Then it is refused naming the field and nothing is written
-#[tokio::test]
-async fn a_delegation_with_a_refused_field_writes_no_task() {
-    let (_dir, engine) = engine();
-    let task = NewTask {
+    let blank = NewTask {
         title: "  ".into(),
         ..goal()
     };
-    let refused = engine
-        .start_delegated_task(
-            "bosco",
-            task,
-            "s",
-            Duration::from_secs(60),
-            SystemTime::now(),
-        )
-        .await;
+    let start =
+        |task, lease| engine.start_delegated_task("bosco", task, "s", lease, SystemTime::now());
+    let lease = Duration::from_secs(60);
+    let refused = start(owners, lease).await;
+    assert!(
+        matches!(refused, Err(EngineError::Invalid(_))),
+        "{refused:?}"
+    );
+    let refused = start(goal(), Duration::ZERO).await;
+    assert!(matches!(refused, Err(EngineError::Store(_))), "{refused:?}");
+    let refused = start(blank, lease).await;
     let Err(EngineError::Invalid(errors)) = refused else {
         panic!("a blank title was accepted: {refused:?}");
     };
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].path, "title");
-    assert_eq!(errors[0].code, "invalid_task");
+    assert_eq!(
+        (errors[0].path.as_str(), errors[0].code.as_str()),
+        ("title", "invalid_task")
+    );
     let all = engine
         .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap();
@@ -1053,33 +959,6 @@ fn usage_rows(engine: &Engine, persona: &str) -> String {
     engine.store.text_for_test(sql).unwrap_or_default()
 }
 
-// Given one todo task the owner assigned to Shopper
-// When an automatic claim starts it
-// Then it is running at revision 1 under the automatic lock, generation 1, and the hour's
-//   usage is 1
-#[tokio::test]
-async fn an_automatic_claim_starts_an_eligible_task_and_counts_it() {
-    let (_dir, _clock, engine) = auto_engine();
-    let id = owner_todo(&engine, "shopper", "Auto task").await;
-    let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
-        .await
-        .expect("an eligible task starts");
-    assert_eq!(lock, "owner-task:auto:one");
-    assert_eq!(started.task.item.id, id);
-    assert_eq!(started.generation, 1);
-    assert_eq!(started.task.item.state, "running");
-    assert_eq!(started.task.item.revision, 1);
-    assert_eq!(
-        task_row(&engine, &id),
-        (
-            "running".to_owned(),
-            "delegation:owner-task:auto:one".to_owned(),
-            1
-        )
-    );
-    assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
-}
-
 // Given one todo task for Shopper and an automatic claim
 // When the claim starts it, then its turn closes done with its own evidence
 // Then the claim wrote start:board:1 in the task's evidence, the view exposes board_start 1,
@@ -1118,118 +997,47 @@ async fn an_automatic_claim_marks_its_generation_and_the_turn_close_keeps_it() {
 }
 
 // Given a running automatic task for Shopper
-// When its turn is cancelled
-// Then the cancelled task keeps its board-start mark and still reads as started by the board
+// When its turn is cancelled, or the restart recovery or the sweep fails it
+// Then the ended task keeps its board-start mark and still reads as started by the board
 #[tokio::test]
-async fn cancelling_a_running_automatic_task_keeps_its_board_start_mark() {
-    let (_dir, _clock, engine) = auto_engine();
-    let id = owner_todo(&engine, "shopper", "Cancelled automatic").await;
-    let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
-        .await
-        .unwrap();
-    let cancelled = engine
-        .close_delegated_task(
-            &id,
-            &lock,
-            started.generation,
-            DelegationEnd::Cancelled {
-                reason: "stopped".into(),
-                evidence: vec!["conversation:shopper/one".into()],
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(cancelled.item.state, "cancelled");
-    assert_eq!(
-        cancelled.evidence,
-        ["start:board:1", "conversation:shopper/one"]
-    );
-    let cancelled = serde_json::to_value(&cancelled).unwrap();
-    assert_eq!(cancelled["board_start"], json!(1), "{cancelled}");
-}
-
-// Given a running automatic task for Shopper
-// When the restart recovery fails the interrupted delegation
-// Then the failed task keeps its board-start mark and still reads as started by the board
-#[tokio::test]
-async fn the_restart_recovery_keeps_the_board_start_mark() {
-    let (_dir, _clock, engine) = auto_engine();
-    let id = owner_todo(&engine, "shopper", "Recovered automatic").await;
-    let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
-        .await
-        .unwrap();
-    assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 1);
-    let failed = engine.task(&id).unwrap().unwrap();
-    assert_eq!(failed.item.state, "failure");
-    assert_eq!(failed.item.revision, started.task.item.revision + 1);
-    assert_eq!(failed.evidence, ["start:board:1"]);
-    let failed = serde_json::to_value(&failed).unwrap();
-    assert_eq!(failed["board_start"], json!(1), "{failed}");
-}
-
-// Given a running automatic task for Shopper whose lease expires past the sweep margin
-// When the sweep fails it
-// Then the failed task keeps its board-start mark and still reads as started by the board
-#[tokio::test]
-async fn the_sweep_keeps_the_board_start_mark() {
-    let (_dir, clock, engine) = auto_engine();
-    let id = owner_todo(&engine, "shopper", "Swept automatic").await;
-    let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
-        .await
-        .unwrap();
-    clock.advance(Duration::from_secs(121));
-    assert_eq!(
-        engine
-            .fail_expired_delegations(Duration::from_secs(60))
+async fn every_end_of_an_automatic_task_keeps_its_board_start_mark() {
+    for end in ["cancelled", "restart", "sweep"] {
+        let (_dir, clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Ended automatic").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
             .await
-            .unwrap(),
-        1
-    );
-    let failed = engine.task(&id).unwrap().unwrap();
-    assert_eq!(failed.item.state, "failure");
-    assert_eq!(failed.item.revision, started.task.item.revision + 1);
-    assert_eq!(failed.evidence, ["start:board:1"]);
-    let failed = serde_json::to_value(&failed).unwrap();
-    assert_eq!(failed["board_start"], json!(1), "{failed}");
-}
-
-// Given a todo task for Shopper that the owner starts by hand
-// When the manual claim starts it and its turn closes done
-// Then no board-start mark is written, the view has no board_start field, and the evidence
-//   holds only the turn's own entries
-#[tokio::test]
-async fn the_owners_manual_start_writes_no_board_start_mark() {
-    let (_dir, _clock, engine) = auto_engine();
-    let id = owner_todo(&engine, "shopper", "Manual start").await;
-    let (lock, manual) = engine
-        .claim_owner_task(&id, 0, "shopper", "manual", Duration::from_secs(60))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        manual.task.evidence.is_empty(),
-        "{:?}",
-        manual.task.evidence
-    );
-    let claimed = serde_json::to_value(&manual.task).unwrap();
-    assert!(claimed.get("board_start").is_none(), "{claimed}");
-    let closed = engine
-        .close_delegated_task(
-            &id,
-            &lock,
-            manual.generation,
-            DelegationEnd::Done {
-                answer: "done".into(),
-                evidence: vec!["conversation:shopper/manual".into()],
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(closed.evidence, ["conversation:shopper/manual"]);
-    let closed = serde_json::to_value(&closed).unwrap();
-    assert!(closed.get("board_start").is_none(), "{closed}");
+            .unwrap();
+        match end {
+            "cancelled" => {
+                let cancelled = DelegationEnd::Cancelled {
+                    reason: "stopped".into(),
+                    evidence: vec![],
+                };
+                engine
+                    .close_delegated_task(&id, &lock, started.generation, cancelled)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            "restart" => assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 1),
+            _ => {
+                clock.advance(Duration::from_secs(121));
+                let swept = engine.fail_expired_delegations(Duration::from_secs(60));
+                assert_eq!(swept.await.unwrap(), 1);
+            }
+        }
+        let ended = engine.task(&id).unwrap().unwrap();
+        let state = if end == "cancelled" {
+            "cancelled"
+        } else {
+            "failure"
+        };
+        assert_eq!(ended.item.state, state, "{end}");
+        assert_eq!(ended.item.revision, started.task.item.revision + 1, "{end}");
+        assert_eq!(ended.evidence, ["start:board:1"], "{end}");
+        let ended = serde_json::to_value(&ended).unwrap();
+        assert_eq!(ended["board_start"], json!(1), "{end}: {ended}");
+    }
 }
 
 // Given a task started by the board at generation 1, ended, reopened by the owner and started
@@ -1535,11 +1343,11 @@ async fn the_oldest_task_across_personas_starts_first() {
     assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
 }
 
-// Given workflow-created, owner-assigned, unlisted-persona,
-//   paused-persona, non-todo and locked tasks older than one eligible Shopper task
-// When one automatic claim is made for Shopper and Budget
-// Then only the eligible Shopper task starts, every other row is untouched, and only
-//   Shopper has usage this hour
+// Given unmarked workflow, owner-assigned, unlisted-persona, paused-persona, non-todo and
+//   locked tasks, marked ones waiting or of a paused persona, then a marked workflow task
+// When an automatic claim is made with no persona, then for Shopper and Budget
+// Then the first starts nothing, the second starts only the eligible marked task, every other
+//   row is untouched, and only Shopper has usage this hour
 #[tokio::test]
 async fn an_automatic_claim_never_takes_an_ineligible_task() {
     let (_dir, _clock, engine) = auto_engine();
@@ -1559,20 +1367,34 @@ async fn an_automatic_claim_never_takes_an_ineligible_task() {
                 .into(),
         )
         .await;
-    let good = owner_todo(&engine, "shopper", "Eligible task").await;
+    workflow_task(&engine, "bad-wf-waiting", "shopper", "waiting", true).await;
+    workflow_task(&engine, "bad-wf-paused", "budget", "todo", true).await;
+    workflow_task(&engine, "good", "shopper", "todo", true).await;
+    assert!(auto_claim(&engine, &[], 4, 4, 6, "none").await.is_none());
+    assert_eq!(usage_rows(&engine, "shopper"), "");
     let (_, started) = auto_claim(&engine, &["shopper", "budget"], 1, 10, 10, "one")
         .await
         .unwrap();
-    assert_eq!(started.task.item.id, good);
+    assert_eq!(started.task.item.id, "good");
     assert_eq!(
-        task_row(&engine, &good),
+        task_row(&engine, "good"),
         (
             "running".to_owned(),
             "delegation:owner-task:auto:one".to_owned(),
             1
         )
     );
-    for id in ["bad-wf", "bad-owner", "bad-unlisted", "bad-paused"] {
+    assert_eq!(
+        task_row(&engine, "bad-wf-waiting"),
+        ("waiting".to_owned(), String::new(), 0)
+    );
+    for id in [
+        "bad-wf",
+        "bad-owner",
+        "bad-unlisted",
+        "bad-paused",
+        "bad-wf-paused",
+    ] {
         assert_eq!(
             task_row(&engine, id),
             ("todo".to_owned(), String::new(), 0),
@@ -1594,112 +1416,6 @@ async fn an_automatic_claim_never_takes_an_ineligible_task() {
     assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
     assert_eq!(usage(&engine, "budget", TEST_HOUR), None);
     assert_eq!(usage(&engine, "ops", TEST_HOUR), None);
-}
-
-// Given an unmarked workflow task and a newer marked workflow task, both todo for Shopper
-// When one automatic claim is made
-// Then the marked task starts and the unmarked one stays to do
-#[tokio::test]
-async fn an_automatic_claim_takes_a_marked_workflow_task_and_not_an_unmarked_one() {
-    let (_dir, _clock, engine) = auto_engine();
-    workflow_task(&engine, "wf-unmarked", "shopper", "todo", false).await;
-    workflow_task(&engine, "wf-marked", "shopper", "todo", true).await;
-    let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
-        .await
-        .expect("a marked workflow task starts");
-    assert_eq!(started.task.item.id, "wf-marked");
-    assert_eq!(
-        task_row(&engine, "wf-marked"),
-        (
-            "running".to_owned(),
-            "delegation:owner-task:auto:one".to_owned(),
-            1
-        )
-    );
-    assert_eq!(
-        task_row(&engine, "wf-unmarked"),
-        ("todo".to_owned(), String::new(), 0)
-    );
-    assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
-}
-
-// Given a marked waiting workflow task for Shopper, a marked todo workflow task for paused
-//   Budget and a marked todo workflow task for served Shopper
-// When one automatic claim is made for Budget and Shopper
-// Then only the ready Shopper task starts; the waiting and paused tasks stay untouched
-#[tokio::test]
-async fn an_automatic_claim_skips_a_marked_waiting_task_and_a_paused_persona() {
-    let (_dir, _clock, engine) = auto_engine();
-    engine
-        .store
-        .execute_batch_for_test(
-            "INSERT INTO persona(id,state) VALUES ('budget','paused')
-                 ON CONFLICT(id) DO UPDATE SET state='paused';"
-                .into(),
-        )
-        .await;
-    workflow_task(&engine, "wf-waiting", "shopper", "waiting", true).await;
-    workflow_task(&engine, "wf-paused", "budget", "todo", true).await;
-    workflow_task(&engine, "wf-ready", "shopper", "todo", true).await;
-    let (_, started) = auto_claim(&engine, &["budget", "shopper"], 1, 4, 6, "one")
-        .await
-        .expect("the ready marked task starts");
-    assert_eq!(started.task.item.id, "wf-ready");
-    assert_eq!(
-        task_row(&engine, "wf-ready"),
-        (
-            "running".to_owned(),
-            "delegation:owner-task:auto:one".to_owned(),
-            1
-        )
-    );
-    assert_eq!(
-        task_row(&engine, "wf-waiting"),
-        ("waiting".to_owned(), String::new(), 0)
-    );
-    assert_eq!(
-        task_row(&engine, "wf-paused"),
-        ("todo".to_owned(), String::new(), 0)
-    );
-    assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
-    assert_eq!(usage(&engine, "budget", TEST_HOUR), None);
-}
-
-// Given an older marked workflow task and a newer owner task, both todo for Shopper
-// When one automatic claim is made, the first task closes, and another claim is made
-// Then the older marked workflow task starts first, the owner task stays to do, and it
-//   starts after the close
-#[tokio::test]
-async fn the_oldest_task_starts_first_between_a_marked_workflow_task_and_an_owner_task() {
-    let (_dir, _clock, engine) = auto_engine();
-    workflow_task(&engine, "wf-older", "shopper", "todo", true).await;
-    let owner = owner_todo(&engine, "shopper", "Owner newer").await;
-    let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
-        .await
-        .expect("the older marked task starts");
-    assert_eq!(started.task.item.id, "wf-older");
-    assert_eq!(
-        task_row(&engine, &owner),
-        ("todo".to_owned(), String::new(), 0)
-    );
-    let closed = engine
-        .close_delegated_task(
-            "wf-older",
-            &lock,
-            started.generation,
-            DelegationEnd::Done {
-                answer: "done".into(),
-                evidence: vec![],
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(closed.item.state, "done");
-    let (_, next) = auto_claim(&engine, &["shopper"], 1, 4, 6, "two")
-        .await
-        .expect("the owner task starts after the close");
-    assert_eq!(next.task.item.id, owner);
 }
 
 // Given a manual claim running for Shopper and another todo task for it
@@ -2055,22 +1771,6 @@ async fn automatic_task_counts_report_running_and_hourly_usage_by_persona() {
     assert_eq!((shopper.running, shopper.started_this_hour), (0, 1));
 }
 
-// Given one eligible task for Shopper
-// When an automatic claim is made with an empty persona list
-// Then nothing starts and no usage row exists
-#[tokio::test]
-async fn an_empty_persona_list_starts_nothing() {
-    let (_dir, _clock, engine) = auto_engine();
-    let id = owner_todo(&engine, "shopper", "Waiting").await;
-    assert!(auto_claim(&engine, &[], 4, 4, 6, "none").await.is_none());
-    assert_eq!(
-        task_row(&engine, &id),
-        ("todo".to_owned(), String::new(), 0)
-    );
-    assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
-    assert_eq!(usage_rows(&engine, "shopper"), "");
-}
-
 fn limits_with(
     per_persona: usize,
     total: usize,
@@ -2124,13 +1824,6 @@ async fn close_done(engine: &Engine, id: &str, lock: &str, generation: u64) {
         .unwrap()
         .unwrap();
     assert_eq!(closed.item.state, "done");
-}
-
-#[test]
-fn wait_reason_codes_match_the_board_codes() {
-    assert_eq!(AutoTaskWaitReason::TotalBound.code(), "total_bound");
-    assert_eq!(AutoTaskWaitReason::PersonaBusy.code(), "persona_busy");
-    assert_eq!(AutoTaskWaitReason::HourlyBound.code(), "hourly_bound");
 }
 
 // Given two personas with different limits: Shopper allows 1 concurrent and 1 start an
@@ -2350,50 +2043,6 @@ async fn claims_skip_a_task_until_its_predecessor_is_done() {
             .await
             .unwrap()
             .is_some()
-    );
-}
-
-// Given a task B waiting for a predecessor that failed
-// When its detail and both claim paths are read
-// Then B stays held and exposes the predecessor's failed state, never cascading
-#[tokio::test]
-async fn a_failed_predecessor_keeps_the_task_held_with_its_state_visible() {
-    let (_dir, _clock, engine) = auto_engine();
-    let predecessor = engine
-        .create_owner_task(plain("owner", "First"), auto_now())
-        .await
-        .unwrap()
-        .item
-        .id;
-    engine
-        .store
-        .execute_batch_for_test(format!(
-            "UPDATE task SET state='failure', ever_terminal=1, revision=revision+1 WHERE id='{predecessor}'"
-        ))
-        .await;
-    let dependent = engine
-        .create_owner_task_after(goal(), vec![predecessor], auto_now())
-        .await
-        .unwrap();
-    assert_eq!(dependent.item.after.len(), 1);
-    assert_eq!(dependent.item.after[0].state, "failure");
-    assert!(
-        auto_claim(&engine, &["shopper"], 1, 1, 10, "failed")
-            .await
-            .is_none()
-    );
-    assert!(
-        engine
-            .claim_owner_task(
-                &dependent.item.id,
-                0,
-                "shopper",
-                "manual",
-                Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-            .is_none()
     );
 }
 

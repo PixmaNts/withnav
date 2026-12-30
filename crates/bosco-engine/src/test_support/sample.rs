@@ -10,16 +10,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bosco_core::kanban::{Assignee, Creator};
 use bosco_core::time::instant;
-use rusqlite::{Transaction, params};
+use rusqlite::params;
 use serde_json::{Value, json};
 
-use crate::admission::ParsedEvent;
 use crate::engine::EngineError;
 use crate::kanban::CreateTask;
 use crate::notes::SOURCE;
 use crate::ports::clock::{Clock, Wait};
 use crate::store::Store;
-use crate::store::admission::{Policy, SourceProof};
+use crate::store::admission::{self, Event};
 use crate::store::definitions::StoredDefinition;
 use crate::workers::drive::{self, BeforeFinish};
 
@@ -31,7 +30,15 @@ pub const INVOICE_LABEL: &str = "facture d’exemple (synthétique)";
 pub const WORKFLOWS: [&str; 2] = ["demo-releve-matin", "demo-releve-weekend"];
 
 /// A meter reading taken on Monday 2026-12-07 at 09:30 in Paris.
-const READING: &str = r#"{"id":"demo-reading-2026-12-07","kind":"demo.reading@1","occurred":"2026-12-07T08:30:00Z","payload":{"demo":true,"meter":"compteur EDF","kwh":4213}}"#;
+fn reading() -> Event {
+    Event {
+        source: SOURCE.into(),
+        id: "demo-reading-2026-12-07".into(),
+        kind: "demo.reading".into(),
+        occurred: "2026-12-07T08:30:00Z".into(),
+        payload: json!({"demo": true, "meter": "compteur EDF", "kwh": 4213}),
+    }
+}
 
 /// What one seeding added.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -51,7 +58,7 @@ pub struct SampleInvoice {
 }
 
 impl SampleInvoice {
-    pub(crate) fn event(&self) -> Vec<u8> {
+    pub(crate) fn event(&self) -> Event {
         let Self {
             reference,
             supplier,
@@ -62,15 +69,14 @@ impl SampleInvoice {
             amount_cents / 100,
             amount_cents % 100
         );
-        json!({
-            "id": format!("demo-invoice:{reference}"),
-            "kind": "demo.invoice@1",
-            "occurred": "2026-12-01T00:00:00Z",
-            "payload": {"reference": reference, "supplier": supplier, "amount_cents": amount_cents,
-                "issued_on": "2026-12-01", "subject": subject, "synthetic": true}
-        })
-        .to_string()
-        .into_bytes()
+        Event {
+            source: SOURCE.into(),
+            id: format!("demo-invoice:{reference}"),
+            kind: "demo.invoice".into(),
+            occurred: "2026-12-01T00:00:00Z".into(),
+            payload: json!({"reference": reference, "supplier": supplier, "amount_cents": amount_cents,
+                "issued_on": "2026-12-01", "subject": subject, "synthetic": true}),
+        }
     }
 }
 
@@ -85,7 +91,6 @@ pub enum Submitted {
         admission_id: i64,
         runs_finished: u64,
     },
-    Conflict,
 }
 
 /// A reading workflow: one `output` step whose expression reads only the event's time.
@@ -145,17 +150,15 @@ async fn seed_store(
         ..Report::default()
     };
     let clock: Arc<dyn Clock> = Arc::new(SeedClock(now));
-    let admitted = store
-        .admit_sample(parsed(READING.as_bytes())?, clock.clone())
+    let (_, already) = store
+        .admit_sample(reading(), instant::since_epoch_ms(now).unwrap())
         .await?;
-    if let bosco_core::input::Admission::Admitted { .. } = admitted {
-        report.events_admitted = 1;
-    }
+    report.events_admitted = usize::from(!already);
     report.runs_finished = drive::drain(
         store,
         clock,
         Default::default(),
-        &drive::EVENT_SOURCES,
+        &[SOURCE],
         before_finish,
         None,
     )
@@ -255,27 +258,6 @@ impl Clock for SeedClock {
     }
 }
 
-pub(crate) fn parsed(event: &[u8]) -> Result<ParsedEvent, EngineError> {
-    ParsedEvent::parse(event).map_err(|_| EngineError::Store("a sample event did not parse".into()))
-}
-
-struct SamplePolicy;
-
-impl Policy for SamplePolicy {
-    fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.is_internal(SOURCE))
-    }
-    fn accepts_new(
-        &self,
-        _: &Transaction<'_>,
-        _: &str,
-        _: &ParsedEvent,
-        _: i64,
-    ) -> rusqlite::Result<Vec<String>> {
-        Ok(vec![])
-    }
-}
-
 impl Store {
     /// The source, both event kinds and `definitions` enabled at version 1, each subscribed to
     /// the reading; returns how many workflows it created.
@@ -312,10 +294,6 @@ impl Store {
             })
             .collect();
         self.write(move |tx| {
-            tx.execute(
-                "INSERT INTO source(id,kind) VALUES (?1,'owner') ON CONFLICT(id) DO NOTHING",
-                [SOURCE],
-            )?;
             for kind in [&reading, &invoice] {
                 tx.execute(
                     "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
@@ -350,15 +328,20 @@ impl Store {
         .await
     }
 
+    /// The admission of `event` for every workflow subscribed to it, and whether it was already
+    /// stored.
     pub(crate) async fn admit_sample(
         &self,
-        event: ParsedEvent,
-        clock: Arc<dyn Clock>,
-    ) -> Result<bosco_core::input::Admission<String>, EngineError> {
-        let proof = SourceProof::internal(SOURCE);
-        Ok(self
-            .admit_one(proof, event, clock, Arc::new(SamplePolicy))
-            .await?)
+        event: Event,
+        now: i64,
+    ) -> Result<(i64, bool), crate::store::StoreError> {
+        self.write(move |tx| {
+            if let Some((id, _)) = admission::already_stored(tx, &event)? {
+                return Ok((id, true));
+            }
+            admission::store_for_subscribers(tx, &event, now).map(|id| (id, false))
+        })
+        .await
     }
 }
 

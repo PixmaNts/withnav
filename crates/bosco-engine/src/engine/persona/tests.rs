@@ -281,8 +281,8 @@ async fn a_resume_releases_only_the_runs_its_pause_held() {
     .await;
     let held = |n: i64, received: i64| {
         format!(
-            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
-               VALUES ({n},'src','e{n}','k',1,'external','2026-12-09T09:00:00Z',{received},{n},'h{n}');
+            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+               VALUES ({n},'src','e{n}','k',1,'2026-12-09T09:00:00Z',{received},{n},'h{n}');
              INSERT INTO run(id,event_admission_id,workflow_id,state,admission_sequence)
                VALUES ('r{n}',{n},'wake','held',{n});"
         )
@@ -307,10 +307,7 @@ async fn a_resume_releases_only_the_runs_its_pause_held() {
         .await;
     assert_eq!(
         engine.resume_persona("shopper").await.unwrap(),
-        PersonaResumed {
-            released_runs: 1,
-            sources: vec!["src".into()]
-        }
+        PersonaResumed { released_runs: 1 }
     );
     assert_eq!(
         text(

@@ -2,8 +2,8 @@
 //! demonstration invoice, an owner's note, a clock, a finished task, a called workflow,
 //! an HTTP source): [`drain`] claims the queued runs of the sources it is given, several at once
 //! but one per workflow, and [`drive`] takes each from its stored position until it ends or waits.
-//! The engine drains at startup and after an admission; each worker that wakes runs drains those of
-//! its own source.
+//! The engine drains at startup, after an owner's note, and whenever a run may go on
+//! ([`crate::engine::Engine::run_workers`]).
 //!
 //! Every step goes through the store under the run's claim. Its result, its declared outputs, its
 //! task and the run's next position commit together (a tool call is recorded before it is sent,
@@ -74,20 +74,6 @@ pub(crate) const SOURCES: [&str; 4] = [
     crate::owner_done::SOURCE,
 ];
 
-/// The sources an owner's note is followed by a drain of: never the clock's or the owner
-/// completions', whose runs their own workers drive.
-pub(crate) const EVENT_SOURCES: [&str; 1] = [crate::notes::SOURCE];
-
-/// The persona calls' source alone: their runs are driven by the host's event-run loop, never by
-/// the drain that follows a note.
-pub(crate) const CALL_SOURCES: [&str; 1] = [crate::store::calls::SOURCE];
-
-/// The clock worker's source alone.
-pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
-
-/// The owner-completion worker's source alone.
-pub(crate) const OWNER_DONE_SOURCES: [&str; 1] = [crate::owner_done::SOURCE];
-
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would
 /// (crash tests).
@@ -149,42 +135,11 @@ pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
     ports: HostPorts,
-    sources: &'static [&'static str],
+    sources: &[&str],
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
-    let ids: Vec<String> = sources.iter().map(|source| (*source).to_owned()).collect();
-    drain_ids(store, clock, ports, ids, before_finish, before_step).await
-}
-
-/// Drive the queued runs of one installed source whose id is dynamic (an HTTP input source).
-pub(crate) async fn drain_source(
-    store: &Store,
-    clock: Arc<dyn Clock>,
-    ports: HostPorts,
-    source_id: String,
-    before_finish: Option<&BeforeFinish>,
-    before_step: Option<&BeforeStep>,
-) -> Result<u64, EngineError> {
-    drain_ids(
-        store,
-        clock,
-        ports,
-        vec![source_id],
-        before_finish,
-        before_step,
-    )
-    .await
-}
-
-async fn drain_ids(
-    store: &Store,
-    clock: Arc<dyn Clock>,
-    ports: HostPorts,
-    sources: Vec<String>,
-    before_finish: Option<&BeforeFinish>,
-    before_step: Option<&BeforeStep>,
-) -> Result<u64, EngineError> {
+    let sources: Vec<String> = sources.iter().map(|source| (*source).to_owned()).collect();
     // An expired ask question counts as a refusal: mark it so and requeue its run, so a run that
     // waited for an owner who never answered resumes on its own route, without the owner.
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;

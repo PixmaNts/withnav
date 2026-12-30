@@ -97,7 +97,7 @@ impl Engine {
             outcome,
             CallOutcome::Admitted { .. } | CallOutcome::Duplicate { .. }
         ) {
-            self.calls.notify_one();
+            self.store.runs_changed.notify_one();
         }
         Ok(match outcome {
             CallOutcome::Admitted { run_id } => WorkflowCall::Admitted { run_id },

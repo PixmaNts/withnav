@@ -26,13 +26,12 @@ impl Engine {
                     .ok()
             })
             .ok_or_else(|| EngineError::Store("the clock is out of range".into()))?;
-        self.install_clock().await?;
-        let (started, _) = self
+        let started = self
             .store
-            .admit_by_hand(workflow.to_owned(), occurred, now, self.clock.clone())
+            .admit_by_hand(workflow.to_owned(), occurred, now)
             .await?;
         if matches!(started, HandStart::Started(_)) {
-            self.clock_drive.notify_one();
+            self.store.runs_changed.notify_one();
         }
         Ok(started)
     }

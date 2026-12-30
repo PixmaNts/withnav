@@ -11,8 +11,9 @@
 //! transition happened; its time (`now` in the workflow's expressions) is the transition's.
 
 use crate::ids::owner_done_event;
-use serde_json::{Value, json};
+use serde_json::json;
 
+use crate::store::admission::Event;
 use crate::store::definitions::{StoredDefinition, payload_less_kind};
 
 pub const KIND: &str = "kanban.owner_done";
@@ -28,13 +29,13 @@ pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
 }
 
 /// The event the owner's finishing of `task`, leaving it at `revision`, becomes at `occurred`
-/// (RFC 3339), as envelope JSON bytes: identity and time only.
-pub(crate) fn event(task: &str, revision: u64, occurred: &str) -> Vec<u8> {
-    let envelope: Value = json!({
-        "id": owner_done_event(task, revision),
-        "kind": format!("{KIND}@{KIND_VERSION}"),
-        "occurred": occurred,
-        "payload": {}
-    });
-    envelope.to_string().into_bytes()
+/// (RFC 3339): identity and time only.
+pub(crate) fn event(task: &str, revision: u64, occurred: String) -> Event {
+    Event {
+        source: SOURCE.into(),
+        id: owner_done_event(task, revision),
+        kind: KIND.into(),
+        occurred,
+        payload: json!({}),
+    }
 }

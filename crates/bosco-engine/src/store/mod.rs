@@ -101,7 +101,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 57;
+pub const SCHEMA_VERSION: i64 = 58;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;
@@ -156,7 +156,8 @@ struct Metrics {
 
 #[derive(Clone)]
 pub(crate) struct Store {
-    pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
+    /// Woken when a run may have become ready to go on, so the run worker looks again.
+    pub(crate) runs_changed: Arc<tokio::sync::Notify>,
     path: Arc<PathBuf>,
     sender: mpsc::Sender<Job>,
     /// Write jobs accepted into the writer's queue, so a test can wait until one is queued.
@@ -186,7 +187,7 @@ impl Store {
         let (sender, receiver) = mpsc::channel::<Job>(1);
         drop(receiver);
         Ok(Self {
-            schedule_changed: Arc::default(),
+            runs_changed: Arc::default(),
             path: Arc::new(PathBuf::from(":memory:")),
             sender,
             #[cfg(test)]
@@ -208,7 +209,8 @@ impl Store {
         // writer's transactions (a seeding command beside a running server, two servers),
         // so every opener first takes an exclusive lock that lives as long as the writer.
         let lock = lock_writer(&path)?;
-        let connection = open_writer(&path)?;
+        let mut connection = open_writer(&path)?;
+        admission::install_own_sources(&mut connection)?;
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 
@@ -248,7 +250,7 @@ impl Store {
             })
             .map_err(StoreError::Thread)?;
         Ok(Self {
-            schedule_changed: Arc::default(),
+            runs_changed: Arc::default(),
             path: Arc::new(path),
             sender,
             #[cfg(test)]

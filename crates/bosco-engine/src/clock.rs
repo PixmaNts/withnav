@@ -21,6 +21,7 @@ use bosco_core::time::instant;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+use crate::store::admission::Event;
 use crate::store::definitions::{StoredDefinition, payload_less_kind};
 
 pub(crate) const ONCE_KIND: &str = "clock.once";
@@ -111,25 +112,20 @@ impl Timing {
         }
     }
 
-    /// The event `workflow`'s version `version` becomes at `occurrence`, as envelope JSON bytes.
-    pub(crate) fn event(
-        &self,
-        workflow: &str,
-        version: i64,
-        occurrence: OffsetDateTime,
-    ) -> Vec<u8> {
+    /// The event `workflow`'s version `version` becomes at `occurrence`.
+    pub(crate) fn event(&self, workflow: &str, version: i64, occurrence: OffsetDateTime) -> Event {
         let occurred = self.occurred(occurrence);
         let id = match self {
             Self::Once { .. } => once_event(workflow, version),
             Self::Recurring(_) => format!("{}{occurred}", cron_prefix(workflow, version)),
         };
-        let envelope = json!({
-            "id": id,
-            "kind": format!("{}@{KIND_VERSION}", self.kind()),
-            "occurred": occurred,
-            "payload": {}
-        });
-        envelope.to_string().into_bytes()
+        Event {
+            source: SOURCE.into(),
+            id,
+            kind: self.kind().into(),
+            occurred,
+            payload: json!({}),
+        }
     }
 }
 
@@ -137,9 +133,8 @@ impl Timing {
 /// occurrences.
 pub(crate) fn occurrence_of(id: &str, workflow: &str, version: i64) -> Option<OffsetDateTime> {
     let text = id.strip_prefix(&cron_prefix(workflow, version))?;
-    // The same reading the event is admitted by, and the id's own form: a longer or shorter
-    // spelling of an instant is not one of ours.
-    let instant = bosco_core::input::event_time(text)?;
+    // The id's own form: a longer or shorter spelling of an instant is not one of ours.
+    let instant = instant::parse(text)?;
     (occurrence_text(instant) == text).then_some(instant)
 }
 
@@ -288,10 +283,10 @@ mod tests {
         .unwrap();
         let schedule = Schedule::parse("0 14 * * *", "Europe/Paris", None).unwrap();
         let timing = Timing::Recurring(schedule);
-        let envelope: Value = serde_json::from_slice(&timing.event("matin", 2, at)).unwrap();
-        assert_eq!(envelope["kind"], "clock.cron@1");
-        assert_eq!(envelope["occurred"], "2026-12-15T13:00:00Z");
-        assert_eq!(envelope["id"], "cron:matin:2:2026-12-15T13:00:00Z");
+        let event = timing.event("matin", 2, at);
+        assert_eq!(event.kind, "clock.cron");
+        assert_eq!(event.occurred, "2026-12-15T13:00:00Z");
+        assert_eq!(event.id, "cron:matin:2:2026-12-15T13:00:00Z");
         assert_eq!(
             occurrence_of("cron:matin:2:2026-12-15T13:00:00Z", "matin", 2),
             Some(at)

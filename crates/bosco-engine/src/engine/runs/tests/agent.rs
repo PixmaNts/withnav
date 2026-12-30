@@ -242,7 +242,6 @@ async fn bounded_agent_returns_typed_result() {
         }
     }
     let (_dir, _clock, engine) = fresh();
-    engine.install_owner_note().await.unwrap();
     engine.set_agents(Arc::new(Bounded));
     propose(
         &engine,
@@ -544,7 +543,6 @@ async fn an_agent_answer_picks_the_branch_and_the_output() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_step_outside_its_contract_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
-    engine.install_owner_note().await.unwrap();
     let codes = |proposal: Proposal| match proposal {
         Proposal::Invalid(errors) => errors.into_iter().map(|e| e.code).collect::<Vec<_>>(),
         other => panic!("accepted: {other:?}"),
@@ -666,20 +664,9 @@ async fn an_agent_turn_without_an_answer_fails_its_run_visibly() {
 }
 
 /// Admit an owner's note with `text` for `workflow` without driving its run.
-async fn admit(
-    engine: &Engine,
-    clock: &ControlledClock,
-    workflow: &str,
-    reference: &str,
-    text: &str,
-) {
-    engine.install_owner_note().await.unwrap();
-    let bytes =
-        crate::notes::event(workflow, reference, text, None, "2026-12-09T09:00:00Z").unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
+async fn admit(engine: &Engine, workflow: &str, reference: &str, text: &str) {
     engine
-        .store
-        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .admit_note(workflow, reference, text, None)
         .await
         .unwrap();
 }
@@ -693,7 +680,7 @@ async fn a_committed_answer_is_never_asked_again() {
     let (dir, clock, engine) = fresh();
     let agents = with_agents(&engine);
     propose(&engine, &classify_workflow("tri"), true).await;
-    admit(&engine, &clock, "tri", "R-1", "Une fuite au garage").await;
+    admit(&engine, "tri", "R-1", "Une fuite au garage").await;
     let stop = |_: &str, step: &str| step != "route";
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
@@ -761,10 +748,10 @@ async fn a_paused_persona_or_a_cancelled_run_is_never_asked() {
             None,
         ),
     ] {
-        let (_dir, clock, engine) = fresh();
+        let (_dir, _clock, engine) = fresh();
         let agents = with_agents(&engine);
         propose(&engine, &classify_workflow("tri"), true).await;
-        admit(&engine, &clock, "tri", reference, "Une fuite").await;
+        admit(&engine, "tri", reference, "Une fuite").await;
         engine.store.execute_batch_for_test(change.into()).await;
         engine.drain_runs().await.unwrap();
         let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();

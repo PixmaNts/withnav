@@ -635,6 +635,31 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
     );
 }
 
+// Given a callable workflow that takes a number
+// When it is called with a float of 10^16, then with the same number written as an integer
+// Then the float is accepted and the integer, beyond 2^53, is refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_callable_number_is_checked_as_the_caller_wrote_it() {
+    let home = call_home();
+    let engine = &home.engine;
+    let mut sized = callable_definition("sized", &["budget"], &[]);
+    sized["callable"]["input"]["properties"]["size"] = json!({"type": "number"});
+    propose(engine, &sized, true).await;
+    for (size, taken) in [
+        (json!(10_000_000_000_000_000.0), true),
+        (json!(10_000_000_000_000_000_i64), false),
+    ] {
+        let request = format!("size-{size}");
+        let arguments = json!({"reference": "S-1", "size": size});
+        let call = engine
+            .call_workflow("budget", &request, "sized", arguments)
+            .await
+            .unwrap();
+        let refused = WorkflowCall::Refused(crate::Refusal::InvalidInput("arguments".into()));
+        assert_eq!(call != refused, taken, "{size}: {call:?}");
+    }
+}
+
 // Given an approved callable workflow and a second callable workflow
 // When the same caller sends two concurrent calls with one request id, then mismatched input and
 //   workflow reuse that request id, then the engine restarts and sends the same call again
@@ -993,7 +1018,6 @@ async fn callable_daily_cap_counts_new_calls_once_and_refuses_more() {
 async fn callable_call_leaves_event_only_workflows_and_their_events_unchanged() {
     let home = call_home();
     let engine = &home.engine;
-    engine.install_owner_note().await.unwrap();
     let notes = json!({
         "lang": 1, "kind": "workflow", "id": "veille", "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
@@ -1070,7 +1094,6 @@ async fn callable_call_leaves_event_only_workflows_and_their_events_unchanged() 
 async fn callable_mixed_workflow_reuses_typed_event_payload_for_call_and_event() {
     let home = call_home();
     let engine = &home.engine;
-    engine.install_owner_note().await.unwrap();
     propose(engine, &mixed_definition(mixed_input()), true).await;
     let call = engine
         .call_workflow(
@@ -1302,27 +1325,4 @@ async fn callable_wait_ends_at_the_workflow_allowance_with_the_run_pending() {
         .unwrap();
     assert!(!state.terminal, "{state:?}");
     assert_eq!(state.state, "queued");
-}
-
-// Given an admitted call and no event-run worker
-// When the drives that follow notes and invoices run, and the event-run drive runs
-// Then none of them takes the call run: only the call worker does
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn callable_call_runs_are_left_to_the_call_drive_not_the_event_drive() {
-    let home = call_home();
-    let engine = &home.engine;
-    propose(
-        engine,
-        &callable_definition("classeur", &["budget"], &[]),
-        true,
-    )
-    .await;
-    engine
-        .call_workflow("budget", "req-e", "classeur", json!({"reference": "E-1"}))
-        .await
-        .unwrap();
-    assert_eq!(engine.drive_event_runs().await.unwrap(), 0);
-    assert_eq!(call_runs(engine, "classeur")[0].1, "queued");
-    assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
-    assert_eq!(call_runs(engine, "classeur")[0].1, "succeeded");
 }

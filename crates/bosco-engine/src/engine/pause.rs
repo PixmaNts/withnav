@@ -27,10 +27,8 @@ impl Engine {
     ) -> Result<Option<WorkflowPause>, EngineError> {
         let resumed = self.set_workflow_paused(workflow, false).await?;
         // Each worker also wakes at start and every minute, so a lost wake only delays.
-        self.answers.notify_one();
-        self.owner_done.notify_one();
         self.clocks.notify_one();
-        self.clock_drive.notify_one();
+        self.store.runs_changed.notify_one();
         Ok(resumed)
     }
 

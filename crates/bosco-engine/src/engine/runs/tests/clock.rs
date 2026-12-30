@@ -52,21 +52,20 @@ async fn approved(engine: &Engine, workflow: &Value) {
 }
 
 /// Admits `pending`'s instant now, without driving its run.
-async fn admit(engine: &Engine, clock: &ControlledClock, pending: crate::store::clock::Pending) {
+async fn admit(engine: &Engine, pending: crate::store::clock::Pending) {
     let crate::clock::Timing::Once { at_ms, .. } = &pending.timing else {
         panic!("expected a one-shot clock");
     };
     let due = bosco_core::time::instant::from_ms(*at_ms).unwrap();
     engine
         .store
-        .admit_clock(&pending, due, Arc::new(clock.clone()))
+        .admit_clock(&pending, due, engine.now_ms())
         .await
         .unwrap();
 }
 
 /// The instant of `workflow` waiting, once the clock kind is there.
 async fn pending_of(engine: &Engine, workflow: &str) -> crate::store::clock::Pending {
-    engine.install_clock().await.unwrap();
     engine
         .store
         .pending_clock()
@@ -171,15 +170,8 @@ async fn the_clock_wakes_only_the_workflows_whose_instant_came() {
         "steps": [{"id": "seen", "output": {"seen": "True"}}]
     });
     approved(&engine, &note).await;
-    let bytes =
-        crate::notes::event("note", "N-1", "Bonjour", None, "2026-12-09T09:00:00Z").unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "note".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("note", "N-1", "Bonjour", None)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(2 * 3600));
@@ -311,7 +303,7 @@ async fn an_instant_missed_while_stopped_is_caught_up_once() {
     engine.close();
     clock.advance(Duration::from_secs(4 * 3600));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     for _ in 0..100 {
         if runs_of(&engine, "matin")
             .first()
@@ -339,7 +331,7 @@ async fn an_instant_missed_while_stopped_is_caught_up_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worker_wakes_a_workflow_approved_while_it_sleeps() {
     let (_dir, clock, engine) = fresh();
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     approved(&engine, &clock_workflow("matin", &paris(10, 20))).await;
     clock.advance(Duration::from_secs(25 * 60));
     for _ in 0..100 {
@@ -458,7 +450,7 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
     approved(&engine, &stock_at("stock-b", &paris(11, 0))).await;
     clock.advance(Duration::from_secs(2 * 3600));
     let pending = pending_of(&engine, "stock-b").await;
-    admit(&engine, &clock, pending).await;
+    admit(&engine, pending).await;
     engine
         .store
         .execute_batch_for_test(
@@ -517,7 +509,7 @@ async fn a_cancelled_clock_run_writes_no_output() {
     approved(&engine, &clock_workflow("matin", &paris(11, 0))).await;
     clock.advance(Duration::from_secs(2 * 3600));
     let pending = pending_of(&engine, "matin").await;
-    admit(&engine, &clock, pending).await;
+    admit(&engine, pending).await;
     engine
         .store
         .execute_batch_for_test(
@@ -551,7 +543,7 @@ async fn an_instant_reached_during_a_slow_run_is_not_put_off() {
     )
     .await;
     clock.advance(Duration::from_secs(3600));
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     for _ in 0..100 {
         if runs_of(&engine, "ensuite")
             .first()
@@ -597,7 +589,7 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
         approved(&engine, &stock_at("stock-a", &paris(11, 0))).await;
         clock.advance(Duration::from_secs(2 * 3600));
         let pending = pending_of(&engine, "stock-a").await;
-        admit(&engine, &clock, pending).await;
+        admit(&engine, pending).await;
         let path = dir.path().join("engine.db");
         // Runs as the driver is about to run the step, after its look at the run.
         let race = move |_: &str, step: &str| {
@@ -647,8 +639,8 @@ async fn a_capped_clock_instant_is_skipped_and_never_waits_for_tomorrow() {
         .store
         .execute_batch_for_test(format!(
             "INSERT OR IGNORE INTO source(id,kind) VALUES ('owner','owner');
-             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-               VALUES (9000,'owner','prior','owner.note@1',1,'external','2026-12-09T09:00:00Z',{now},9000,'h','{{}}');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (9000,'owner','prior','owner.note@1',1,'2026-12-09T09:00:00Z',{now},9000,'h','{{}}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
                VALUES ('prior-run',9000,'matin',1,'succeeded',9000,60000);"
         ))

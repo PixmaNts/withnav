@@ -151,9 +151,9 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     {
         let db = rusqlite::Connection::open(home.join("data/engine.db")).unwrap();
         db.execute_batch(
-            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,
+            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,
                                received,admission_sequence,content_hash,payload)
-               SELECT 900, source_id, 'stalled', kind, kind_version, trust, occurred, received,
+               SELECT 900, source_id, 'stalled', kind, kind_version, occurred, received,
                       900, 'stalled', payload
                FROM event ORDER BY admission_id LIMIT 1;
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,

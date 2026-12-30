@@ -97,7 +97,6 @@ CREATE TABLE event (
     event_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     kind_version INTEGER NOT NULL CHECK (kind_version > 0),
-    trust TEXT NOT NULL,
     occurred TEXT NOT NULL,
     received INTEGER NOT NULL,
     admission_sequence INTEGER NOT NULL UNIQUE CHECK (admission_sequence > 0),

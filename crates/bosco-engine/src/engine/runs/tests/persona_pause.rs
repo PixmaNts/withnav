@@ -124,7 +124,6 @@ async fn a_run_between_two_steps_waits_for_the_resume() {
     assert_eq!(allowance(&engine), left);
     let resumed = engine.resume_persona("budget").await.unwrap();
     assert_eq!(resumed.released_runs, 0);
-    assert_eq!(resumed.sources, [crate::notes::SOURCE]);
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     assert_eq!(agents.asked(), ["first", "second"]);
     assert_eq!(engine.run(&id).unwrap().unwrap().item.state, "succeeded");
@@ -151,8 +150,8 @@ async fn a_queued_run_does_nothing_while_its_persona_is_paused() {
         .store
         .execute_batch_for_test(
             "INSERT OR IGNORE INTO source(id,kind) VALUES ('clock','clock');
-             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
-               VALUES (9,'clock','e','clock.once',1,'external','2026-12-09T10:00:00Z',1,9,'h','{}');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (9,'clock','e','clock.once',1,'2026-12-09T10:00:00Z',1,9,'h','{}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
                VALUES ('held',9,'held',1,'queued',9,60000), ('free',9,'free',1,'queued',9,60000);"
                 .into(),

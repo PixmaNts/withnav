@@ -288,11 +288,8 @@ async fn decide_renews_a_short_live_lease_before_calling() {
     let engine = open(&dir.path().join("engine.db"), &clock);
     let models = models(&engine, Decision::Unsure);
     propose(&engine, &workflow(), true).await;
-    let bytes = crate::notes::event("tri", "lease", "hello", None, "2026-12-09T09:00:00Z").unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
     engine
-        .store
-        .admit_owner_note(event, "tri".into(), Arc::new(clock.clone()))
+        .admit_note("tri", "lease", "hello", None)
         .await
         .unwrap();
     let before = move |_: &str, step: &str| {
@@ -492,12 +489,8 @@ async fn decide_resumes_after_checkpoint_without_another_call() {
     let engine = open(&dir.path().join("engine.db"), &clock);
     let models = models(&engine, Decision::Unsure);
     propose(&engine, &workflow(), true).await;
-    let bytes =
-        crate::notes::event("tri", "resume", "hello", None, "2026-12-09T09:00:00Z").unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
     engine
-        .store
-        .admit_owner_note(event, "tri".into(), Arc::new(clock.clone()))
+        .admit_note("tri", "resume", "hello", None)
         .await
         .unwrap();
     let stop = |_: &str, step: &str| step != "keep";

@@ -26,11 +26,11 @@ fn only(definition: &Value, kind: &str) -> Option<Subscription> {
 }
 
 /// The instant of `definition`'s `clock.once@1` subscription, as written and in Unix
-/// milliseconds rounded up ([`crate::input::instant_ms`], as its event is admitted), when it
+/// milliseconds rounded up ([`crate::time::instant::parse_ms`]), when it
 /// has exactly that one subscription with a valid instant.
 pub fn clock_instant(definition: &Value) -> Option<(String, i64)> {
     let at = only(definition, CLOCK_ONCE)?.at?;
-    let ms = crate::input::instant_ms(&at)?;
+    let ms = crate::time::instant::parse_ms(&at)?;
     Some((at, ms))
 }
 
@@ -149,7 +149,7 @@ fn own_fields(
                     "",
                     "a clock.once@1 subscription names its instant in `at`",
                 ),
-                Some(at) if crate::input::instant_ms(at).is_none() => refuse(
+                Some(at) if crate::time::instant::parse_ms(at).is_none() => refuse(
                     "invalid_instant",
                     "/at",
                     "an instant in RFC 3339 with T, Z or an explicit offset and at most nanoseconds, such as 2026-12-15T08:00:00+01:00",

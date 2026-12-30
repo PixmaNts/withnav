@@ -149,7 +149,7 @@ impl Store {
             result,
             Ok(FinishOutcome::Cancelled | FinishOutcome::TimedOut)
         ) {
-            self.schedule_changed.notify_one();
+            self.runs_changed.notify_one();
         }
         result.map(|_| ())
     }

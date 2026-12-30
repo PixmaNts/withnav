@@ -88,16 +88,6 @@ async fn set_paused(
         engine.resume_persona(persona.id()).await
     };
     let resumed = done.map_err(problem::failed("pausing or resuming a persona failed"))?;
-    // A run that never started is its source's own driver's, which may sleep up to a minute:
-    // driven here at once. A run is claimed once, whoever drives it.
-    for source in resumed.sources {
-        let engine = engine.clone();
-        tokio::spawn(async move {
-            if let Err(error) = engine.drive_source_runs(&source).await {
-                tracing::error!(%error, source, "driving the runs a pause held failed");
-            }
-        });
-    }
     Ok(Json(json!({
         "persona": persona.id(),
         "paused": paused,

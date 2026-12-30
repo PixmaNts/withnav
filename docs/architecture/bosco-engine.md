@@ -134,10 +134,10 @@ Waiting for something from outside (an invoice's receipt) is a **kanban task**, 
 
 ### 3.1 One API
 
-Status: **in service in part**. The general input API is planned: event kinds declared by the owner,
-data from outside, several authenticated senders.
+Status: **in service**.
 
-Every input admits its events through the same function of the engine. What exists:
+Bosco raises every event itself: no other program sends it one. Every input stores its event and the
+runs it starts together:
 
 | Input | Event | What it carries |
 | --- | --- | --- |
@@ -155,13 +155,11 @@ Status: **in service**.
 
 | Field | Meaning |
 | --- | --- |
-| source | the input instance that emitted it (authenticated) |
+| source | the input that raised it |
 | id | unique within the source; deduplication key |
-| kind@version | the declared event kind and schema version |
+| kind@version | the event kind and its schema version, always 1 |
 | occurred / received | when it happened, when it was admitted |
-| trust | assigned from the authenticated channel, never from the payload |
 | payload | validated against the kind's schema |
-| evidence | an optional reference to the original |
 
 An event is admitted once per source and id. The same id with different content is refused as a
 conflict, not admitted as a new event. For an HTTP source, the first content seen for an id wins.

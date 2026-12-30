@@ -361,13 +361,13 @@ impl Engine {
                 id.to_owned(),
                 expected_revision,
                 change,
-                self.store.owner_done_wake(self.clock.clone()),
+                self.clock_now_ms()?,
             )
             .await?;
         Ok(match outcome {
             OwnerOutcome::Applied => {
                 // Committed: a workflow woken by a move to done has a run for its worker.
-                self.owner_done.notify_one();
+                self.store.runs_changed.notify_one();
                 // Committed: the task may now start by itself, or closing it frees its
                 // persona's running start and may unblock another.
                 self.notify_board_changed();

@@ -4,7 +4,6 @@
     doc = "Test support is unavailable without its feature.\n\n```compile_fail\nuse bosco_engine::test_support::definition_loader::DefinitionFixtures;\n```"
 )]
 
-mod admission;
 pub mod apps;
 pub(crate) mod clock;
 mod engine;

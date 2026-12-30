@@ -1,6 +1,5 @@
-//! The clock's occurrences in the store: the `clock` source and its two kinds, the approved
-//! workflows that wait for an occurrence, and the admission of one occurrence for the one
-//! workflow version that names it, through the real admission transaction.
+//! The clock's occurrences in the store: the approved workflows that wait for one, and the
+//! admission of one occurrence for the one workflow version that names it.
 //!
 //! An admitted occurrence has an event receipt; a skipped one has only a private cursor. A
 //! paused workflow takes neither while the pause holds, so what waited is computed again after
@@ -8,20 +7,14 @@
 #![allow(clippy::disallowed_macros)]
 
 use crate::ids::sql_clock_receipt;
-use std::sync::Arc;
 
-use bosco_core::input::Admission;
 use bosco_core::time::cron::Due;
 use bosco_core::time::instant;
 use rusqlite::{Row, Transaction, params};
 use time::OffsetDateTime;
 
-use super::admission::{Policy, SourceProof};
-use super::definitions::StoredDefinition;
-use super::{Store, StoreError};
-use crate::admission::ParsedEvent;
-use crate::clock::{CRON_KIND, KIND_VERSION, ONCE_KIND, SOURCE, Timing};
-use crate::ports::clock::Clock;
+use super::{Store, StoreError, admission};
+use crate::clock::{CRON_KIND, KIND_VERSION, ONCE_KIND, Timing};
 
 /// One workflow version subscribed to the clock that may still fire, with where it stands.
 pub(crate) struct Pending {
@@ -131,84 +124,32 @@ fn takes(tx: &Transaction<'_>, workflow: &str, version: i64) -> rusqlite::Result
     )
 }
 
-/// Admits one occurrence of `workflow`'s version `version`, for that workflow alone, never
-/// before `due_ms`, and only while the workflow takes it: otherwise nothing is stored and the
-/// occurrence keeps waiting.
-struct ClockPolicy {
-    workflow: String,
-    version: i64,
-    due_ms: i64,
+/// What admitting an occurrence did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Occurrence {
+    Admitted,
+    /// It was admitted before, or it never runs: the owner skipped it, or the daily cap did.
+    Passed,
+    /// The workflow does not take it now: it waits, and those after it.
+    Waits,
 }
 
-impl Policy for ClockPolicy {
-    fn recheck(
-        &self,
-        _: &Transaction<'_>,
-        proof: &SourceProof,
-        now: i64,
-    ) -> rusqlite::Result<bool> {
-        Ok(proof.is_internal(SOURCE) && now >= self.due_ms)
-    }
-
-    fn accepts_new(
-        &self,
-        tx: &Transaction<'_>,
-        _: &str,
-        _: &ParsedEvent,
-        now: i64,
-    ) -> rusqlite::Result<Vec<String>> {
-        if !takes(tx, &self.workflow, self.version)? {
-            return Ok(vec![format!(
-                "{} does not take its occurrence now: not enabled at version {}, or paused",
-                self.workflow, self.version
-            )]);
-        }
-        // The owner brought the workflow back after this scan computed the occurrence: it
-        // belongs to the time the workflow was retired and never runs.
-        let skipped: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM kv_entry WHERE owner_kind='clock.skip' AND owner_id=?1
-               AND key=?2 AND CAST(value AS INTEGER)>=?3)",
-            params![self.workflow, self.version.to_string(), self.due_ms],
-            |r| r.get(0),
-        )?;
-        if skipped {
-            return Ok(vec![format!("{} skips that occurrence", self.workflow)]);
-        }
-        if super::limits::stopped_by_cap(tx, &self.workflow, now)? {
-            record_clock_skip(tx, &self.workflow, self.version, self.due_ms)?;
-            return Ok(vec![super::limits::RUNS_PER_DAY_REACHED.into()]);
-        }
-        Ok(Vec::new())
-    }
-
-    fn routes(&self, workflow: &str) -> bool {
-        workflow == self.workflow
-    }
+/// Whether what `workflow`'s `version` had due at `due_ms` was marked as never to run.
+fn skipped(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    version: i64,
+    due_ms: i64,
+) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM kv_entry WHERE owner_kind='clock.skip' AND owner_id=?1
+           AND key=?2 AND CAST(value AS INTEGER)>=?3)",
+        params![workflow, version.to_string(), due_ms],
+        |r| r.get(0),
+    )
 }
 
 impl Store {
-    /// Installs the clock source and its kinds when they are not there yet.
-    pub(crate) async fn install_clock(
-        &self,
-        kinds: [StoredDefinition; 2],
-    ) -> Result<(), StoreError> {
-        self.write(move |tx| {
-            tx.execute(
-                "INSERT INTO source(id,kind) VALUES (?1,'clock') ON CONFLICT(id) DO NOTHING",
-                [SOURCE],
-            )?;
-            for kind in &kinds {
-                tx.execute(
-                    "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
-                     VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-                    params![kind.id, KIND_VERSION, kind.hash, kind.text],
-                )?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
     pub(crate) fn pending_clock(&self) -> Result<Vec<Pending>, StoreError> {
         self.read(|tx| pending_clock_in(tx, None))
     }
@@ -229,27 +170,36 @@ impl Store {
         .await
     }
 
-    /// Admits `pending`'s `occurrence`: one version-pinned run of that workflow, or the first
-    /// admission's id when another wake got there first.
+    /// Admits `pending`'s `occurrence`, come at `now`, for that workflow alone.
     pub(crate) async fn admit_clock(
         &self,
         pending: &Pending,
         occurrence: OffsetDateTime,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Admission<String>, StoreError> {
+        now: i64,
+    ) -> Result<Occurrence, StoreError> {
         let due_ms =
             instant::to_ms(occurrence).ok_or(StoreError::Input("the clock is out of range"))?;
-        let bytes = pending
-            .timing
-            .event(&pending.workflow, pending.version, occurrence);
-        let event = ParsedEvent::parse(&bytes)
-            .map_err(|_| StoreError::Input("a clock occurrence did not parse"))?;
-        let proof = SourceProof::internal(SOURCE);
-        let policy = ClockPolicy {
-            workflow: pending.workflow.clone(),
-            version: pending.version,
-            due_ms,
-        };
-        self.admit_one(proof, event, clock, Arc::new(policy)).await
+        let (workflow, version) = (pending.workflow.clone(), pending.version);
+        let event = pending.timing.event(&workflow, version, occurrence);
+        self.write(move |tx| {
+            if admission::already_stored(tx, &event)?.is_some() {
+                return Ok(Occurrence::Passed);
+            }
+            if !takes(tx, &workflow, version)? {
+                return Ok(Occurrence::Waits);
+            }
+            // The owner may have brought the workflow back after this scan computed the
+            // occurrence: it belongs to the time the workflow was retired.
+            if skipped(tx, &workflow, version, due_ms)? {
+                return Ok(Occurrence::Passed);
+            }
+            if super::limits::stopped_by_cap(tx, &workflow, now)? {
+                record_clock_skip(tx, &workflow, version, due_ms)?;
+                return Ok(Occurrence::Passed);
+            }
+            admission::store_for(tx, &event, now, &[(workflow, version)])?;
+            Ok(Occurrence::Admitted)
+        })
+        .await
     }
 }

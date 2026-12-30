@@ -317,7 +317,7 @@ impl Store {
         // The run that called it, the one it called, and a run left without a worker are the
         // event-run worker's to wake.
         if matches!(outcome, Outcome::Accepted(_)) {
-            self.schedule_changed.notify_one();
+            self.runs_changed.notify_one();
         }
         Ok(outcome)
     }

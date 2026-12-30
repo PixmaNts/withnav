@@ -531,7 +531,7 @@ async fn an_invalid_schedule_is_refused_with_a_diagnostic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worker_wakes_once_a_minute_and_runs_through_the_loop() {
     let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     approved(&engine, &cron_workflow("minute", "* * * * *", "UTC", None)).await;
     let settle = |expected: usize| {
         let engine = engine.clone();
@@ -795,12 +795,12 @@ async fn a_paused_workflow_lists_only_the_cron_runs_the_daily_cap_allows() {
     assert_eq!(paused.catch_up, occurrences(&engine, "daily"));
 }
 
-// Given a cron run that asks the owner, then calls a workflow, its driver and the event worker
+// Given a cron run that asks the owner, then calls a workflow, the clock and the run worker
 //   both asleep
 // When the owner answers from Telegram and the clock does not move
 // Then the run goes on at once, through the called workflow, to its end, without a new occurrence
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
+async fn an_answered_cron_run_resumes_while_the_workers_sleep() {
     let (_dir, clock, engine) = engine_at("2026-12-09T09:01:00Z");
     let mut child = super::callable::callable_definition("child", &["budget"], &[]);
     child["steps"] = json!([{"id": "reply", "output": {"echo": "event.payload.reference"}}]);
@@ -819,11 +819,10 @@ async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
     let [(run, state)] = <[_; 1]>::try_from(runs_of(&engine, "choix")).unwrap();
     assert_eq!(state, "waiting");
 
-    let cron = tokio::spawn(engine.clone().run_clock());
-    let events = tokio::spawn(engine.clone().run_event_runs());
-    // The cron's admission loop, its driver and the event worker.
+    let worker = serving(&engine);
+    // The clock's loop and the run worker.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while clock.pending_waits() < 3 {
+        while clock.pending_waits() < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -841,8 +840,7 @@ async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
         }
     })
     .await;
-    cron.abort();
-    events.abort();
+    worker.abort();
     assert!(ended.is_ok(), "{:?}", runs_of(&engine, "choix"));
     assert_eq!(runs_of(&engine, "choix").len(), 1);
     assert_eq!(runs_of(&engine, "child")[0].1, "succeeded");
@@ -876,8 +874,9 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 }
 
 // Given a recurring workflow whose step hangs
-// When another one comes due meanwhile, then the first again
-// Then the other finishes, and the first one's next run waits for the one going on
+// When another one comes due meanwhile, then the first again, and the owner finishes a task a third
+//   one waits for
+// Then the two others finish, and the first one's next run waits for the one going on
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hung_step_does_not_delay_another_workflow() {
     let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
@@ -889,7 +888,7 @@ async fn a_hung_step_does_not_delay_another_workflow() {
         "max_output_tokens": 64, "timeout_s": 60}}, {"id": "seen", "output": {"seen": "True"}}]);
     approved(&engine, &hung).await;
     approved(&engine, &cron_workflow("quick", "7 * * * *", "UTC", None)).await;
-    let worker = tokio::spawn(engine.clone().run_clock());
+    let worker = serving(&engine);
     clock.advance(Duration::from_secs(5 * 60));
     until("the hung step is asked", || {
         agents.0.load(std::sync::atomic::Ordering::SeqCst) == 1
@@ -898,6 +897,17 @@ async fn a_hung_step_does_not_delay_another_workflow() {
     clock.advance(Duration::from_secs(5 * 60));
     until("the other workflow finishes meanwhile", || {
         runs_of(&engine, "quick")
+            .iter()
+            .any(|(_, state)| state == "succeeded")
+    })
+    .await;
+    let task = super::owner_done::owner_task(&engine, &clock).await;
+    let mut after = cron_workflow("after", "0 0 1 1 *", "UTC", None);
+    after["subscribe"] = json!([{"event": "kanban.owner_done@1", "task_id": task, "revision": 0}]);
+    approved(&engine, &after).await;
+    engine.finish_task_as_owner(&task, 0).await.unwrap();
+    until("another source's run finishes meanwhile", || {
+        runs_of(&engine, "after")
             .iter()
             .any(|(_, state)| state == "succeeded")
     })
@@ -976,7 +986,6 @@ async fn a_start_by_hand_is_one_run_under_the_same_limits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pause_says_what_becomes_of_each_triggers_events() {
     let (_dir, _clock, engine) = engine_at("2026-12-09T09:00:00Z");
-    engine.install_owner_note().await.unwrap();
     let woken_by = |id: &str, subscription: Value| {
         let mut definition = cron_workflow(id, "*/5 * * * *", "UTC", None);
         definition["subscribe"] = json!([subscription]);

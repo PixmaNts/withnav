@@ -280,7 +280,6 @@ async fn a_step_reads_only_what_it_declares() {
 async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
     let (_dir, _clock, engine) = fresh();
     let tools = with_pages(&engine);
-    engine.install_owner_note().await.unwrap();
     let bytes = |step| serde_json::to_vec(&page_workflow("n", step)).unwrap();
     for (name, code) in [
         ("glob", "unavailable_tool"),
@@ -383,7 +382,6 @@ async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
     use bosco_core::api::web::TestVerdict;
     let (_dir, _clock, engine) = fresh();
     let tools = with_pages(&engine);
-    engine.install_owner_note().await.unwrap();
     let mut step = native_step("read");
     step["tool"]["text"] = json!({"max_bytes": 7, "too_long": "truncate"});
     let Proposal::Proposed { proposal, .. } = engine
@@ -570,7 +568,6 @@ async fn a_step_is_not_called_once_its_app_no_longer_fits() {
     let (_dir, _clock, engine) = fresh();
     let tools = Arc::new(Replaced::default());
     engine.set_tools(tools.clone());
-    engine.install_owner_note().await.unwrap();
     let step = |id: &str| {
         json!({"id": id, "tool": {"server": "app:veille", "name": "add", "access": "write",
             "arguments": {}, "result": {"count": {"type": "integer"}}}})
@@ -674,7 +671,6 @@ async fn a_call_cut_by_a_restart_is_sent_again_only_when_harmless() {
         let (dir, clock, engine) = fresh();
         let tools = Arc::new(Interrupted::default());
         engine.set_tools(tools.clone());
-        engine.install_owner_note().await.unwrap();
         let mut step = json!({"id": "page", "tool": {"server": server, "name": name,
             "arguments": {}, "result": {"count": {"type": "integer"}}}});
         if !access.is_empty() {
@@ -683,15 +679,8 @@ async fn a_call_cut_by_a_restart_is_sent_again_only_when_harmless() {
         let mut definition = page_workflow("w", step);
         definition["steps"][1] = json!({"id": "say", "output": {"body": "'ok'", "cut": "False"}});
         propose(&engine, &definition, true).await;
-        let event =
-            crate::notes::event("w", "r1", "notes.md", None, "2026-12-09T09:00:00Z").unwrap();
         engine
-            .store
-            .admit_owner_note(
-                ParsedEvent::parse(&event).unwrap(),
-                "w".to_owned(),
-                Arc::new(clock.clone()),
-            )
+            .admit_note("w", "r1", "notes.md", None)
             .await
             .unwrap();
         tokio::select! {

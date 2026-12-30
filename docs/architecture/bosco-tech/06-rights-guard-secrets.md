@@ -17,13 +17,13 @@ the file tools only (section 3).
 - Approving a new version does not revoke the rights of the old one: its unfinished runs keep them
   ([ADR 0024](../../adr/0024-workflow-modification.md)).
 - **The owner withdraws** a workflow's right, or an « Always » rule, in Administration › Droits. The
-  withdrawal covers every version and applies at the next call. The right comes back only through a card that
+  withdrawal covers every version and applies at the next call. The right comes back only through a proposal that
   names it.
 - The tools of an `agent` step have no row of their own: the approved version is the grant.
 - **A refusal after a withdrawal does not count** toward a workflow's three failures: one withdrawal must not
   invalidate a workflow.
 
-**Temporary rights** are planned: given to a persona through a card, until a date or the end of one exact
+**Temporary rights** are planned: given to a persona through a proposal, until a date or the end of one exact
 task. Such a right never authorizes another task, never survives its task, and never revives when the task is
 reopened. Its expiry is compared at the moment of the call, not by a cleanup job.
 
@@ -32,7 +32,7 @@ reopened. Its expiry is compared at the moment of the call, not by a cleanup job
 | Path | Checked before the call |
 | --- | --- |
 | `tool` step of a workflow | the version's right, in the transaction that records the call and issues a permit; then the persona's own grant and its written permission rules. What would ask the owner is refused |
-| `agent` step of a workflow | the tool is listed in the approved step; file tools stay in the persona's folder; `fetch` needs a written rule for each address; a workflow tool needs the persona's `execute` right. Each call is recorded before it starts. No permission question is asked |
+| `agent` step of a workflow | the tool is listed in the approved step; file tools stay in the persona's folder; `fetch` needs a written rule only for an address that is not public; a workflow tool needs the persona's `execute` right. Each call is recorded before it starts. No permission question is asked |
 | Persona's conversation or task | the tool gate, then the harness's permission decision |
 
 A **permit** is a value that only the guard's transaction can create. The function that calls the tool takes
@@ -52,8 +52,9 @@ read, before a question to a human, before an « Always » rule is saved, and im
 - A session with a gate refuses the harness's two modes that skip permissions (yolo and bypass).
 - A subagent shares its parent's gate.
 
-In the owner's conversation, a permission question becomes a card the owner answers in the web app. In a turn
-the owner is not part of, it stops the turn and the task ends `blocked`.
+In the owner's conversation, the owner answers a permission question in the web app or on Telegram. In a turn
+the owner is not part of, the call is refused to the persona, which goes on; the task ends `blocked` when it
+cannot.
 
 **Changing the harness for Bosco.** WithNav's `nav` runs on the same harness. A change made for
 Bosco is a new option that is off for `nav`, which must keep the same outcomes and the same order of
@@ -63,12 +64,12 @@ events. Different behaviour for Bosco is written on its side, never by moving a 
 
 **File tools** (`read`, `grep`, `glob`, `write`, `edit`) are confined.
 
-- **Refused everywhere, without a card**: a credential; Bosco's configuration, definitions, data and
-  backups; WithNav's folders and those of Bosco's earlier names; a search that would reach one of
+- **Refused everywhere, without a question**: a credential; Bosco's configuration, definitions, data and
+  backups; WithNav's folders; a search that would reach one of
   them; a `glob` pattern that climbs out; a write into a skill or agent folder (`.agents`, `.claude`,
   `.opencode`, `.skills`); a path whose link leads elsewhere or nowhere.
 - **Inside the persona's folder**: the permission decision applies as in `nav`.
-- **Outside it**: in the owner's own conversation, the call may raise the owner's card. A write is then
+- **Outside it**: in the owner's own conversation, the call may ask the owner. A write is then
   allowed once, never by a lasting rule. In a turn without the owner it is refused.
 - The path checked is the one the tool will use, links resolved. It is checked again when the call runs, and
   a call whose path now leads to another file is refused. A hostile change between that check and the write is
@@ -78,15 +79,16 @@ events. Different behaviour for Bosco is written on its side, never by moving a 
 
 **`bash`** may be granted to a persona by name; no built-in persona holds it. It starts in the persona's
 folder but is **neither confined to it nor a sandbox**: a command can read, write and reach the network as the
-service's account can. A persona calls it in the owner's own conversation only, through the permission flow;
-its card is answered once, never « Always ».
+service's account can. A persona calls it in the owner's own conversation, through the permission flow, where
+each question allows one call, never « Always »; or in a task that is not scheduled, where a call that would be
+asked is refused.
 
 **`fetch`** may be granted the same way. It reads any http(s) address, the local network included, after the
 same permission flow.
 
-**An approved `agent` step** may list `bash`, `write`, `edit` and `fetch`. The card names them and says they can
+**An approved `agent` step** may list `bash`, `write`, `edit` and `fetch`. The proposal names them and says they can
 act outside. The approved version is the permission: nobody is asked at run time. The file tools stay in the
-persona's folder and `fetch` follows written rules
+persona's folder and `fetch` reaches public addresses only, unless a written rule names another
 ([ADR 0037](../../adr/0037-workflow-native-tools-and-text.md)); `bash` has no such limit.
 
 **MCP servers** are HTTP servers or **local programs**, declared by the owner in `config/persona-mcp.json` or on
@@ -99,23 +101,23 @@ Bosco keeps the value in its vault, not in the harness's plain-text store.
 So the fixed floor of the product specification (7.4) holds for the file tools. It is not a limit on `bash` or
 on a local MCP program. Grant them as you would give access to the account.
 
-## 4. Owner identity and cards
+## 4. Owner identity and answers
 
-- **Only the owner answers a card**: in a paired browser, or with a Telegram button pressed by the owner's
+- **Only the owner answers a question or a proposal**: in a paired browser, or with a Telegram button pressed by the owner's
   account in a configured chat. The API's bearer token only reads.
 - **Only an authenticated owner speaks as the owner.** A message becomes the owner's words (`OwnerText`) after
   a paired browser's request with its header and origin, or a Telegram message of the configured owner. The
   bearer token is a machine credential: a script that holds it must not speak as the owner.
-- **Expiry is judged when the answer is processed.** An answer counts only for a pending card, bound to exactly
+- **Expiry is judged when the answer is processed.** An answer counts only for a pending question, bound to exactly
   what it showed, and applies once.
-- Telegram answers the questions of `ask` steps only.
+- Telegram answers questions, never a proposal.
 
 ## 5. Network exposure of the web app
 
 `bosco serve` listens on the local machine by default (`--listen`, `--public-origin`). The session cookie is
 `HttpOnly` and `SameSite=Strict`, and `Secure` when the public origin is `https`: an unconditional `Secure` would
 break a plain HTTP listener on a private network. A change made from the page needs an `Origin` equal to the
-configured one. Forwarded headers are never read, and there is no trusted-proxy setting.
+configured one. Forwarded headers count only from a trusted proxy the owner declares.
 
 ## 6. Secrets
 
@@ -123,7 +125,8 @@ configured one. Forwarded headers are never read, and there is no trusted-proxy 
 
 ### 6.1 What is in the vault
 
-The owner's **named secrets**, typed in Administration › Secrets in a paired browser. A configuration uses one by
+The owner's **named secrets**, typed in a paired browser: in Administration › Secrets, or where
+a persona or a proposed MCP server asks for one. A configuration uses one by
 its name: `{secret:NAME}` in `config/persona-mcp.json`, for HTTP headers and program environments, and the
 Telegram token as a last resort. A named secret has no scope and no expiry date.
 

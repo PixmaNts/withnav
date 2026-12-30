@@ -31,7 +31,7 @@ sources: rebuild it yourself.
 1. **The build and the journeys, without publishing.** Start the `release` workflow by hand on the
    candidate branch. It builds the same files as a tag, except that Bosco's archives are not
    signed and call themselves `dev`, and runs every [acceptance journey](../acceptance/README.md) on
-   Bosco it built.
+   the Bosco it built.
 2. **The human pass.** An agent leads it, you look and answer:
    - nav: the skill `withnav-testing`, for the clients whose code changed;
    - Bosco: the full pass of the skill `withnav-testing-bosco`.

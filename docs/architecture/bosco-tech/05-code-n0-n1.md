@@ -12,7 +12,7 @@ Decisions: [ADR 0019](../../adr/0019-n0-hand-written-subset-parser.md) (N0),
 
 ## 1. N0: a typed Python expression subset
 
-One syntax serves N0 and N1, the one models write best. A typed subset, checked fully before any card, makes
+One syntax serves N0 and N1, the one models write best. A typed subset, checked fully before any proposal, makes
 it safe.
 
 ### 1.1 Python is the contract
@@ -85,5 +85,5 @@ operating system removes it, so it would need the launcher of N2 first ([the eng
 
 ## 4. Where the code lives
 
-Inside the definition, as text: covered by the hash and shown in full on the card. A syntax error shows at
+Inside the definition, as text: covered by the hash and shown in full on the proposal. A syntax error shows at
 run time, since the program is parsed by the worker only.

@@ -5,10 +5,10 @@ readers of a changed output, export and import. Product specification:
 [bosco-engine.md](../bosco-engine.md) (sections 4.2, 4.3, 4.7, 4.9, 6.3).
 
 A **definition** is the reviewed description of something the engine runs: a workflow, an HTTP source or an
-event kind. Bosco writes it; the owner reads it as a graph and as a difference on a card.
+event kind. Bosco writes it; the owner reads it as a graph and as a difference.
 
 A **persona is not one of them**. It is the file `config/personas/<id>.md`, edited by the owner, without
-version or card ([README](../../../crates/bosco/README.md#personas)).
+version or proposal ([README](../../../crates/bosco/README.md#personas)).
 
 ## 1. Format and hash
 
@@ -45,14 +45,14 @@ Every step has an id, unique in the whole definition. Steps that can go several 
 
 Examples of every step are in Bosco's skills, `crates/bosco/assets/skills/workflow-*`.
 
-## 3. Validation before any card
+## 3. Validation before any proposal
 
-An invalid definition **never produces a card**: Bosco gets the errors (code, path, step id,
+An invalid definition **never produces a proposal**: Bosco gets the errors (code, path, step id,
 message) and corrects them.
 
 | Check | Example of a refusal |
 | --- | --- |
-| Shape against the JSON Schema | an `if` without `then` |
+| Shape, as the types read it | an `if` without `then` |
 | Visible names: a step reads the earlier steps of its own and enclosing blocks | a result written in one branch, read after it |
 | Types, and guards on values that may be absent | a number compared with a text |
 | Outputs written on every route, once | `matched` missing when the answer is `no` |
@@ -73,19 +73,19 @@ because workflows subscribe to it.
 
 ## 5. Versions, activation, rollback
 
-- A valid proposal creates a **version** (number and hash) and its card. No version is ever deleted.
-- **Approval** consumes the card and, in the same transaction, checks that the active version is still the
+- A valid proposal creates a **version** (number and hash) and its proposal. No version is ever deleted.
+- **Approval** settles the proposal and, in the same transaction, checks that the active version is still the
   one the change was based on. Of two proposals on one base, only one applies. The new version is active at
   once, and a run already admitted finishes on its own
   ([ADR 0024](../../adr/0024-workflow-modification.md)).
-- **A refused or expired card changes nothing.**
-- **Rollback** creates a new version whose content is the old one's, with a card that shows the difference
+- **A refused proposal changes nothing.**
+- **Rollback** creates a new version whose content is the old one's, with a proposal that shows the difference
   ([ADR 0026](../../adr/0026-workflow-rollback.md)).
 - A call uses the called workflow's version active at that time. A run pins its own version only.
 
-## 6. Cards for definitions
+## 6. Proposals of definitions
 
-A card shows a line difference with the active version, the rights added and removed, and the tools that may
+A proposal shows a line difference with the active version, the rights added and removed, and the tools that may
 act outside. It is answered in the web app.
 
 ## 7. Trying a definition before approving it

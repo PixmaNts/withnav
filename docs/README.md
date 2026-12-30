@@ -41,7 +41,7 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 | [`architecture/overview.md`](architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? | contributor | current |
 | [`architecture/crates.md`](architecture/crates.md) | Which crate owns what, and the workspace dependency graph? | contributor | current |
 | [`architecture/entities.md`](architecture/entities.md) | What do the SQLite databases store, and what are the central types? | contributor | current |
-| [`architecture/states.md`](architecture/states.md) | Which states can a task, run, effect, card, session, turn, agent work, or extension take? | contributor | current |
+| [`architecture/states.md`](architecture/states.md) | Which states can a task, run, effect, question, proposal, session, turn, agent work, or app take? | contributor | current |
 | [`architecture/phases.md`](architecture/phases.md) | In what order do a turn, a permission, a task, a run, a button, an agent request, a restart and a restore happen? | contributor | current |
 | [`CONTEXT.md`](../CONTEXT.md) | What does each word of the project mean? | contributor | current |
 | [`testing.md`](testing.md) | What is tested, when, and what must pass before a release? | contributor, maintainer | current |

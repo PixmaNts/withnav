@@ -47,9 +47,12 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | Runs | `run`, `node_result`, `output`, `run_schedule`, `seen_key` |
 | Tool calls | `effect`, `agent_call` |
 | Calls of workflows | `workflow_call`, `workflow_call_output_contract`, `nested_call` |
-| Cards | `card`, `card_withdrawal` |
-| Kanban | `task`, `waiting_task_key`, `task_dependency`, `task_auto_start`, `task_result_request`, `task_external_text`, `delegation_attempt`, `delegation_attempt_call`, `dispatcher_usage` |
-| Reminders and missions | `timer`, `timer_notice`, `mission` |
+| Questions | `run_question`, `run_question_withdrawal` |
+| Proposals | `proposal` |
+| Kanban | `task`, `waiting_task_key`, `task_dependency`, `task_auto_start`, `task_result_request`, `task_external_text`, `task_agent`, `delegation_attempt`, `delegation_attempt_call`, `dispatcher_usage` |
+| Reminders and scheduled tasks | `reminder`, `reminder_firing`, `scheduled_task`, `scheduled_task_display` |
+| Apps | `app`, `app_file`, `app_trigger`, `app_question`, `app_action`, `app_waiver`, `app_message`, `app_silenced` |
+| Kept displays | `kept_display` |
 | Settings | `setting`, `kv_entry` (the engine's own small values) |
 | Retention | `run_erasure`, `run_end_seen`, `retention_pass` |
 | Journal of changes | `change_log` |
@@ -75,7 +78,7 @@ holds a run's content must be added there. A shorter duration for one workflow i
 ## 6. Versions, backups and restore
 
 - **No migrations before 1.0.0.** An empty database gets the schema; one of the same number opens; any
-  other is refused before a byte is written. An update to a release of another number is not installed.
+  other is refused before a byte is written.
 - **Backups** copy the whole home, and the first start after a restore stops what was unfinished, so
   nothing is sent twice ([ADR 0040](../../adr/0040-automatic-backups.md)).
 

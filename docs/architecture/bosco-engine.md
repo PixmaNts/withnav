@@ -69,8 +69,8 @@ flowchart LR
     personas --> guard
     owner <-- "web app, Telegram" --> coord
     owner <-- "web app, Telegram topic" --> personas
-    owner -- "answers a card" --> wf
-    coord -- "proposes, on a card" --> wf
+    owner -- "answers a question" --> wf
+    coord -- "proposes" --> wf
 ```
 
 - **Inputs** produce events. Every event is admitted the same way.
@@ -123,7 +123,7 @@ Status: **in service**.
 **A workflow is a tool call: it answers quickly.** Its definition sets its execution allowance
 (`limits.allowance_s`), a few minutes as a rule. Waiting does not count. A run may wait for:
 
-- a card, until its deadline;
+- a question, until its deadline;
 - a workflow it called, 7 days at most;
 - a date or a delay set by a `schedule` step, 30 days at most.
 
@@ -211,7 +211,7 @@ persona calls a workflow if needed (free text needs a model to be shaped).
 Status: **in service** since 2026-12-20 ([ADR 0032](../adr/0032-http-input-sources.md)).
 
 A source reads one public JSON address on a schedule. Bosco proposes it; the owner approves
-its exact address, schedule and program on a card. The host makes the request, an N1 program without
+its exact address, schedule and program. The host makes the request, an N1 program without
 network access shapes the answer into one event, and one field of that event is its identity, so the
 same item starts a workflow once. The owner can stop a source for good; only a new approval starts it
 again. Not covered: addresses that need a key, private addresses, several events per read.
@@ -235,7 +235,7 @@ persona's.
 **How a persona sees workflows** ([ADR 0034](../adr/0034-workflows-as-persona-tools.md)). A pinned
 workflow is a tool of its own in the persona's conversation. The others it may call are found with
 `workflow_search` and called with `workflow_call`. Bosco chooses the pins when it proposes
-the workflow, and the owner approves them on the card. A pin is a choice of context: the execute right
+the workflow, and the owner approves them with it. A pin is a choice of context: the execute right
 alone decides.
 
 Example (owner, 2026-12-02). A mail says "Rdv confirmé". A workflow that reads the mailbox on a schedule finds
@@ -296,7 +296,7 @@ versions, and are not visible to another workflow. A set keeps its 10,000 newest
 ### 4.3 Declarations and outputs
 
 Status: **in service in part**. Planned: a choice of sensitivity, optional output fields, and the list
-of the readers of a changed output on the card.
+of the readers of a changed output on the proposal.
 
 Each workflow declares the events it subscribes to, its **outputs**, the tools it uses, its limits,
 and a decision model for each `decide` step (the setting fills it at the proposal when it is absent).
@@ -383,15 +383,15 @@ event, two messages go out; this is accepted (to revisit if it happens in practi
 
 Status: **in service** ([ADR 0024](../adr/0024-workflow-modification.md)).
 
-A change is a **new version** of the whole definition, proposed on a card that shows the difference.
+A change is a **new version** of the whole definition, in a proposal that shows the difference.
 Once the owner approves:
 
 - the new version is active at once, and new events run on it;
 - a run already admitted finishes on the version it started with;
-- a card based on a version that is no longer the active one is withdrawn.
+- a proposal based on a version that is no longer the active one can no longer be accepted.
 
-A refused or expired card changes nothing. Every version is kept. Going back to one proposes its
-content as a new version, on a card like any other ([ADR 0026](../adr/0026-workflow-rollback.md)).
+A refused proposal changes nothing. Every version is kept. Going back to one proposes its
+content as a new version, in a proposal like any other ([ADR 0026](../adr/0026-workflow-rollback.md)).
 
 ### 4.8 Writes
 
@@ -436,12 +436,12 @@ Status: **in service**. These actions are the owner's alone, on the page; no too
 Status: **in service in part**. Planned: the incident tools of Bosco (6.4).
 
 - **Bosco**: the owner's main conversation. It reads the engine's tasks, workflows, runs and
-  cards, creates tasks, proposes workflows and HTTP sources, and tests its proposals, **only on the
-  owner's request**. It never takes initiative. A proposal does nothing until the owner approves its
-  card (6.3).
+  questions, creates tasks, proposes workflows, HTTP sources, personas, scheduled tasks, apps and
+  settings, lists what the host is made of, and tests its proposals, **only on the
+  owner's request**. It never takes initiative. A proposal does nothing until the owner accepts
+  it (6.3).
 - The owner may also grant it tools that no built-in definition holds: hand a goal to another persona
-  now, run a workflow on a note, propose a persona or a scheduled task (which the owner accepts), and list
-  what the host is made of.
+  now, and run a workflow on a note.
 - **Dispatcher**: **deterministic code, not a model**. It starts the board's automatic tasks (6.2). It
   holds no rights of its own and cannot be prompted.
 - **Budget, Ops and Shopper** ship as example personas. The owner can change or delete them.
@@ -455,15 +455,15 @@ cost budget.
 
 A persona is an agent file, `config/personas/<id>.md`: a role, a model, tools granted one by one or by
 group, MCP servers, a folder and a few switches. The owner edits it from the page. It is not a
-versioned definition and needs no card; the owner's save is the approval. No persona holds a shell,
+versioned definition and needs no proposal; the owner's save is the approval. No persona holds a shell,
 direct network access (`fetch`) or a local MCP program by default; the owner may grant them, and they
 are **not confined** to the persona's folder (7.4). Its environment:
 
 - a **private folder**, where its file tools work. Outside it, a file tool acts only in the owner's own
-  conversation, with the owner's permission card or a rule the owner made; a write is allowed once per
-  card. A session the owner takes no part in (a task) never leaves the folder with those tools.
+  conversation, with the owner's permission or a rule the owner made; a write is allowed once per
+  question. A session the owner takes no part in (a task) never leaves the folder with those tools.
 
-A persona works on a task, on a mission the owner scheduled, on a goal Bosco hands over, or
+A persona works on a task, on a scheduled task of the owner, on a goal Bosco hands over, or
 in the owner's conversation. **Each task runs in its own session**: a persona waiting on a workflow is
 never muted. A persona never modifies a workflow.
 
@@ -504,7 +504,7 @@ Task states and who moves them:
 | waiting → done / to do | a workflow that receives what the task waits for, or the owner |
 | to do → done | the owner, or a workflow that runs as the same persona as the workflow that created the task |
 | failure → running | the owner's relaunch, after a confirmation |
-| any except running → to do / waiting / done / cancelled | the owner; never back to do for a persona's failed task |
+| any except running → to do / waiting / done / cancelled | the owner; to waiting from to do only, and never back to do for a persona's failed task |
 
 - **Waiting**: the task waits for something outside Bosco's control and that is expected
   (a receipt, a date). Nothing is wrong.
@@ -548,7 +548,7 @@ The board starts that task by itself only when **the persona's « Tâches automa
 (off by default) and the task was created by the owner, by a persona, or by a workflow whose approved
 step says so ([ADR 0029](../adr/0029-automatic-tasks.md)). Otherwise the owner starts it by hand. A turn may
 last 10 minutes, and its end closes the task.
-Two other paths start a persona's turn, each on a task of its own: the owner's scheduled missions, and
+Two other paths start a persona's turn, each on a task of its own: the owner's scheduled tasks, and
 Bosco's delegation. The owner's messages are a separate, authenticated entry point and reach
 the persona directly.
 
@@ -564,41 +564,43 @@ flowchart LR
     owner(("Owner")) -- "message<br/>(direct, separate session)" --> chat["Persona conversation"]
 ```
 
-### 6.3 Authorization requests ("cards")
+### 6.3 Questions and proposals
 
 Status: **in service in part**. Planned: approving a workflow or a source from Telegram.
 
-A **card** is an authorization request with the context, the request and up to 4 options. It is
-answered once.
+A **question** is an authorization request with the context, the request and up to 4 options. A
+**proposal** is a change that waits for the owner, without a deadline. Each is answered once.
 
-| Card | Answered |
+| Request | Answered |
 | --- | --- |
 | A proposed workflow version or HTTP source | in the web app |
 | A question of an `ask` step | in the web app or with a Telegram button |
-| A persona's permission question, in the owner's conversation | in the web app |
+| A persona's permission question, in the owner's conversation | in the web app or with a Telegram button |
 
 On Telegram, a planned approval must show the same thing as the page: the difference when it fits in a message,
 otherwise a summary, the change of rights and a link to the page, bound to the same exact version.
 
-- **Every change of a workflow or a source** goes through a card showing the exact change. A free-text
+- **Every change of a workflow or a source** goes through a proposal showing the exact change. A free-text
   "yes" in a chat is never enough (defence against injected instructions). Personas, secrets, models
   and settings are changed by the owner himself, from a paired browser; no tool changes them.
-- **A card is bound to the exact change it shows.** Example: the card shows "workflow Invoices:
+- **A proposal is bound to the exact change it shows.** Example: it shows "workflow Invoices:
   adds a mail to the accountant"; before the owner answers, the draft gains a second recipient. The
-  owner's "Yes" must not approve a version they did not see, so the old card is withdrawn and a new
-  one is sent. A "Yes" applies once.
+  owner's "Yes" must not approve a version they did not see, so a new proposal
+  replaces the old one. A "Yes" applies once.
 - **No answer by the deadline grants nothing**, and is not a refusal: the run takes `on_refused`,
   as when the owner ignores the question, and says it got no answer.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Pending: card created
+    [*] --> Pending: question created
     Pending --> Approved: owner picks an option
     Pending --> Refused: owner refuses
     Pending --> Expired: no answer by the deadline
-    Pending --> Withdrawn: run cancelled or change edited
-    Expired --> Refused: treated as refusal
-    Approved --> [*]: change or effect applied once
+    Pending --> Ignored: owner ignores it
+    Pending --> Withdrawn: run cancelled
+    Expired --> [*]: refusal branch, no answer recorded
+    Ignored --> [*]: refusal branch, no answer recorded
+    Approved --> [*]: applied once
     Refused --> [*]: refusal branch (default no effect), may be asked again later
     Withdrawn --> [*]
 ```
@@ -659,11 +661,11 @@ flowchart LR
     persona -- "execute" --> wf
     out -- "outputs of its call" --> persona
     persona -. "no access" .-x input
-    coord -- "read definition,<br/>propose a change (card)" --> wf
+    coord -- "read definition,<br/>propose a change" --> wf
 ```
 
 The owner sees and withdraws a workflow's rights in Administration › Droits. A withdrawal applies at
-the next call, and only a card that names the right gives it back.
+the next call, and only a proposal that names the right gives it back.
 
 **Executing a workflow never grants access to its inputs.** The executor sees only the declared
 outputs. Otherwise a model could bypass the workflow and read raw data directly. A **current fact**
@@ -675,7 +677,8 @@ age.
 was created, whether an event or a persona started it; the persona only needs the execute right.
 When a persona calls a tool directly, it acts with its own rights. An `agent` step can use only the
 tools declared in it. A `tool` step needs more: the workflow's right, the persona's own grant of that
-tool, and, for an MCP call or a `fetch`, a written permission rule.
+tool, and, for an MCP call or a `fetch` of a site the approved
+definition does not write, a written permission rule.
 
 Temporary rights (planned) expire at a date or at the end of a given task, chosen when granted; never
 silently extended.
@@ -740,7 +743,8 @@ keys in the vault, rotation of the vault key, scope and expiry of a secret, a on
 - **A secret is used by its name.** A configuration names it (`{secret:github_token}` in the MCP
   servers' file) and the host puts the value in when it connects. An MCP server's answers are cleared
   of the values declared for it.
-- **Entry**: in Administration › Secrets, in a paired browser. Never a value in a chat. No route
+- **Entry**: in Administration › Secrets, or where a persona or a proposed MCP server asks for one, in a
+  paired browser. Never a value in a chat. No route
   returns a value.
 - **Storage**: named secrets are encrypted in a vault file, under a key kept outside Bosco's
   home and its backups. Names and dates are not secret.
@@ -804,14 +808,14 @@ What Bosco keeps, in one SQLite file (`engine.db`) unless said otherwise:
 | Events | admitted events, once per source and id |
 | Kanban | tasks, incidents, waiting keys, dependencies |
 | Workflow outputs | outputs with dates: latest = current fact, history = journal |
-| Schedules | waits of runs, reminders, missions. A cron schedule needs no row: it is computed from its definition and the last admission |
+| Schedules | waits of runs, reminders, scheduled tasks. A cron schedule needs no row: it is computed from its definition and the last admission |
 | Definitions | every version of workflows, HTTP sources and event kinds |
 | Runs and history | runs, saved step results, traces |
 | Rights | the rights of each workflow version and their withdrawal |
 | Effects | each tool call and its outcome: sent, failed, refused, unknown |
 | Keys already seen | per workflow |
-| Settings | model catalogue and assignments, retention |
-| In files | persona definitions and folders, the secrets vault, provider keys, Telegram and MCP configuration |
+| Settings | time zone, retention |
+| In files | persona definitions and folders, model catalogue and assignments, the secrets vault, provider keys, Telegram and MCP configuration |
 | In other databases | conversations (one per persona), permission rules, paired browsers |
 
 **Retention** ([ADR 0035](../adr/0035-run-retention.md)): event contents and step results are erased 30
@@ -831,20 +835,20 @@ MCP server keeps only the fields its steps declare.
 Status: **in service in part**. Planned: reminders, and the approval of workflows.
 
 - **Conversations**: the private chat and General talk to Bosco, a topic to its persona. Text
-  only. `/new` starts afresh.
-- **Questions** of `ask` steps, with one button per option.
+  and images. `/new` starts afresh.
+- **Questions** of `ask` steps, with one button per option, and those of a persona or an outside agent.
 - **What Bosco sends on its own**: a question waiting for the owner, the result of a task when he, or
-  the approved workflow, asked for it, and the message of an extension he allowed to write. Each
+  the approved workflow, asked for it, and the message of an app he allowed to write. Each
   leaves alone and at once. Failures are read on the page.
-- **Deadline**: a card gets an absolute deadline at creation, 24 hours later. Delivery and opening the
-  card do not move it.
+- **Deadline**: a question of an `ask` step gets an absolute deadline at creation, 24 hours later.
+  Delivery and opening it do not move it.
 
 ### 10.2 Web app
 
 Status: **in service**. The six screens of release 0.11.0:
 
-1. **Aujourd'hui**: what needs the owner: cards, tasks, notices.
-2. **Travail**: the kanban, reminders and missions.
+1. **Aujourd'hui**: what needs the owner: proposals, questions, tasks, reminders.
+2. **Travail**: the kanban, reminders and scheduled tasks.
 3. **Workflows**: graph, steps, versions, run history, proposals and their tests, HTTP sources and
    their health.
 4. **Conversation**: with any persona.
@@ -859,19 +863,19 @@ the interface grows without designing everything upfront.
 
 | # | As the owner, I want to... | so that... | Status |
 | --- | --- | --- | --- |
-| 1 | connect a new input (e.g. a mailbox) by asking Bosco | I never edit configuration files | in part: HTTP sources; MCP servers are added on the page |
+| 1 | connect a new input (e.g. a mailbox) by asking Bosco | I never edit configuration files | in part: HTTP sources and MCP servers |
 | 2 | describe a workflow in plain words and have Bosco turn it into a definition I can read | automations stay understandable | in service |
-| 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases for a new workflow, past events for a change |
+| 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases with simulated answers, not my recent events |
 | 4 | create a persona with its own topic and tools | each domain has one voice | in service |
 | 5 | have a persona see only the outputs of the workflows it runs, never my raw mails | a model cannot bypass the rules I set | in part: a persona granted a mail server reads mail |
-| 6 | get every new right, secret or extension as a card with the exact change | an injected instruction can never pass as my consent | in part: workflows and sources have a card; I grant the rest myself on the page |
+| 6 | get every new right, secret or extension as a proposal with the exact change | an injected instruction can never pass as my consent | in part: what Bosco prepares is a proposal; I grant the rest myself on the page |
 | 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |
 | 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
 | 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
 | 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: HTTP sources, on the page |
 | 13 | ask Bosco for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
 | 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
-| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
+| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; the public address and the trusted proxies apply at the next start |
 
 ## 12. Out of scope (for now)
 

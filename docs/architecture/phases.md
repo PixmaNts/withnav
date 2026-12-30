@@ -104,7 +104,7 @@ sequenceDiagram
     participant S as event source
     participant E as engine store
     participant W as worker
-    participant C as card / schedule
+    participant C as question / schedule
     S->>E: event
     E->>E: deduplicate, then insert event and runs (queued or held)
     W->>E: claim a queued run
@@ -113,7 +113,7 @@ sequenceDiagram
         W->>W: make the call
         W->>E: record sent, failed, refused or unknown, and the next step
         alt needs the owner
-            W->>C: pending card, run waiting
+            W->>C: pending question, run waiting
             C-->>E: answer or expiry, run queued again
         else schedule step
             W->>C: run_schedule.due_ms, run waiting
@@ -123,14 +123,14 @@ sequenceDiagram
     W->>E: succeeded, failed, timed_out or cancelled
 ```
 
-## An extension button
+## An app button
 
-Sources: `crates/bosco/src/extensions/` (`press.rs`, `acting.rs`), `store/extension_actions.rs`.
+Sources: `crates/bosco/src/apps/` (`press.rs`, `acting.rs`), `store/app_actions.rs`.
 
 ```mermaid
 sequenceDiagram
     participant O as owner (page)
-    participant X as extensions
+    participant X as apps
     participant N as bosco-n1-worker
     participant E as engine store
     participant R as outside service
@@ -169,7 +169,7 @@ sequenceDiagram
     W->>A: one process, one session, one prompt
     opt permission question
         A->>W: request
-        W->>O: card (page or Telegram)
+        W->>O: question (page or Telegram)
         O-->>A: answer, or refusal at the deadline
     end
     A-->>W: end

@@ -1,7 +1,7 @@
 # States: the machines the code runs
 
 Two kinds of source: a pure function (the task board), and the states the store actually writes in
-SQL (runs, effects, cards and the rest). Each section says which.
+SQL (runs, effects, questions and the rest). Each section says which.
 
 ## Task (board) — written in `bosco-engine/src/store/kanban/`
 
@@ -45,8 +45,8 @@ stateDiagram-v2
     held --> queued : persona resumed (persona.rs)
     queued --> running : claimed (claim/)
     running --> queued : claim released or expired
-    running --> waiting : card, call or schedule (cards/)
-    waiting --> queued : card answered or expired, call ended, time due
+    running --> waiting : question, call or schedule (run_questions/)
+    waiting --> queued : question answered or expired, call ended, time due
     running --> succeeded : runs/
     running --> failed : runs/
     running --> timed_out : runs/
@@ -78,18 +78,19 @@ stateDiagram-v2
 Recovery uses the class stored with the effect (`Store::reclaim_expired`): a read or idempotent call
 is sent again, a non-idempotent one ends `unknown` with an incident.
 
-## Card (authorization request) — `store/cards/`
+## Question of a run — `store/run_questions/`
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending
     pending --> approved : an option is chosen
     pending --> refused : the owner refuses
+    pending --> ignored : the owner ignores it
     pending --> expired : deadline passed
     pending --> withdrawn : run cancelled
 ```
 
-A card takes one answer, only with the `binding` the surface showed (`Changed` otherwise), from
+A question takes one answer, only with the `binding` the surface showed (`Changed` otherwise), from
 `telegram` or `web`.
 
 ## Proposal — `store/proposals.rs`, `crates/bosco/src/proposals.rs`
@@ -100,6 +101,7 @@ stateDiagram-v2
     open --> accepted : the owner accepts and it is applied
     open --> refused : the owner refuses
     open --> replaced : a newer proposal for the same thing, or one that names it
+    open --> withdrawn : the model replacement that prepared it is undone
 ```
 
 An answer names the version shown (`409 proposal_changed` otherwise), and is applied once.
@@ -139,7 +141,7 @@ stateDiagram-v2
     running --> cancelled : stop asked
 ```
 
-## Extension — `extension.state`, `store/extensions.rs`
+## App — `app.state`, `store/apps.rs`
 
 ```mermaid
 stateDiagram-v2
@@ -151,7 +153,7 @@ stateDiagram-v2
     removed --> enabled : approved again
 ```
 
-## Request sent by an extension's button — `store/extension_actions.rs`
+## Request sent by an app's button — `store/app_actions.rs`
 
 ```mermaid
 stateDiagram-v2
@@ -165,7 +167,7 @@ A row left at `sent` reads as `Unknown` and is never sent again.
 
 A redirection stays `sent`, with its status.
 
-The question asked before it leaves (`extension_question`) waits until the owner ignores it, what
+The question asked before it leaves (`app_question`) waits until the owner ignores it, what
 came of his « yes » is known, or it is 24 h old: a run that sent nothing and failed leaves it
 waiting. One question per button and content: pressed again, it replaces the one before. A new
 version, a removal or a restored home withdraws it. A press that carried a file that is no text

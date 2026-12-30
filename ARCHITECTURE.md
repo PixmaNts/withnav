@@ -19,7 +19,7 @@ and the files it was read from:
 | [`overview.md`](docs/architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? |
 | [`crates.md`](docs/architecture/crates.md) | Which crate owns what; the workspace dependency graph (from `cargo metadata`). |
 | [`entities.md`](docs/architecture/entities.md) | What the SQLite databases store; the central types. |
-| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, card, session, turn, outside agent work, app. |
+| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, question, proposal, session, turn, outside agent work, app. |
 | [`phases.md`](docs/architecture/phases.md) | The sequences: turn, permission, automatic task, workflow run, app button, outside agent, restart, backup. |
 
 Below this map: the principles, the module tables, what lives on disk, the selection contract, and
@@ -338,7 +338,7 @@ conversation keeps its snapshot, its epoch and its retired incarnations, a `cont
 `FetchContext` answer lands on the tab whose generation it carries (without marking it unread), and the
 status line shows the active tab's.
 
-**Permission request to answer.** Before each tool call of Bosco message, `run_loop`
+**Permission request to answer.** Before each tool call of an assistant message, `run_loop`
 (`run_decided`) checks tool availability for the session and role and the call's arguments
 (`preflight`), asks the tool whether the call could only fail (`Tool::refusal`, so the Captain is
 not asked to approve it), then makes ONE decision through `agent/authorize.rs`, which calls
@@ -365,7 +365,7 @@ session's `ToolCallFlows`: `flow` is `FlowRuntime::permission_pre_call` with the
 `rule_effect`, `rule`, `commands {raw, normalized, prefix}`, `inside_project`, `protected`, the
 active validated skill and `conversation.captain_messages` (`captain_messages_with_cut`); flows that
 gave no verdict of their own apply the rule. `protected_check` is
-`FlowRuntime::permission_protected_check`, the compiled-in node alone. Without a flow runtime the rule
+`FlowRuntime::permission_protected_check_with_effects`, the compiled-in node alone. Without a flow runtime the rule
 applies and the protected check is `Unavailable`. Children get the same flows without their effects.
 The built-in `permission-default` flow is enabled. The Captain's evidence is the session's own
 Captain messages, the Captain's answers to `ask` (tool results marked `answered_by: captain`,
@@ -450,7 +450,7 @@ list from the same questions.
 Bosco's page answers every question of a conversation on
 `POST /api/v1/personas/{persona}/conversations/{id}/questions/{question_id}` (a permission, a
 choice, or `ignore`). `Service::ignore_question` ends one as ignored and the turn goes on. Every
-end without the call running (ignored, a stop, a replacement, a message past a card) goes through
+end without the call running (ignored, a stop, a replacement, a message past a question) goes through
 `AgentActor::end_question`. The service reads the waiting question from one copy the runtime
 publishes, `RuntimeStatus::show_question`: the actor itself is lent to the running turn.
 
@@ -600,9 +600,9 @@ optional strict `<config>/bosco.json` moves either, absolute paths only, and a d
 `root` moves one persona's). It refuses a directory equal to, inside or containing WithNav's
 configuration or data directory, as resolved with the overrides above, and a persona root that
 overlaps Bosco's configuration, data or definitions folder, another root, or lies in a
-Git checkout (`BoscoDirs::root_refusal`). The data folder
+Git checkout (`BoscoDirs::root_refusal_below`). The data folder
 holds `bosco.db` (conversations), the harness's permission and memory database under its fixed
-name `withnav.db` (rules, decisions, validations; Bosco's own file, not WithNav's), secrets,
+name `withnav.db` (rules, decisions, validations; Bosco's own file, not WithNav's),
 captures and logs; each conversational persona's conversations are in `<data>/personas/<persona>.db`,
 whatever its root, and its sessions work in its root (a conversation is reached in its persona's
 root, so moving a root leaves earlier conversations unlisted); only the tool-less profile (`ask`,
@@ -612,7 +612,7 @@ mail extraction) works in `<data>/workspace`. Each persona service's skill disco
 another skill.
 `<config>/persona-mcp.json` declares how to reach the MCP servers the personas' definitions grant
 (plain entries over HTTP without credentials; entries wrapped in `"withnav"` through the
-harness's stdio or authenticated HTTP transport, secrets from `{env:}` only); it grants nothing. The models catalogue is `<config>/models.json`, never one
+harness's stdio or authenticated HTTP transport, secrets from `{env:}` or `{secret:}` only); it grants nothing. The models catalogue is `<config>/models.json`, never one
 from a workspace, and no global instruction or skill folder under the home directory is read. The
 fixed floor protects these two directories in its sessions.
 
@@ -666,9 +666,8 @@ has no `.withnav/`, `.navai/` then `.navigator/` is used in its place, and `NAVA
 fallback for `WITHNAV_*` (both in `paths.rs`). Nothing moves the per-user configuration and data
 files of the former names: the start-up migration was removed on 2026-10-09. The LSP accepts
 legacy `navigator/*` requests but emits `withnav/*`; wire readers accept `driver` and writers emit `captain`.
-See [ADR 0014](docs/adr/0014-rebrand-withnav.md). Internal names such as
-`requires_driver` and `driver_selected_skill` remain technical identifiers, not
-user-facing roles.
+See [ADR 0014](docs/adr/0014-rebrand-withnav.md). The internal name
+`driver_selected_skill` remains a technical identifier, not a user-facing role.
 
 **Background children.** Admission reserves capacity and snapshots the parent's complete effective
 execution configuration and policy. Publication and failed-start cleanup have parent- and
@@ -961,7 +960,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Bosco's engine state lives in `bosco-engine` (sole writer of `engine.db`);
   `crates/bosco` composes the web host, pairing and the harness host. See the
   [Bosco README](crates/bosco/README.md). SQL stays in `bosco-engine`'s `store/`: a
-  new web read is a store projection (`store/views.rs` for tasks and cards,
+  new web read is a store projection (`store/views.rs` for tasks and questions,
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
   `bosco-core::api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
   the opening, the ports and the clock), then one line in the host's route table (`crates/bosco/src/web/routes.rs`).
@@ -969,7 +968,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
   `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
   through a tool of `crates/bosco/src/engine_tools.rs`, granted by exact name to its persona
-  (the task board's two tools to any persona, the others to Bosco alone; each persona
+  (the task board's two tools and the reminders' three to any persona, the others to Bosco alone; each persona
   service's `EngineHooks` records that persona as the creator).
   A workflow or a source is installed only by the owner accepting its proposal, which the engine
   writes with the numbered version and which activates that version in the transaction that records
@@ -980,8 +979,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
   the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
   tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (in `local.rs` when it
-  stays in the home), its static checks in `bosco-core`'s validator, and its admission in
-  `store/definitions/`'s supported steps.
+  stays in the home), its static checks in `bosco-core`'s validator, and what it
+  needs of the host in `missing_capabilities` (`store/definitions/`).
   A run cut short is read in this order: `store/claim/` (a run is taken under a lease, and
   `reclaim_expired` takes it back), `store/effects.rs` (a tool call noted before it leaves, settled
   once, or of unknown outcome) and `store/checkpoint/` (a step's work and the next position, in one
@@ -1002,9 +1001,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Telegram. The
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/phone_question.rs` writes a permission request.
-  Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
-  The questions of workflows are `telegram/run_questions.rs`; an outside agent's are
-  `telegram/agent_questions.rs`, which keeps no copy of the question.
+  Whether a question offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
+  The questions of workflows are `telegram/run_questions.rs`; an outside agent's are in
+  `telegram/question.rs`, which keeps no copy of the question.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/bosco.json`,
@@ -1064,7 +1063,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
   shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
   the next opening after a kill shows the display; a bare
-  connection (a navigation, a preconnect) and WebRTC cannot be forbidden, which the card says.
+  connection (a navigation, a preconnect) and WebRTC cannot be forbidden, which the proposal says.
   nav's MCP Apps (`src/server/mcp_app.rs`) keep their own store: their policy and permissions differ.
 
 - MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
@@ -1106,7 +1105,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   tied to the version it began with: another one in service, or a removal, ends it
   without writing more. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
-- A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): given to
+- A message of a trigger (`message = true`; `after` returns `{"message": {title, text}}`): given to
   `engine.db` (`app_message`) once the publication is kept. The page reads it with
   the reminders' notices; `telegram/outbound.rs` sends it at once, marked before it leaves; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `app_silenced` outlives versions.
@@ -1127,13 +1126,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - An `ask` step offers fixed `options` or `choose`s one item of a list the run computed
   (`workers/choose.rs`: 20 items at most, never cut; items and what is shown of them are frozen in
-  the card's request, and the item later steps read comes from there).
+  the question's request, and the item later steps read comes from there).
 - The rights approved workflow versions hold live in `store/grants.rs` (read, withdrawn and
   brought back there only); the "Always" rules live in the harness's permission database.
   `web/rights.rs` shows both.
 
 - A workflow's `tool` step reaches MCP servers and the granted native tools through
-  `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer. A `fetch`
+  `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer; a `fetch` of a site the accepted
+  definition writes needs none. A `fetch`
   listed in an `agent` step needs no rule for a public address: the approved version is the consent. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
@@ -1170,12 +1170,11 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `engine/pages.tsx` holds the one list of the owner's own pages the bar of applications reads: whatever
   adds a page joins `useOwnPages`.
 
-- A card's sentences come from `bosco-engine`'s `engine/workflows.rs` and `engine/reading.rs`
+- A proposal's sentences come from `bosco-engine`'s `engine/workflows.rs` and `engine/reading.rs`
   (what a definition does, without an expression) and from the page's `engine/proposal-abilities.tsx`
-  (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `proposal-reading.test.tsx` and `workflows.rs` check in every place a step can stand.
+  (what it may do). It folds the exact definition and its long explanations. A new kind of step gets its line in both, which `proposal-reading.test.tsx` and `workflows.rs` check in every place a step can stand.
   The page reads a definition (`engine/definition.ts`) to show it and checks nothing again: the server read it
-  first. A new kind of step or field is typed and listed there (`DESCRIBED`), or the card quotes it as it has
-  no words for it. A proposal is drawn with hidden characters written out. A step's branches are listed in one place, `armsOf` in `engine/workflow-graph.ts`.
+  first. A new kind of step or field is typed there. A proposal is drawn with hidden characters written out. A step's branches are listed in one place, `armsOf` in `engine/workflow-graph.ts`.
 
 - What the owner attaches to a conversation: images follow nav's attachment store, other files go
   to the persona's folder unopened (`persona_files.rs`, `web/conversation_attachments.rs`). The
@@ -1183,9 +1182,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   (`session/store/search.rs`).
 
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
-  only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
-  where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
-  Reject for their cards, and `session_tools.rs` replaces an installed `bash` with
+  only) are the harness's own tools: `grants.rs` lets them through with the owner present,
+  where nav's permission flow decides unchanged and the owner's answer route accepts Allow once or
+  Reject, and in a task turn that is not scheduled, where a call that would be asked is refused;
+  `session_tools.rs` replaces an installed `bash` with
   `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits
   Bosco's credentials. Shipped skills per persona (`crates/bosco/src/shipped_skills.rs`,
   `python` with `bash`) are synced at start and on each definition save.
@@ -1202,7 +1202,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   conversation the owner opens), opens it as a task turn before the first prompt (the gate
   refuses engine writes, questions to the owner and delegation there, and a call that would be
   asked is refused to the model), sends the goal with nav's `parent:agent` source and waits with
-  `host::send_and_wait`. A turn that yields on a card is stopped (`close_session`), never
+  `host::send_and_wait_task`. A turn that yields on a question is stopped (`close_session`), never
   answered. The task is the engine's: `Engine::start_delegated_task` and `close_delegated_task`
   (`bosco-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
   kanban's own transitions, fenced by the target session's lock.
@@ -1220,7 +1220,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
   memory with the run (`agent_asks.rs`) and take one answer, from `web/questions.rs` or from the
-  message of `telegram/agent_questions.rs`, both showing the call as `shown_call` writes it.
+  message of `telegram/question.rs`, both showing the call as `shown_call` writes it.
 
 - What waits for the owner is one list and one answer route (`web/questions.rs`): it reads each
   work's own questions (pending step questions, `apps.questions()`, `agent_asks`) and passes the
@@ -1466,7 +1466,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   this module for a new one.
 - Bosco's instants are milliseconds since 1970: convert them through
   `bosco_core::time::instant`, which says how each conversion rounds (rounded up for a
-  workflow's clock and `schedule` instants and the date confirmed before a purge, cut elsewhere). A text shown to the second
+  workflow's clock and `schedule` instants, cut elsewhere). A text shown to the second
   or in the owner's zone is built by its caller.
 - An identifier the engine composes in more than one place, or rebuilds or matches in SQL, is
   written in `crates/bosco-engine/src/ids.rs`, with its SQL form. One with a single writer stays
@@ -1498,7 +1498,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   an event, a summary or a client type. Chat Completions captures OpenRouter's `reasoning_details`
   (`reasoning_details.rs`): one item per assembled entry (grouped by `index`, `text`/`summary`
   fragments concatenated, a later chunk at the same index adds its `signature`), kind
-  `reasoning_details`, written back as `"reasoning_details": [...]` on Bosco message for the
+  `reasoning_details`, written back as `"reasoning_details": [...]` on the assistant message for the
   same producer. Entries in `format: openai-responses-v1` are captured under kind
   `reasoning_details.openai-responses-v1`, which no wire sends until replaying them is verified.
 - A new model call goes through `ModelClient`. A new navigator layer seam goes in `ports.rs`, with

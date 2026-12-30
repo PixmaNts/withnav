@@ -20,7 +20,7 @@ flowchart TB
 
     subgraph bosco["bosco serve — the personal assistant (crates/bosco)"]
         bweb["web/ — /api/v1 routes, personas, conversations, admin, backup"]
-        beng["bosco-engine — SQLite store, events, runs, board, cards"]
+        beng["bosco-engine — SQLite store, events, runs, board, questions, proposals"]
         bn1["bosco-n1-worker — one bounded process per small program"]
         bweb --> beng
         bweb --> bn1

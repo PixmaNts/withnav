@@ -62,10 +62,10 @@ covers calls.
 - A worker **claims** the oldest eligible run for 60 seconds, and can renew the claim while a step runs. A
   worker whose claim expired cannot write any more; the run is queued again.
 - Two runs of one workflow never execute at the same time. Each workflow declares a **mode**:
-  - `parallel` (default): a run waiting for a card or a call does not hold back the next one;
-  - `queued`: one run at a time, in admission order. A run waiting for a card keeps its turn. A failed or
+  - `parallel` (default): a run waiting for a question or a call does not hold back the next one;
+  - `queued`: one run at a time, in admission order. A run waiting for a question keeps its turn. A failed or
     cancelled run frees it.
-- **Waiting never holds a worker.** A run waiting for a card, a date or a called workflow releases its
+- **Waiting never holds a worker.** A run waiting for a question, a date or a called workflow releases its
   worker and is queued again when the wait ends.
 
 ## 5. Data between steps
@@ -112,8 +112,8 @@ never sent again.**
 
 A third class, `idempotent`, is an app's write kept once under the call's name: it is called again.
 
-Bosco's own Telegram messages are not effects of a run: the channel sends a notice at most once, and
-may send a permission or ask card again when it cannot tell whether the card arrived.
+Bosco's own Telegram messages are not effects of a run: the channel marks each just before it
+leaves, and sends it again only when nothing left.
 
 ### 6.3 Restart rules by step
 
@@ -129,9 +129,10 @@ An `agent` step runs the workflow's own persona for a bounded job, never a full 
 
 - `goal` and the N0 `arguments` projected as its only data;
 - `tools`: the exact list, empty for none, 16 at most. An entry is a native tool (`read`, `grep`, `glob`,
-  `fetch`, `write`, `edit`, `bash`) or `workflow:<id>` of a callable workflow that allows the workflow's
+  `fetch`, `write`, `edit`, `bash`), an MCP tool `mcp:<server>/<tool>` the persona holds, or `workflow:<id>` of a
+  callable workflow that allows the workflow's
   persona. The approved version is the grant; a workflow tool still needs the persona's execute right at
-  each call. The approval card names every tool and marks those able to act outside;
+  each call. The proposal names every tool and marks those able to act outside;
 - `max_turns` from 1 to 20, plus `max_output_tokens` and `timeout_s`. The model is told how many turns
   remain, and the last request offers no tool;
 - an optional `result`: a closed object schema. Later steps read `<step>.answer` (text) when there is none,
@@ -162,10 +163,10 @@ An `agent` step runs the workflow's own persona for a bounded job, never a full 
 ## 8. Limits, failures, cancellation
 
 **Allowance.** Each run has an execution allowance that counts the time of its steps only. Time in the
-queue, waiting for a card, a date or a child, and host downtime do not count. What remains is saved with
+queue, waiting for a question, a date or a child, and host downtime do not count. What remains is saved with
 each checkpoint. A run without any left ends `timed_out`.
 
-**Cards** expire 24 hours after creation. Expiry means refusal.
+**Questions** expire 24 hours after creation. Expiry grants nothing: the run takes `on_refused`.
 
 **A failed step ends the run.** Retries and a branch taken on failure are planned.
 
@@ -177,18 +178,18 @@ each checkpoint. A run without any left ends `timed_out`.
 | succeeded | back to zero |
 | cancelled, refused for a withdrawn right, or an outside service that does not answer (an MCP server, a model, a `fetch` whose host is not found, refuses, cuts, times out or answers 429, 502, 503 or 504) | none |
 
-**Cancellation**, by the owner alone, happens between steps. A call already sent is not cut. A pending card
+**Cancellation**, by the owner alone, happens between steps. A call already sent is not cut. A pending question
 is withdrawn, and a called workflow is asked to stop.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Queued: admitted or called
     [*] --> Held: workflow invalid or persona paused
-    Held --> Queued: eligible again
+    Held --> Queued: persona resumed
     Queued --> Running: worker claims it
     Running --> Running: step done, checkpoint
     Running --> Queued: claim expired
-    Running --> Waiting: card, date or called workflow
+    Running --> Waiting: question, date or called workflow
     Waiting --> Queued: the wait ended
     Running --> Succeeded: last step done
     Running --> Failed: a step failed
@@ -196,7 +197,7 @@ stateDiagram-v2
     Running --> Stopped: outcome of a call unknown
     Running --> Cancelled: between two steps
     Queued --> Cancelled
-    Waiting --> Cancelled: card withdrawn
+    Waiting --> Cancelled: question withdrawn
     Succeeded --> [*]
     Failed --> [*]
     TimedOut --> [*]

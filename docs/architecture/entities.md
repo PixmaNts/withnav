@@ -8,9 +8,9 @@ The schemas are read from the code, not from a live database.
 | `<home>/data/personas/<id>.db` | Bosco | each persona's sessions (same session schema) |
 | `<home>/data/bosco.db` | Bosco | sessions of `bosco ask` |
 | `<home>/data/withnav.db` | Bosco | permissions |
-| `<home>/data/engine.db` | Bosco | the engine: definitions, events, runs, board, cards |
-| `<home>/data/browser.db` | Bosco | pairing codes, browser sessions and devices, password account, OIDC provider |
-| `<home>/data/extensions/<id>/data.sqlite` | Bosco | one extension's own tables, plus `_bosco_*` bookkeeping |
+| `<home>/data/engine.db` | Bosco | the engine: definitions, events, runs, board, questions, proposals |
+| `<home>/data/browser.db` | Bosco | pairing links, browser sessions, password account, OIDC provider |
+| `<home>/data/apps/<id>/data.sqlite` | Bosco | one app's own tables, plus `_bosco_*` bookkeeping |
 
 ## Sessions
 
@@ -78,7 +78,7 @@ Neither is rebuilt from the other.
 
 One file, `crates/bosco-engine/src/store/schema.sql`, under one number (`PRAGMA user_version`):
 a database of another number is refused. The main relations follow; `workflow`, `persona` and
-`extension` point at `definition_version`.
+`app` point at `definition_version`.
 
 ```mermaid
 erDiagram
@@ -96,8 +96,8 @@ erDiagram
     run ||--o{ agent_call : ""
     run ||--o| run_schedule : "parked until due_ms"
     run ||--o{ output : ""
-    run ||--o{ card : "a step asks"
-    card ||--o| card_withdrawal : ""
+    run ||--o{ run_question : "a step asks"
+    run_question ||--o| run_question_withdrawal : ""
 ```
 
 ```mermaid
@@ -106,14 +106,14 @@ erDiagram
     delegation_attempt ||--o{ delegation_attempt_call : ""
     task ||--o{ task_dependency : ""
     task ||--o{ waiting_task_key : ""
-    task ||--o{ mission : "last task"
-    timer ||--o{ timer_notice : ""
+    task ||--o{ scheduled_task : "last task"
+    reminder ||--o{ reminder_firing : ""
 ```
 
 Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `kept_display`,
-`proposal`, `setting` and `change_log`, the extension tables (`extension`, `extension_file`,
-`extension_question`, `extension_action`, `extension_waiver`,
-`extension_message`), and run retention.
+`proposal`, `setting` and `change_log`, the app tables (`app`, `app_file`,
+`app_question`, `app_action`, `app_waiver`, `app_message`, `app_silenced`,
+`app_trigger`), and run retention.
 
 ## Central types
 
@@ -125,6 +125,6 @@ Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `ke
 | `Question` | `withnav-harness/src/agent/question.rs` | what a yielded agent waits for: a text or a choice, a secret, a permission |
 | `Verdict`, `Decision` | `withnav-harness/src/permission/decide.rs` | run, deny or ask, plus a trace |
 | `TaskState`, `workflow_may_move` | `bosco-core/src/kanban.rs` | a task's states, and the moves a workflow may make |
-| `RunState`, `run_transition` | `bosco-core/src/execution.rs` | a workflow run's states |
-| `EffectState`, `effect_transition` | `bosco-core/src/execution.rs` | an external call's states |
-| `CardState` | `bosco-engine/src/cards/mod.rs` | an authorization card's states |
+| `RunState` | `bosco-core/src/execution.rs` | a workflow run's states |
+| `EffectClass` | `bosco-core/src/execution.rs` | whether an external call in doubt may be made again |
+| `QuestionState` | `bosco-engine/src/run_questions/mod.rs` | the states of a run's question |

@@ -44,7 +44,7 @@ Open the link in your browser within 5 minutes. It works once. If you set the pu
 
 ## The vault
 
-Without a key, the [secrets vault](first-start.md) stays locked: the page can keep no secret, and you cannot set up an identity provider.
+Without a key, the [secrets vault](install.md#6-create-the-secrets-vault) stays locked: the page can keep no secret, and you cannot set up an identity provider.
 
 1. Make the key, once:
 
@@ -188,7 +188,7 @@ If you already have Authelia, add only the client. The page [Sign in](sign-in.md
 Then:
 
 1. Run `sudo bosco pair`: the link is at your public address. Open it.
-2. In **« Administration »**, **« Connexion »** (sign-in), set up Authelia with the client’s secret and link your identity.
+2. In « Administration », **« Connexion »** (sign-in), set up Authelia with the client’s secret and link your identity.
 
 Bosco must reach `https://auth.example.com` from the server. If your certificates come from an authority of your own, add it to `security.pki.certificateFiles`.
 
@@ -216,7 +216,7 @@ This protects the rest of the server. It does not protect Bosco from its own per
 
 For an [outside agent](outside-agents.md) on this server, the program must be in the service’s `PATH`: add it, with `node` if it needs it, to `services.bosco.extraPackages`. It runs as the `bosco` account, whose home folder is `stateDir`: that account must be signed in to the agent’s service. Its working folder must be in `stateDir` or in `services.bosco.readWritePaths` if it must write there.
 
-### Open another machine to them
+### Open another machine to it
 
 Bosco runs under its own account, `bosco`, which has no SSH key. Create one for it, then show it:
 
@@ -279,19 +279,24 @@ nix flake update withnav
 sudo nixos-rebuild switch --flake .#server
 ```
 
-The page offers no update here: it says the installed version and « Installé par NixOS » (installed by NixOS).
+The installed version is written at the foot of « Administration » (**« Version installée »**).
 
 Before a new version starts for the first time, a backup is written. If it fails, for want of space for example, Bosco starts all the same and the journal says so: `journalctl -u bosco`. It is named `backup-…-before-…`, and you delete it yourself in the page.
 
-### Go back
-
-`nixos-rebuild switch --rollback` brings the old program back, not the old data. If the new version had changed the database, the old one does not start, and changes nothing. The log says `database version … is newer than supported version …`:
+**0.16.1 refuses the data and the backups of 0.16.0, and leaves them as they are.** It does not start, and the journal says `comes from another version of Bosco`. [Go back](#go-back), or start from an empty folder, where everything the page sets has to be set up again:
 
 ```sh
-journalctl -u bosco -n 20
+sudo systemctl stop bosco
+sudo mv -T /var/lib/bosco /var/lib/bosco.before
+sudo systemd-tmpfiles --create --prefix=/var/lib/bosco
+sudo systemctl start bosco
 ```
 
-Restore the `backup-…-before-…` backup, as above. What happened since is lost.
+Then ask for [the first link](#the-first-link).
+
+### Go back
+
+`nixos-rebuild switch --rollback` brings the old program back. If the new version had refused the data, it changed nothing in it: the old one finds it as it was. If you had started from an empty folder, first stop Bosco and put `/var/lib/bosco.before` back in its place.
 
 ## Without authentication (dangerous)
 
@@ -317,4 +322,4 @@ Restore the `backup-…-before-…` backup, as above. What happened since is los
 | `dangerouslyDisableAuthentication` | `false` | no sign-in at all |
 | `package` | the flake’s | the program |
 
-Next: [connect a model](first-start.md).
+Next: [open the page and connect a model](first-start.md).

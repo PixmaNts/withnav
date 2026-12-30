@@ -34,8 +34,8 @@ In scope:
 - the Rust core (`nav`, `nav lsp`);
 - the VS Code extension;
 - the web client (`webui/`);
-- Bosco, the personal assistant (`crates/assistant`): its server and web page, browser pairing, the encrypted
-  vault, Telegram, the webhook source, the N1 worker and the updater;
+- Bosco, the personal assistant (`crates/bosco`): its server and web page, browser pairing, the encrypted
+  vault, Telegram and the N1 worker;
 - the website and documentation;
 - CI and release infrastructure.
 
@@ -71,5 +71,5 @@ Facts that matter when you assess impact:
   network, and put a trusted HTTPS proxy in front of it for remote use. Browsers must be paired. Its
   named secrets are in an encrypted vault, whose key is kept outside its data.
 - WithNav has no telemetry. It contacts the model providers and MCP servers you configure, and the
-  addresses an agent fetches. Bosco also contacts Telegram when you set it up, the sources you
-  approve, and GitHub to look for its own updates.
+  addresses an agent fetches. Bosco also contacts Telegram when you set it up, and the sources you
+  approve.

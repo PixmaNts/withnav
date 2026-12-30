@@ -339,7 +339,7 @@ mod tests {
             .record(&decision("open", Outcome::Pending, dir.path()))
             .unwrap();
 
-        assert_eq!(store.prune_decisions(2).unwrap(), 3);
+        assert_eq!(prune_settled(&store.db(), 2).unwrap(), 3);
         let kept = sessions_and_ids(&store, 10)
             .into_iter()
             .map(|(_, id)| id)
@@ -803,14 +803,6 @@ impl PermissionStore {
         )?)
     }
 
-    /// Prunes the decision history down to the newest `max` settled rows, the
-    /// pass a retention bound needs. Returns how many rows were removed.
-    /// Nothing is removed while fewer settled rows exist, and a ceiling of 0
-    /// prunes nothing.
-    pub fn prune_decisions(&self, max: usize) -> Result<usize, Error> {
-        prune_settled(&self.db(), max)
-    }
-
     pub fn update_outcome(
         &self,
         id: i64,
@@ -841,6 +833,32 @@ impl PermissionStore {
         Ok(self.db().execute(
             "UPDATE permission_decisions SET outcome='cancelled' WHERE id=?1 AND outcome='pending'",
             params![id],
+        )? != 0)
+    }
+
+    /// Settles a decision that is still pending, and only then: one a later
+    /// decision already settled keeps its outcome.
+    pub fn settle_if_pending(
+        &self,
+        id: i64,
+        outcome: Outcome,
+        captain_answer: Option<&Value>,
+        approved_by: Option<&str>,
+    ) -> Result<bool, Error> {
+        Ok(self.db().execute(
+            "UPDATE permission_decisions SET outcome=?1,
+             captain_answer=COALESCE(?2,captain_answer), approved_by=COALESCE(?3,approved_by)
+             WHERE id=?4 AND outcome='pending'",
+            params![
+                outcome.as_str(),
+                captain_answer
+                    .map(bound_answer)
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                approved_by,
+                id
+            ],
         )? != 0)
     }
 

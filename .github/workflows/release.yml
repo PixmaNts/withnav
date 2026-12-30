@@ -148,9 +148,8 @@ jobs:
           if-no-files-found: error
 
   # Bosco, the personal assistant, and its N1 worker, one archive per architecture. Only a pushed tag
-  # stamps the release version into the binary and signs the archive: an unsigned or `dev`
-  # archive is never installed by Bosco's updater, so a manual or pull-request build can
-  # never be mistaken for a release.
+  # stamps the release version into the binary and signs the archive: a manual or pull-request build
+  # stays `(dev)` and unsigned, so it can never be mistaken for a release.
   bosco:
     name: bosco ${{ matrix.target }}
     needs: verify
@@ -181,7 +180,7 @@ jobs:
           TARGET: ${{ matrix.target }}
           BOSCO_RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.verify.outputs.version || '' }}
           CARGO_PROFILE_RELEASE_STRIP: symbols
-        run: cargo zigbuild --release --locked -p assistant -p assistant-n1-worker --target "$TARGET"
+        run: cargo zigbuild --release --locked -p bosco -p bosco-n1-worker --target "$TARGET"
       - name: Tar the binaries
         env:
           TARGET: ${{ matrix.target }}
@@ -196,8 +195,8 @@ jobs:
       - name: Install minisign
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: sudo apt-get update && sudo apt-get install -y minisign
-      # The trusted comment is covered by the global signature: the updater reads the version and
-      # target from it, so a validly signed archive cannot be renamed into another release.
+      # The trusted comment is covered by the global signature: it names the version and target, so a
+      # validly signed archive cannot be renamed into another release.
       - name: Sign the archive
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
@@ -217,10 +216,10 @@ jobs:
           (umask 077 && printf '%s\n' "$MINISIGN_KEY" > "$key")
           printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m "dist/$archive" \
             -t "version:$VERSION target:$TARGET file:$archive"
-          # Binaries embed crates/assistant/release.pub: a signature that key does not verify (a
-          # secret of another key pair, or the committed placeholder) would publish a release
-          # every installed copy refuses, so the tag fails here instead.
-          minisign -Vm "dist/$archive" -p crates/assistant/release.pub
+          # The owner checks each download against crates/bosco/release.pub: a signature that key
+          # does not verify (a secret of another key pair) would publish an archive he refuses, so
+          # the tag fails here instead.
+          minisign -Vm "dist/$archive" -p crates/bosco/release.pub
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-bosco-${{ matrix.target }}
@@ -293,13 +292,13 @@ jobs:
         run: |
           mkdir built
           tar -xzf "assets/bosco-$VERSION-x86_64-unknown-linux-musl.tar.gz" -C built --strip-components=1
-          # A program that does not know its version is offered no update.
+          # A tagged program says the release it is.
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$(built/bosco --version)" != "bosco $VERSION" ]; then
             echo "the archive holds $(built/bosco --version), not $VERSION" >&2
             exit 1
           fi
           (cd acceptance && npm ci)
-          python3 acceptance/run.py --assistant built/bosco --no-skip
+          python3 acceptance/run.py --bosco built/bosco --no-skip
 
   # CI runs on the tagged commit when it reaches main. Nothing is published before its jobs pass.
   # rust-windows is not in the list: it is not required to merge either. When a job of CI failed for

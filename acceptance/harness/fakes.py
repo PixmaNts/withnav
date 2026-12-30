@@ -1,6 +1,6 @@
-"""Loopback stand-ins for what the assistant talks to: the Bot API, a model provider, an MCP server.
+"""Loopback stand-ins for what Bosco talks to: the Bot API, a model provider, an MCP server.
 
-Each keeps what it received, so that a journey asserts on what left the assistant. A request a
+Each keeps what it received, so that a journey asserts on what left Bosco. A request a
 fake did not expect is an entry of its `errors`, which every journey checks at its end.
 """
 
@@ -38,7 +38,7 @@ class Fake:
                     self.end_headers()
                     self.wfile.write(answer)
                 except OSError:
-                    pass  # The assistant hung up, as it does when it stops.
+                    pass  # Bosco hung up, as it does when it stops.
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -63,7 +63,7 @@ class Bot(Fake):
 
     `getUpdates` filters by offset as Telegram does, with one difference on purpose: an update
     already confirmed is kept and served again to whoever asks from an older offset, so an
-    assistant that forgot where it was is caught handling it twice.
+    bosco that forgot where it was is caught handling it twice.
     """
 
     TOKEN = "123456:acceptance-bot"
@@ -135,7 +135,7 @@ class Bot(Fake):
         return callback["id"]
 
     def handled(self, callback_id):
-        """Whether the assistant asked for what comes after this tap, so is done with it."""
+        """Whether Bosco asked for what comes after this tap, so is done with it."""
         after = int(callback_id.removeprefix("tap-")) + 1
         with self.changed:
             return any(offset is not None and offset >= after for offset in self.polls)
@@ -175,14 +175,7 @@ class Model(Fake):
     the model says « Terminé. ». `decide` answers a workflow's decision from the state it is given.
     The questions of the permission flow are answered « acts outside », so a call is asked about;
     with `permission = "requested"` they are answered « the owner asked for it », so it is not.
-
-    Bosco also has a finished conversation read for what it teaches about the owner: `readings`
-    keeps what each such call was given, and `lessons` maps a piece of the owner's messages to the
-    lessons to answer, none without it.
     """
-
-    # What only the instructions of that reading say.
-    READER = "worth remembering"
 
     KEY = "synthetic-acceptance-provider-key"
 
@@ -192,8 +185,6 @@ class Model(Fake):
         self.decide = decide
         self.decisions = []
         self.prompts = []
-        self.readings = []
-        self.lessons = {}
         super().__init__()
 
     def answer(self, path, headers, body):
@@ -226,8 +217,6 @@ class Model(Fake):
 
     def _chat(self, body):
         messages = body["messages"]
-        if self.READER in str(messages[0]["content"]):
-            return self._read(body)
         last = max(i for i, m in enumerate(messages) if m["role"] == "user")
         content = messages[last]["content"]
         if not isinstance(content, str):
@@ -252,16 +241,6 @@ class Model(Fake):
         else:
             delta, finish = {"content": reply}, "stop"
         return self._stream(delta, finish)
-
-    def _read(self, body):
-        if body.get("tools"):
-            raise ValueError("the reading of a conversation was offered tools")
-        given = json.loads(body["messages"][-1]["content"])
-        with self.changed:
-            self.readings.append(given)
-        typed = " ".join(m["text"] for m in given["messages"] if m["who"] == "owner")
-        lessons = next((found for piece, found in self.lessons.items() if piece in typed), [])
-        return self._stream({"content": json.dumps({"done": True, "lessons": lessons})}, "stop")
 
     def _stream(self, delta, finish):
         chunk = {"choices": [{"index": 0, "finish_reason": finish, "delta": delta}]}

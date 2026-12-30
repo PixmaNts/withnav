@@ -1,0 +1,3835 @@
+//! The engine host's web routes, through the router as a browser or a script reaches them.
+
+use std::time::{Duration, SystemTime};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+    response::Response,
+};
+use bosco::BoscoDirs;
+use bosco::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
+use bosco::persona_host::PersonaHost;
+use bosco::personas::Persona;
+use bosco::web::{Class, Conversations, HostConfig, HostState, Route, router, routes};
+use bosco_engine::Engine;
+use bosco_engine::test_support::sample;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+#[path = "support/vault.rs"]
+mod vault_support;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const ORIGIN: &str = "http://127.0.0.1:8711";
+const PROBLEM: &str = "application/problem+json";
+
+struct Host {
+    dir: tempfile::TempDir,
+    app: Router,
+    engine: Engine,
+    personas: Option<PersonaHost>,
+}
+
+/// The directories of a test host whose database and settings sit at `root`.
+fn host_dirs(root: &std::path::Path) -> BoscoDirs {
+    let mut dirs = BoscoDirs::under(root).unwrap();
+    dirs.data_dir = root.to_path_buf();
+    dirs.config_dir = root.join("config");
+    dirs
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+}
+
+fn config(public_origin: Option<&str>) -> HostConfig {
+    HostConfig {
+        listen: "127.0.0.1:8711".parse().unwrap(),
+        public_origin: public_origin.map(str::to_owned),
+    }
+}
+
+impl Host {
+    async fn new() -> Self {
+        Self::with(config(None), |state| state).await
+    }
+
+    /// A host with the personas too, which the routes of what Bosco proposes read.
+    async fn proposing() -> Self {
+        Self::build(config(None), true, |state| state).await
+    }
+
+    async fn with(config: HostConfig, adjust: impl FnOnce(HostState) -> HostState) -> Self {
+        Self::build(config, false, adjust).await
+    }
+
+    async fn build(
+        config: HostConfig,
+        proposing: bool,
+        adjust: impl FnOnce(HostState) -> HostState,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        sample::seed(&path, SystemTime::now()).await.unwrap();
+        let engine = Engine::open(&path).unwrap();
+        engine.set_personas(["bosco", "budget", "ops", "shopper"]);
+        let state = HostState::new(
+            engine.clone(),
+            dir.path().join("browser.db"),
+            TOKEN.into(),
+            &config,
+        )
+        .unwrap()
+        .with_bosco_dirs(&host_dirs(dir.path()));
+        let mut state = state;
+        let personas = proposing.then(|| {
+            // Their own directories: a persona's folder may not sit in Bosco's data.
+            let dirs = BoscoDirs::under(&dir.path().join("bosco")).unwrap();
+            dirs.create().unwrap();
+            let models = json!({
+                "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
+                    "api_key_env": "BOSCO_TEST_KEY_NEVER_SET"}},
+                "models": {"mock/m": {"provider": "mock", "model": "m",
+                    "context_window": 128000, "supports_tools": true}}
+            });
+            std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+            let settings =
+                json!({"default_agent": "bosco", "agents": {"bosco": {"model": "mock/m"}}});
+            std::fs::write(dirs.config_dir.join("config.json"), settings.to_string()).unwrap();
+            PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap()
+        });
+        if let Some(personas) = &personas {
+            state = state.with_conversations(Conversations::from_host(personas));
+        }
+        Self {
+            app: router(adjust(state)),
+            dir,
+            engine,
+            personas,
+        }
+    }
+
+    fn pairing(&self) -> PairingStore {
+        PairingStore::open(&self.dir.path().join("browser.db")).unwrap()
+    }
+
+    fn code(&self) -> String {
+        self.pairing().mint_code(now_ms()).unwrap()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> Response {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+        self.send("GET", path, "", headers).await
+    }
+
+    async fn exchange(&self, code: &str, origin: Option<&str>) -> Response {
+        let body = json!({ "code": code }).to_string();
+        match origin {
+            Some(origin) => {
+                self.send(
+                    "POST",
+                    "/api/v1/pair/exchange",
+                    &body,
+                    &[("origin", origin)],
+                )
+                .await
+            }
+            None => self.send("POST", "/api/v1/pair/exchange", &body, &[]).await,
+        }
+    }
+
+    /// Propose the new workflow `id`, subscribed to the demonstration kind: its proposal's id.
+    async fn propose(&self, id: &str, expression: &str) -> String {
+        let definition = json!({
+            "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+            "sensitivity": "private", "inputs": [], "subscribe": [{"event": "demo.reading@1"}],
+            "limits": {"allowance_s": 60}, "outputs": {"morning": {"type": "boolean"}},
+            "steps": [{"id": "morning_check", "output": {"morning": expression}}]
+        });
+        propose_engine_workflow(self, &definition).await
+    }
+
+    /// Proposal `id` as the owner reads it.
+    async fn proposal(&self, headers: &[(&str, &str)], id: &str) -> Value {
+        let response = self.get(&format!("/api/v1/proposals/{id}"), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    /// The owner's `choice` on the version of proposal `id` he reads now.
+    async fn answer(&self, owner: &[(&str, &str)], id: &str, choice: &str) -> Response {
+        let shown = self.proposal(owner, id).await;
+        let body = json!({"shown": shown["shown"], "choice": choice}).to_string();
+        let path = format!("/api/v1/proposals/{id}/answer");
+        self.send("POST", &path, &body, owner).await
+    }
+
+    fn proposal_state(&self, id: &str) -> String {
+        self.engine.proposal(id).unwrap().unwrap().state
+    }
+
+    /// Pair a browser and return its `Cookie` header.
+    async fn pair(&self) -> String {
+        let response = self.exchange(&self.code(), Some(ORIGIN)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        cookie.split_once("; ").unwrap().0.to_owned()
+    }
+}
+
+async fn json_body(response: Response) -> Value {
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+const MCP_ADMIN: &str = "/api/v1/admin/mcp";
+
+/// `changes` over `base`: a whole declaration as the page sends one.
+fn declaration(mut base: Value, changes: Value) -> Value {
+    for (key, value) in changes.as_object().unwrap() {
+        base[key] = value.clone();
+    }
+    base
+}
+
+fn http(changes: Value) -> Value {
+    declaration(json!({"type": "http", "enabled": true}), changes)
+}
+
+fn program(changes: Value) -> Value {
+    declaration(
+        json!({"type": "stdio", "command": ["/bin/echo"], "enabled": true}),
+        changes,
+    )
+}
+
+#[tokio::test]
+async fn mcp_http_redacts_and_preserves_references_and_refuses_invalid_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("persona-mcp.json");
+    let host = Host::with(config(None), |state| {
+        state.with_config_dir(dir.path().into())
+    })
+    .await;
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+    ];
+    let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
+    let references = json!({"Authorization": "Bearer {env:ONE}"});
+    let draft = json!({"revision": revision, "id": "remote",
+        "server": http(json!({"url": "https://one.test/private-path", "headers": references}))});
+    let response = host
+        .send("POST", MCP_ADMIN, &draft.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json_body(response).await;
+    for body in [
+        created.clone(),
+        json_body(host.get(MCP_ADMIN, &headers).await).await,
+    ] {
+        assert_eq!(body["servers"][0]["headers"], references);
+        assert!(!body.to_string().contains("private-path"));
+    }
+    let saved = std::fs::read(&file).unwrap();
+    let path = format!("{MCP_ADMIN}/remote");
+    for (changes, status, code) in [
+        (
+            json!({"url":"https://two.test/new"}),
+            StatusCode::CONFLICT,
+            "mcp_origin_changed",
+        ),
+        (
+            json!({"url":"https://user:planted-secret@two.test/new"}),
+            StatusCode::BAD_REQUEST,
+            "mcp_invalid",
+        ),
+        (
+            json!({"headers":{"Authorization":"planted-secret"}}),
+            StatusCode::BAD_REQUEST,
+            "mcp_invalid",
+        ),
+    ] {
+        let server = http(declaration(json!({"headers": references}), changes));
+        let edit = json!({"revision": created["revision"], "server": server});
+        let response = host.send("PUT", &path, &edit.to_string(), &headers).await;
+        assert_eq!(response.status(), status);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], code);
+        assert!(!body.to_string().contains("planted-secret"));
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+    }
+    let edit = json!({"revision": created["revision"], "confirm_origin": true,
+        "server": http(json!({"url": "https://two.test/new", "headers": references}))});
+    let response = host.send("PUT", &path, &edit.to_string(), &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(after["remote"]["withnav"]["headers"], references);
+    let invalid = br#"{"planted-secret":{"type":"http","unknown":"private-value"}}"#;
+    std::fs::write(&file, invalid).unwrap();
+    for method in ["GET", "POST", "PUT", "DELETE"] {
+        let response = host
+            .send(
+                method,
+                if matches!(method, "GET" | "POST") {
+                    MCP_ADMIN
+                } else {
+                    &path
+                },
+                "{}",
+                &headers,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "mcp_unreadable");
+        assert!(body.to_string().contains("field names omitted"));
+        assert!(!body.to_string().contains("planted-secret"));
+        assert!(!body.to_string().contains("private-value"));
+        assert_eq!(std::fs::read(&file).unwrap(), invalid);
+    }
+}
+
+#[tokio::test]
+async fn mcp_command_confirmation_and_exact_argv() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("persona-mcp.json");
+    let host = Host::with(config(None), |state| {
+        state.with_config_dir(dir.path().into())
+    })
+    .await;
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+    ];
+    let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
+    let argv = json!(["/bin/echo", "with spaces", "$NOT_EXPANDED"]);
+    let mut command = json!({"revision": revision, "id": "local",
+        "server": program(json!({"command": argv, "enabled": false}))});
+    let response = host
+        .send("POST", MCP_ADMIN, &command.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_confirm_command");
+    assert!(!file.exists());
+    command["confirm_command"] = json!(true);
+    let response = host
+        .send("POST", MCP_ADMIN, &command.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json_body(response).await;
+    assert_eq!(created["servers"][0]["command"], argv);
+    let saved = std::fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["local"]["withnav"]["command"],
+        argv
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(
+        !json_body(refused)
+            .await
+            .to_string()
+            .contains("NOT_EXPANDED")
+    );
+    let path = format!("{MCP_ADMIN}/local");
+    let mut enable = json!({"revision": created["revision"],
+        "server": program(json!({"command": argv}))});
+    let response = host.send("PUT", &path, &enable.to_string(), &headers).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_confirm_command");
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    enable["confirm_command"] = json!(true);
+    let response = host.send("PUT", &path, &enable.to_string(), &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["servers"][0]["enabled"], true);
+}
+
+#[tokio::test]
+async fn mcp_admin_owner_and_revision() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let file = config_dir.path().join("persona-mcp.json");
+    let host = Host::with(config(None), |state| {
+        state.with_config_dir(config_dir.path().to_owned())
+    })
+    .await;
+    let bearer = format!("Bearer {TOKEN}");
+    let response = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(!file.exists());
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+    ];
+    let response = host.get(MCP_ADMIN, &headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first = json_body(response).await;
+    assert_eq!(first["applies"], "next_message");
+    assert_eq!(first["servers"], json!([]));
+    let create = json!({"revision": first["revision"], "id": "example",
+        "server": http(json!({"url": "https://example.test/mcp"}))});
+    let response = host
+        .send("POST", MCP_ADMIN, &create.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(json_body(response).await["servers"][0]["id"], "example");
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["example"],
+        json!({"type":"http","url":"https://example.test/mcp"})
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let response = host
+        .send("POST", MCP_ADMIN, &create.to_string(), &headers)
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_changed");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+/// A host whose configuration folder is `dir`, with its paired owner's cookie.
+async fn mcp_host(dir: &std::path::Path) -> (Host, String) {
+    let host = Host::with(config(None), |state| state.with_config_dir(dir.into())).await;
+    let cookie = host.pair().await;
+    (host, cookie)
+}
+
+/// Sends an owner write of the MCP declarations at the revision the file has now.
+async fn mcp_write(
+    host: &Host,
+    cookie: &str,
+    method: &str,
+    path: &str,
+    mut body: Value,
+) -> (StatusCode, Value) {
+    let headers = [
+        ("cookie", cookie),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+    ];
+    body["revision"] = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
+    let response = host.send(method, path, &body.to_string(), &headers).await;
+    (response.status(), json_body(response).await)
+}
+
+fn mcp_file(dir: &std::path::Path, declarations: &Value) -> std::path::PathBuf {
+    let file = dir.join("persona-mcp.json");
+    std::fs::write(&file, declarations.to_string()).unwrap();
+    file
+}
+
+fn stored(file: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+}
+
+// Given a server with header references and a value written by hand, and a program holding one
+//   such value and a variable that would change how it loads
+// When each is read, then sent back whole with some values changed, removed or left alone
+// Then a value that is no reference is never told yet stays in the file, what is left out goes,
+//   a header never appears twice, and removing the last one leaves no empty map
+#[tokio::test]
+async fn mcp_an_edit_replaces_the_declaration_and_keeps_what_the_page_was_not_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = mcp_file(
+        dir.path(),
+        &json!({
+            "remote": {"withnav": {"type": "http", "url": "https://one.test/a?b=c",
+                "headers": {"Authorization": "Bearer {env:ONE}", "X-Old": "PLANTED{env:TWO}"}}},
+            "local": {"withnav": {"type": "stdio", "command": ["/bin/echo"],
+                "env": {"LD_PRELOAD": "{env:ONE}", "a": "PLANTED{env:TWO}"}, "enabled": false}}
+        }),
+    );
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let remote = format!("{MCP_ADMIN}/remote");
+    let local = format!("{MCP_ADMIN}/local");
+    let read = json_body(host.get(MCP_ADMIN, &[("cookie", &cookie)]).await).await;
+    assert_eq!(
+        read["servers"][0]["env"],
+        json!({"LD_PRELOAD": "{env:ONE}", "a": null})
+    );
+    assert_eq!(
+        read["servers"][1]["headers"],
+        json!({"Authorization": "Bearer {env:ONE}", "X-Old": null})
+    );
+    assert!(!read.to_string().contains("PLANTED"), "{read}");
+
+    let before = std::fs::read(&file).unwrap();
+    for (headers, reason) in [
+        (json!({"X-New": null}), "value_form"),
+        (
+            json!({"X-New": "{env:NEW}", "x-new": "{env:NEW}"}),
+            "duplicate_name",
+        ),
+    ] {
+        let body = json!({"server": http(json!({"headers": headers}))});
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &remote, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert_eq!(answer["errors"][0]["code"], reason, "{body}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{body}");
+    }
+
+    // Turning a program on sends it back as listed.
+    let listed = program(json!({"env": {"LD_PRELOAD": "{env:ONE}", "a": null}}));
+    let body = json!({"server": listed, "confirm_command": true});
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &local, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        stored(&file)["local"]["withnav"],
+        json!({"type": "stdio", "command": ["/bin/echo"], "enabled": true,
+            "env": {"LD_PRELOAD": "{env:ONE}", "a": "PLANTED{env:TWO}"}})
+    );
+    let body = json!({"server": http(json!({"headers": {"x-team": "{env:NEW}", "X-Old": null}}))});
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &remote, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        stored(&file)["remote"]["withnav"],
+        json!({"type": "http", "url": "https://one.test/a?b=c",
+            "headers": {"x-team": "{env:NEW}", "X-Old": "PLANTED{env:TWO}"}})
+    );
+    // No header is left to send, so a new address needs no confirmation.
+    let body = json!({"server": http(json!({"url": "https://two.test/a"}))});
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &remote, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        stored(&file)["remote"]["withnav"],
+        json!({"type": "http", "url": "https://two.test/a"})
+    );
+}
+
+// Given a program that is enabled, and the same one disabled
+// When an edit changes what it runs (its arguments or its variables) or lets it run
+// Then every such way is refused without the confirmation and accepted with it, and an edit that
+//   changes neither (a timeout, the same arguments again, disabling) asks nothing
+#[tokio::test]
+async fn mcp_every_way_to_change_or_start_a_command_is_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = format!("{MCP_ADMIN}/local");
+    let declared = |enabled: bool| {
+        json!({"local": {"withnav": {"type": "stdio", "command": ["/bin/echo", "a"],
+            "env": {"K": "{env:ONE}"}, "enabled": enabled}}})
+    };
+    let file = mcp_file(dir.path(), &declared(true));
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let edit = |enabled: bool, changes: Value| {
+        let held = program(
+            json!({"command": ["/bin/echo", "a"], "env": {"K": "{env:ONE}"},
+            "enabled": enabled}),
+        );
+        json!({"server": declaration(held, changes)})
+    };
+    for (enabled, changes, asks) in [
+        (
+            true,
+            json!({"env": {"K": "{env:ONE}", "MODE": "{env:X}"}}),
+            true,
+        ),
+        (true, json!({"env": {"K": "{env:OTHER}"}}), true),
+        (true, json!({"env": {}}), true),
+        (true, json!({"command": ["/bin/echo", "b"]}), true),
+        (false, json!({"env": {"K": "{env:OTHER}"}}), true),
+        (false, json!({"command": ["/bin/cat"]}), true),
+        (false, json!({"enabled": true}), true),
+        (false, json!({"enabled": true, "call_timeout_ms": 5}), true),
+        (true, json!({"call_timeout_ms": 5}), false),
+        (true, json!({}), false),
+        (true, json!({"enabled": false}), false),
+        (false, json!({"call_timeout_ms": 5}), false),
+    ] {
+        mcp_file(dir.path(), &declared(enabled));
+        let before = std::fs::read(&file).unwrap();
+        let body = edit(enabled, changes);
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body.clone()).await;
+        if asks {
+            assert_eq!(status, StatusCode::CONFLICT, "{enabled} {body}: {answer}");
+            assert_eq!(answer["code"], "mcp_confirm_command", "{body}");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{body}");
+            let mut confirmed = body.clone();
+            confirmed["confirm_command"] = json!(true);
+            let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, confirmed).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        } else {
+            assert_eq!(status, StatusCode::OK, "{enabled} {body}: {answer}");
+        }
+    }
+    // A write that does not send the whole declaration is none, confirmed or not.
+    mcp_file(dir.path(), &declared(false));
+    let before = std::fs::read(&file).unwrap();
+    for body in [
+        json!({}),
+        json!({"confirm_command": true}),
+        json!({"server": {"type": "stdio"}, "confirm_command": true}),
+    ] {
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert_eq!(answer["code"], "malformed");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+}
+
+// Given a declared HTTP server whose address has a path and a query
+// When it is edited without its address, then one timeout is left out
+// Then the answer shows its origin alone while the file keeps the whole address, stays readable
+//   by hand, and the cleared timeouts go back to the default
+#[tokio::test]
+async fn mcp_an_address_not_typed_again_is_kept_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = mcp_file(
+        dir.path(),
+        &json!({"remote": {"type": "http", "url": "https://one.test/private?k=planted"}}),
+    );
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let path = format!("{MCP_ADMIN}/remote");
+    let body = json!({"server": http(json!({"startup_timeout_ms": 5, "call_timeout_ms": 6}))});
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["servers"][0]["origin"], "https://one.test");
+    assert!(!answer.to_string().contains("planted"), "{answer}");
+    assert_eq!(
+        stored(&file)["remote"],
+        json!({"type": "http", "url": "https://one.test/private?k=planted",
+            "startup_timeout_ms": 5, "call_timeout_ms": 6})
+    );
+    assert!(std::fs::read_to_string(&file).unwrap().lines().count() > 3);
+    let body = json!({"server": http(json!({"call_timeout_ms": 6}))});
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        stored(&file)["remote"],
+        json!({"type": "http", "url": "https://one.test/private?k=planted", "call_timeout_ms": 6})
+    );
+}
+
+// Given declarations the loader refuses, each for one reason, and oversized or odd requests
+// When they are sent
+// Then the answer names the reason by a stable code and never repeats a value, and nothing is
+//   written
+#[tokio::test]
+async fn mcp_refusals_name_their_reason_and_write_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    vault_support::install_key(dir.path(), &keys.path().join("vault/key"), 7);
+    vault_support::store_secret(dir.path(), "other", "value");
+    let file = dir.path().join("persona-mcp.json");
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let url = "https://one.test/mcp";
+    let new = |server: Value| json!({"id": "x", "server": server, "confirm_command": true});
+    let named = |id: &str| json!({"id": id, "server": http(json!({"url": url}))});
+    let at = |address: &str| new(http(json!({"url": address})));
+    let with = |name: &str, value: &str| new(http(json!({"url": url, "headers": {name: value}})));
+    for (body, reason) in [
+        (named("PLANTED/x"), "server_id"),
+        (named(".."), "server_id"),
+        (named(""), "server_id"),
+        (named(&"a".repeat(25)), "server_id"),
+        (at("ftp://PLANTED/"), "url"),
+        (at("https://u:PLANTED@h/"), "url"),
+        (new(http(json!({}))), "url"),
+        (with("A", "PLANTED"), "value_form"),
+        (with("A", "PLANTED{env:"), "value_form"),
+        (with("A", "{secret:PLANTED}"), "value_form"),
+        (with("A", "{secret:absent}"), "secret_missing"),
+        (with("A B", "{env:A}"), "header_name"),
+        (with("Host", "{env:A}"), "header_name"),
+        (
+            new(http(json!({"url": url, "call_timeout_ms": 0}))),
+            "timeout",
+        ),
+        (
+            new(http(json!({"url": url, "command": ["/bin/echo"]}))),
+            "declaration",
+        ),
+        (new(program(json!({"command": ["PLANTED"]}))), "command"),
+        (new(program(json!({"command": []}))), "command"),
+        (
+            new(program(json!({"command": ["/bin/echo", "PLANTED{env:A}"]}))),
+            "command",
+        ),
+        (new(program(json!({"env": {"A=B": "{env:A}"}}))), "env_name"),
+    ] {
+        let (status, answer) = mcp_write(&host, &cookie, "POST", MCP_ADMIN, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert_eq!(answer["code"], "mcp_invalid", "{body}");
+        assert_eq!(answer["errors"][0]["code"], reason, "{body}: {answer}");
+        assert!(!answer.to_string().contains("PLANTED"), "{answer}");
+        assert!(!file.exists(), "{body}");
+    }
+    for size in [70 * 1024, 3 * 1024 * 1024] {
+        let body = at(&format!("{url}?{}", "a".repeat(size)));
+        let (status, answer) = mcp_write(&host, &cookie, "POST", MCP_ADMIN, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer["code"], "malformed");
+    }
+    for id in ["%FF", "a%2Fb", "absent"] {
+        let path = format!("{MCP_ADMIN}/{id}");
+        let body = json!({"server": http(json!({"url": url}))});
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(answer["code"], "not_found", "{id}");
+    }
+    assert!(!file.exists());
+}
+
+// Given hand-written entries whose values mix text and a reference
+// When a value is typed for a header or a variable
+// Then only one reference, alone or after Bearer, Basic or Token and one space, is accepted; the
+//   refusal repeats nothing, and what the file already holds is kept
+#[tokio::test]
+async fn mcp_a_typed_value_is_one_reference_alone_or_after_a_scheme() {
+    let dir = tempfile::tempdir().unwrap();
+    let declared = json!({
+        "remote": {"withnav": {"type": "http", "url": "https://one.test/",
+            "headers": {"X-Old": "abc{env:X}"}}},
+        "local": {"withnav": {"type": "stdio", "command": ["/bin/echo"], "env": {"OLD": "abc{env:X}"}}}
+    });
+    let file = mcp_file(dir.path(), &declared);
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let before = std::fs::read(&file).unwrap();
+    for value in [
+        "PLANTED{env:X}",
+        "{env:X}PLANTED",
+        "{env:X}{env:Y}",
+        "Bearer PLANTED{env:X}",
+        "PLANTED {env:X}",
+        "Bearer  {env:X}",
+        "Bearer{env:X}",
+        "bearer {env:X}",
+        " {env:X}",
+        "{env:X}\n",
+        "{env:}",
+        "{env:A-B}",
+        "{secret:}",
+        "{secret:Upper}",
+        "Bearer ",
+        "",
+    ] {
+        for (id, server) in [
+            (
+                "remote",
+                http(json!({"headers": {"X-Old": null, "X-New": value}})),
+            ),
+            ("remote", http(json!({"headers": {"X-Old": value}}))),
+            (
+                "local",
+                program(json!({"env": {"OLD": null, "NEW": value}})),
+            ),
+        ] {
+            let body = json!({"server": server, "confirm_command": true});
+            let path = format!("{MCP_ADMIN}/{id}");
+            let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert_eq!(answer["errors"][0]["code"], "value_form", "{body}");
+            assert!(!answer.to_string().contains("PLANTED"), "{answer}");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{body}");
+        }
+    }
+    for value in [
+        "{env:X}",
+        "Bearer {env:X}",
+        "Basic {env:X}",
+        "Token {env:x_1}",
+    ] {
+        let body = json!({"server": http(json!({"headers": {"X-Old": null, "X-New": value}}))});
+        let path = format!("{MCP_ADMIN}/remote");
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body).await;
+        assert_eq!(status, StatusCode::OK, "{value}: {answer}");
+        assert_eq!(
+            stored(&file)["remote"]["withnav"]["headers"],
+            json!({"X-Old": "abc{env:X}", "X-New": value})
+        );
+    }
+}
+
+// Given a well-formed file where two servers name a secret that is not stored and one does not
+// When the owner reads it and acts on each server
+// Then every server is listed with the unresolved ones marked; those alone can be disabled and
+//   removed as they are, or given another reference; any other write still needs the whole file to
+//   resolve, and so does a start. A locked vault and an unusable value are marked too, while a
+//   malformed reference still refuses the file
+#[tokio::test]
+async fn mcp_a_server_with_an_unresolved_reference_can_be_withdrawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("vault/key");
+    vault_support::install_key(dir.path(), &key, 7);
+    vault_support::store_secret(dir.path(), "known", "value");
+    vault_support::store_secret(dir.path(), "broken", "PLANTED\nvalue");
+    let with = |reference: &str| {
+        json!({"withnav": {"type": "http", "url": "https://one.test/",
+            "headers": {"Authorization": format!("Bearer {reference}")}}})
+    };
+    let file = mcp_file(
+        dir.path(),
+        &json!({"gone": with("{secret:absent}"), "odd": with("{secret:other}"),
+            "well": with("{secret:known}")}),
+    );
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let listed = || async {
+        let response = host.get(MCP_ADMIN, &[("cookie", &cookie)]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let marks: Vec<_> = body["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|server| json!([server["id"], server["unresolved"]]))
+            .collect();
+        assert!(!body.to_string().contains("PLANTED"), "{body}");
+        json!(marks)
+    };
+    let missing = |name: &str| json!({"code": "secret_missing", "secret": name});
+    assert_eq!(
+        listed().await,
+        json!([
+            ["gone", missing("absent")],
+            ["odd", missing("other")],
+            ["well", null]
+        ])
+    );
+    let offered = || {
+        let (scope, _) = bosco::persona_mcp::catalog_scope(dir.path()).unwrap();
+        let mut ids: Vec<String> = scope.ids().into_iter().map(str::to_owned).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(offered(), ["well"]);
+    let before = std::fs::read(&file).unwrap();
+    let listed_as = |name: &str, changes: Value| {
+        let headers = json!({"Authorization": format!("Bearer {{secret:{name}}}")});
+        json!({"server": http(declaration(json!({"headers": headers}), changes))})
+    };
+    let gone = format!("{MCP_ADMIN}/gone");
+    let odd = format!("{MCP_ADMIN}/odd");
+    for changes in [
+        json!({}),
+        json!({"call_timeout_ms": 5}),
+        json!({"enabled": false, "call_timeout_ms": 5}),
+    ] {
+        let body = listed_as("absent", changes);
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &gone, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert_eq!(answer["code"], "mcp_invalid");
+        assert_eq!(answer["errors"][0]["code"], "secret_missing");
+        assert_eq!(answer["errors"][0]["path"], "/gone");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    // A server that resolves is edited whatever another one lacks.
+    for enabled in [false, true] {
+        let path = format!("{MCP_ADMIN}/well");
+        let body = listed_as("known", json!({"enabled": enabled}));
+        let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let off = listed_as("absent", json!({"enabled": false}));
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &gone, off).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["servers"][0]["enabled"], false);
+    assert_eq!(
+        answer["servers"][0]["unresolved"],
+        missing("absent"),
+        "a disabled server's reference is still told"
+    );
+    assert_eq!(offered(), ["well"]);
+    let (status, answer) = mcp_write(&host, &cookie, "DELETE", &gone, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let repaired = listed_as("known", json!({}));
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &odd, repaired).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(listed().await, json!([["odd", null], ["well", null]]));
+    assert!(bosco::persona_mcp::catalog_scope(dir.path()).is_ok());
+
+    mcp_file(dir.path(), &json!({"odd": with("{secret:broken}")}));
+    assert_eq!(
+        listed().await,
+        json!([["odd", {"code": "secret_invalid", "secret": null}]])
+    );
+    mcp_file(
+        dir.path(),
+        &json!({"odd": with("{secret:known}"), "plain": {"type": "http", "url": "https://two.test/"}}),
+    );
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(
+        listed().await,
+        json!([["odd", {"code": "secret_unreadable", "secret": "known"}], ["plain", null]])
+    );
+    let (status, answer) = mcp_write(&host, &cookie, "DELETE", &odd, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    for malformed in ["{secret:BAD NAME}", "{secret:known"] {
+        mcp_file(dir.path(), &json!({"odd": with(malformed)}));
+        let response = host.get(MCP_ADMIN, &[("cookie", &cookie)]).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{malformed}");
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "mcp_unreadable");
+        assert_eq!(body["errors"][0]["code"], "reference");
+    }
+}
+
+// Given persona-mcp.json as a link to a file kept elsewhere, a dangling link, then a folder
+// When the owner reads and changes the servers
+// Then the link's servers are listed, but no write replaces the link or touches its target, and
+//   what is not a file is reported
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_a_linked_file_is_listed_but_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = mcp_file(
+        elsewhere.path(),
+        &json!({"remote": {"type": "http", "url": "https://one.test/mcp"}}),
+    );
+    let link = dir.path().join("persona-mcp.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (host, cookie) = mcp_host(dir.path()).await;
+    let before = std::fs::read(&target).unwrap();
+    let path = format!("{MCP_ADMIN}/remote");
+    let off = json!({"server": http(json!({"enabled": false}))});
+    let (status, answer) = mcp_write(&host, &cookie, "PUT", &path, off).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["code"], "mcp_linked");
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    let listed = json_body(host.get(MCP_ADMIN, &[("cookie", &cookie)]).await).await;
+    assert_eq!(listed["servers"][0]["id"], "remote");
+
+    std::fs::remove_file(&target).unwrap();
+    let new = json!({"id": "x", "server": http(json!({"url": "https://one.test/mcp"}))});
+    let (status, answer) = mcp_write(&host, &cookie, "POST", MCP_ADMIN, new).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["code"], "mcp_linked");
+    assert!(!target.exists());
+
+    std::fs::remove_file(&link).unwrap();
+    std::fs::create_dir(&link).unwrap();
+    let response = host.get(MCP_ADMIN, &[("cookie", &cookie)]).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["code"], "mcp_unreadable");
+}
+
+/// Assert a problem response: status, content type, no caching and its code.
+async fn assert_problem(response: Response, status: StatusCode, code: &str) -> Value {
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], PROBLEM);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = json_body(response).await;
+    assert_eq!(body["code"], code);
+    assert_eq!(body["status"], status.as_u16());
+    assert!(body["title"].is_string());
+    body
+}
+
+#[tokio::test]
+async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
+    let expected = [
+        ("GET", "/", Class::Public),
+        ("GET", "/assets/{*path}", Class::Public),
+        ("GET", "/api/v1/health", Class::Public),
+        ("GET", "/api/v1/health/detail", Class::Read),
+        ("POST", "/api/v1/pair/exchange", Class::Public),
+        ("GET", "/api/v1/sign-in", Class::Public),
+        ("POST", "/api/v1/sign-in/password", Class::Public),
+        ("POST", "/api/v1/sign-in/oidc", Class::Public),
+        ("GET", "/api/v1/sign-in/oidc/callback", Class::Public),
+        ("GET", "/api/v1/session", Class::Read),
+        ("POST", "/api/v1/logout", Class::Owner),
+        ("GET", "/api/v1/tasks", Class::Read),
+        ("POST", "/api/v1/tasks", Class::Owner),
+        ("GET", "/api/v1/tasks/{id}", Class::Read),
+        ("GET", "/api/v1/auto-tasks", Class::Read),
+        ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
+        ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
+        ("POST", "/api/v1/tasks/{id}/start", Class::Owner),
+        ("POST", "/api/v1/tasks/{id}/relaunch", Class::Owner),
+        ("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
+        ("GET", "/api/v1/questions", Class::Owner),
+        ("POST", "/api/v1/questions/{id}", Class::Owner),
+        ("GET", "/api/v1/reminders", Class::Read),
+        ("POST", "/api/v1/reminders", Class::Owner),
+        ("POST", "/api/v1/reminders/{id}/cancel", Class::Owner),
+        ("GET", "/api/v1/reminder-firings", Class::Read),
+        ("POST", "/api/v1/reminder-firings/{id}/ack", Class::Owner),
+        ("GET", "/api/v1/scheduled-tasks", Class::Read),
+        ("POST", "/api/v1/scheduled-tasks", Class::Owner),
+        ("POST", "/api/v1/scheduled-tasks/{id}/stop", Class::Owner),
+        ("GET", "/api/v1/displays", Class::Read),
+        ("POST", "/api/v1/displays", Class::Owner),
+        ("GET", "/api/v1/displays/offer", Class::Owner),
+        ("PATCH", "/api/v1/displays/{id}", Class::Owner),
+        ("DELETE", "/api/v1/displays/{id}", Class::Owner),
+        ("POST", "/api/v1/displays/{id}/refresh", Class::Owner),
+        ("GET", "/api/v1/proposals", Class::Owner),
+        ("GET", "/api/v1/proposals/{id}", Class::Owner),
+        ("POST", "/api/v1/proposals/{id}/answer", Class::Owner),
+        ("PUT", "/api/v1/proposals/{id}/secret", Class::Owner),
+        ("GET", "/api/v1/workflows", Class::Read),
+        ("GET", "/api/v1/workflows/{id}", Class::Read),
+        ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
+        ("GET", "/api/v1/workflows/{id}/pause", Class::Owner),
+        ("POST", "/api/v1/workflows/{id}/pause", Class::Owner),
+        ("POST", "/api/v1/workflows/{id}/resume", Class::Owner),
+        ("GET", "/api/v1/workflows/{id}/retirement", Class::Owner),
+        ("POST", "/api/v1/workflows/{id}/retire", Class::Owner),
+        ("POST", "/api/v1/workflows/{id}/restore", Class::Owner),
+        ("POST", "/api/v1/workflows/{id}/run", Class::Owner),
+        ("GET", "/api/v1/workflows/{id}/versions", Class::Read),
+        ("GET", "/api/v1/admin", Class::Read),
+        ("POST", "/api/v1/admin/catalogue", Class::Owner),
+        ("POST", "/api/v1/admin/assignments", Class::Owner),
+        ("POST", "/api/v1/admin/providers/{id}/key", Class::Owner),
+        (
+            "POST",
+            "/api/v1/admin/providers/{id}/key/clear",
+            Class::Owner,
+        ),
+        ("GET", "/api/v1/admin/restart", Class::Owner),
+        ("POST", "/api/v1/admin/restart", Class::Owner),
+        ("DELETE", "/api/v1/admin/restart", Class::Owner),
+        ("GET", "/api/v1/admin/secrets", Class::Owner),
+        ("PUT", "/api/v1/admin/secrets/{name}", Class::Owner),
+        ("DELETE", "/api/v1/admin/secrets/{name}", Class::Owner),
+        ("GET", "/api/v1/admin/settings", Class::Owner),
+        ("PUT", "/api/v1/admin/settings", Class::Owner),
+        ("GET", "/api/v1/admin/backups", Class::Owner),
+        ("POST", "/api/v1/admin/backups", Class::Owner),
+        ("PUT", "/api/v1/admin/backups", Class::Owner),
+        ("DELETE", "/api/v1/admin/backups/{name}", Class::Owner),
+        ("GET", "/api/v1/admin/devices", Class::Owner),
+        ("DELETE", "/api/v1/admin/devices/{id}", Class::Owner),
+        ("POST", "/api/v1/admin/devices/links", Class::Owner),
+        ("DELETE", "/api/v1/admin/devices/links/{id}", Class::Owner),
+        (
+            "POST",
+            "/api/v1/admin/devices/disconnect-others",
+            Class::Owner,
+        ),
+        ("GET", "/api/v1/admin/sign-in", Class::Owner),
+        ("PUT", "/api/v1/admin/sign-in/password", Class::Owner),
+        ("POST", "/api/v1/admin/sign-in/password/off", Class::Owner),
+        ("PUT", "/api/v1/admin/sign-in/oidc", Class::Owner),
+        ("POST", "/api/v1/admin/sign-in/oidc/check", Class::Owner),
+        ("POST", "/api/v1/admin/sign-in/oidc/link", Class::Owner),
+        ("POST", "/api/v1/admin/sign-in/oidc/off", Class::Owner),
+        ("GET", "/api/v1/admin/conversations", Class::Owner),
+        ("PUT", "/api/v1/admin/conversations", Class::Owner),
+        ("GET", "/api/v1/admin/public-access", Class::Owner),
+        ("PUT", "/api/v1/admin/public-access", Class::Owner),
+        ("GET", "/api/v1/admin/timezone", Class::Owner),
+        ("PUT", "/api/v1/admin/timezone", Class::Owner),
+        ("GET", "/api/v1/admin/retention", Class::Owner),
+        ("PUT", "/api/v1/admin/retention", Class::Owner),
+        ("GET", "/api/v1/admin/acp-agents", Class::Owner),
+        ("POST", "/api/v1/admin/acp-agents", Class::Owner),
+        ("POST", "/api/v1/admin/acp-agents-test", Class::Owner),
+        ("PUT", "/api/v1/admin/acp-agents/{id}", Class::Owner),
+        ("PATCH", "/api/v1/admin/acp-agents/{id}", Class::Owner),
+        ("DELETE", "/api/v1/admin/acp-agents/{id}", Class::Owner),
+        ("GET", MCP_ADMIN, Class::Owner),
+        ("POST", MCP_ADMIN, Class::Owner),
+        ("POST", "/api/v1/admin/mcp-test", Class::Owner),
+        ("PUT", "/api/v1/admin/mcp/{id}", Class::Owner),
+        ("DELETE", "/api/v1/admin/mcp/{id}", Class::Owner),
+        ("GET", "/api/v1/admin/telegram", Class::Owner),
+        ("PUT", "/api/v1/admin/telegram", Class::Owner),
+        ("PUT", "/api/v1/admin/telegram/token", Class::Owner),
+        ("DELETE", "/api/v1/admin/telegram/token", Class::Owner),
+        ("POST", "/api/v1/admin/telegram/test", Class::Owner),
+        ("POST", "/api/v1/admin/telegram/detect", Class::Owner),
+        (
+            "GET",
+            "/api/v1/admin/providers/{id}/models",
+            Class::OwnerAct,
+        ),
+        ("GET", "/api/v1/admin/presets", Class::Owner),
+        (
+            "POST",
+            "/api/v1/admin/models/{alias}/capability-suggestion",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/admin/models/{alias}/replace-preview",
+            Class::Owner,
+        ),
+        ("POST", "/api/v1/admin/models/{alias}/replace", Class::Owner),
+        (
+            "POST",
+            "/api/v1/admin/models/{alias}/decision-test",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/admin/models/replace/{token}/undo",
+            Class::Owner,
+        ),
+        ("POST", "/api/v1/admin/providers/{id}/test", Class::Owner),
+        ("GET", "/api/v1/admin/models/usage", Class::Read),
+        ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),
+        ("GET", "/api/v1/admin/rights", Class::Owner),
+        ("DELETE", "/api/v1/admin/rights/rules/{id}", Class::Owner),
+        ("DELETE", "/api/v1/admin/rights/apps/{id}", Class::Owner),
+        (
+            "POST",
+            "/api/v1/admin/rights/workflows/{id}/withdraw",
+            Class::Owner,
+        ),
+        ("GET", "/api/v1/runs", Class::Read),
+        ("GET", "/api/v1/runs/{id}", Class::Read),
+        ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
+        ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
+        ("GET", "/api/v1/outages", Class::Read),
+        ("GET", "/api/v1/sources", Class::Read),
+        ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
+        ("GET", "/api/v1/bar", Class::Owner),
+        ("PUT", "/api/v1/bar", Class::Owner),
+        ("GET", "/api/v1/bar/badges", Class::Owner),
+        ("POST", "/api/v1/bar/seen", Class::Owner),
+        ("GET", "/api/v1/apps", Class::Owner),
+        ("GET", "/api/v1/apps/{id}", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/view", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/press", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/retry", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/trigger", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/messages", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/back", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/removal", Class::Owner),
+        ("GET", "/api/v1/apps/{id}/export", Class::Owner),
+        ("GET", "/api/v1/apps/{id}/export/{table}", Class::Owner),
+        ("GET", "/api/v1/apps-aside", Class::Owner),
+        ("GET", "/api/v1/apps-aside/{folder}/export", Class::Owner),
+        (
+            "GET",
+            "/api/v1/apps-aside/{folder}/export/{table}",
+            Class::Owner,
+        ),
+        ("POST", "/api/v1/apps-aside/{folder}/erase", Class::Owner),
+        ("POST", "/api/v1/apps-aside/{folder}/restore", Class::Owner),
+        ("POST", "/api/v1/app-files", Class::Owner),
+        ("GET", "/api/v1/app-media/{key}", Class::Owner),
+        ("POST", "/api/v1/apps/{id}/page", Class::Owner),
+        ("GET", "/api/v1/app-page/{token}", Class::Owner),
+        ("GET", "/api/v1/personas", Class::Read),
+        ("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/workflow-tools",
+            Class::Owner,
+        ),
+        ("GET", "/api/v1/personas/{persona}/models", Class::Read),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/definition",
+            Class::OwnerAct,
+        ),
+        ("PUT", "/api/v1/personas/{persona}/definition", Class::Owner),
+        ("POST", "/api/v1/personas/{persona}/pause", Class::Owner),
+        ("POST", "/api/v1/personas/{persona}/resume", Class::Owner),
+        ("GET", "/api/v1/personas/{persona}/deletion", Class::Owner),
+        ("POST", "/api/v1/personas/{persona}/deletion", Class::Owner),
+        ("POST", "/api/v1/personas/{persona}/restore", Class::Owner),
+        ("GET", "/api/v1/persona-changes", Class::Owner),
+        ("GET", "/api/v1/persona-updates", Class::Owner),
+        ("POST", "/api/v1/personas/{persona}/update", Class::Owner),
+        ("GET", "/api/v1/personas/{persona}/files", Class::Owner),
+        ("GET", "/api/v1/conversations/search", Class::Owner),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations",
+            Class::Read,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations",
+            Class::Owner,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}",
+            Class::Read,
+        ),
+        (
+            "DELETE",
+            "/api/v1/personas/{persona}/conversations/{id}",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/messages",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/attachments",
+            Class::Owner,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/attachments/{attachment}",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/files",
+            Class::Owner,
+        ),
+        (
+            "DELETE",
+            "/api/v1/personas/{persona}/conversations/{id}/files",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/stop",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/model",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/questions/{question_id}",
+            Class::Owner,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/events",
+            Class::Read,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/skills",
+            Class::Read,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/context",
+            Class::Read,
+        ),
+    ]
+    .map(|(method, path, class)| Route {
+        method,
+        path,
+        class,
+    });
+    // Every route with its class, in no particular order.
+    let in_order = |mut table: Vec<Route>| {
+        table.sort_by_key(|route| (route.path, route.method));
+        table
+    };
+    assert_eq!(in_order(routes()), in_order(expected.to_vec()));
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    // Unknown paths, the replaced prototype routes and unmounted methods.
+    for (method, path) in [
+        ("GET", "/api/v1/unknown"),
+        ("GET", "/api/v1"),
+        ("GET", "/api/v1/settings"),
+        ("GET", "/api/v1/simulations/demo"),
+        ("POST", "/api/v1/workflows/demo-releve-matin/simulations"),
+        (
+            "POST",
+            "/api/v1/workflows/demo-releve-matin/simulations/estimate",
+        ),
+        ("GET", "/api/v1/workflows/demo-releve-matin/versions/1"),
+        ("POST", "/api/v1/workflows/demo-releve-matin/disable"),
+        ("DELETE", "/api/v1/workflows/demo-releve-matin"),
+        ("POST", "/api/v1/pair"),
+        ("GET", "/api/v1/pair/exchange"),
+        ("DELETE", "/api/v1/session"),
+        ("GET", "/v1/today"),
+        ("POST", "/v1/pair/exchange"),
+        ("GET", "/today"),
+        ("POST", "/"),
+        // nav's session routes the conversations do not mirror: no generic command, no
+        // bypass, no raw MCP, no attachment, no prototype connect route.
+        ("GET", "/api/v1/commands"),
+        (
+            "POST",
+            "/api/v1/personas/bosco/conversations/01J00000000000000000000000/commands",
+        ),
+        (
+            "POST",
+            "/api/v1/conversations/01J00000000000000000000000/bypass",
+        ),
+        (
+            "POST",
+            "/api/v1/conversations/01J00000000000000000000000/attachments",
+        ),
+        ("POST", "/api/v1/mcp/any/call"),
+        ("GET", "/api/bosco/connect"),
+        ("GET", "/v1/sessions"),
+        ("PUT", "/api/v1/conversations/01J00000000000000000000000"),
+        // The conversations live under their persona; the unscoped routes are gone.
+        ("GET", "/api/v1/conversations"),
+        ("POST", "/api/v1/conversations"),
+        ("GET", "/api/v1/conversations/01J00000000000000000000000"),
+        ("GET", "/api/v1/models"),
+        (
+            "POST",
+            "/api/v1/personas/bosco/conversations/01J00000000000000000000000/bypass",
+        ),
+        ("POST", "/api/v1/personas/bosco/tools"),
+    ] {
+        let response = host.send(method, path, "", &[("cookie", &cookie)]).await;
+        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+    // GET routes declare GET only: HEAD is an unclassified method on a known path, before any
+    // credential check, for Public and Read routes alike, with or without a credential.
+    let bearer = format!("Bearer {TOKEN}");
+    for (path, credential) in [
+        ("/", None),
+        ("/api/v1/health", None),
+        ("/api/v1/tasks", None),
+        ("/api/v1/tasks", Some(("cookie", cookie.as_str()))),
+        ("/api/v1/session", Some(("authorization", bearer.as_str()))),
+        ("/api/v1/questions", Some(("cookie", cookie.as_str()))),
+    ] {
+        let headers: Vec<(&str, &str)> = credential.into_iter().collect();
+        let response = host.send("HEAD", path, "", &headers).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "HEAD {path}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            PROBLEM,
+            "HEAD {path}"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        // A HEAD answer never has a body (RFC 9110), so the problem's code is not sent; the GET
+        // checks above prove the same refusal carries `not_found`.
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty(), "HEAD {path}");
+    }
+    let missing = host.get("/assets/missing.js", &[]).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers()[header::CONTENT_TYPE], PROBLEM);
+}
+
+// Given every route of the table that asks for a credential
+// When it is asked with none, with the bearer, then by the owner's browser from a page that is not
+// this one
+// Then each class refuses what it must
+#[tokio::test]
+async fn every_route_refuses_what_its_class_refuses() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let bearer = format!("Bearer {TOKEN}");
+    let guarded = routes()
+        .into_iter()
+        .filter(|route| route.class != Class::Public);
+    for route in guarded {
+        let ask = async |headers: &[(&str, &str)], status, code: &str| {
+            let response = host.send(route.method, route.path, "", headers).await;
+            assert_eq!(response.status(), status, "{route:?}");
+            assert_eq!(json_body(response).await["code"], code, "{route:?}");
+        };
+        ask(&[], StatusCode::UNAUTHORIZED, "unauthenticated").await;
+        if route.class == Class::Read {
+            continue;
+        }
+        let authorization = [("authorization", bearer.as_str())];
+        ask(&authorization, StatusCode::FORBIDDEN, "owner_only").await;
+        if route.method != "GET" || route.class == Class::OwnerAct {
+            let no_header = [("cookie", cookie.as_str()), ("origin", ORIGIN)];
+            ask(&no_header, StatusCode::FORBIDDEN, "csrf").await;
+        }
+        if route.method != "GET" {
+            let foreign = [
+                ("cookie", cookie.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", "http://evil.example"),
+            ];
+            ask(&foreign, StatusCode::FORBIDDEN, "origin").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unpaired_browser_gets_the_page_and_no_data() {
+    let host = Host::new().await;
+    let tasks = host.get("/api/v1/tasks", &[]).await;
+    assert_problem(tasks, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let unknown = host
+        .get("/api/v1/tasks", &[("cookie", "bosco_session=00")])
+        .await;
+    assert_problem(unknown, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let page = host.get("/", &[]).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(
+        page.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
+    let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let script_src = policy
+        .split(';')
+        .find(|d| d.trim().starts_with("script-src"))
+        .unwrap();
+    assert!(!script_src.contains("unsafe-inline"), "{policy}");
+    assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+    let html = page.into_body().collect().await.unwrap().to_bytes();
+    assert!(html.starts_with(b"<!doctype html>") || html.starts_with(b"<!DOCTYPE html>"));
+    let health = host.get("/api/v1/health", &[]).await;
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(json_body(health).await, json!({"status": "ok"}));
+}
+
+#[tokio::test]
+async fn a_pairing_code_is_exchanged_once_for_a_strict_cookie() {
+    let host = Host::new().await;
+    let code = host.code();
+    // A foreign page cannot spend the code, and the refusal leaves it usable.
+    let foreign = host.exchange(&code, Some("http://evil.example")).await;
+    assert_problem(foreign, StatusCode::FORBIDDEN, "origin").await;
+    let paired = host.exchange(&code, Some(ORIGIN)).await;
+    assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+    assert_eq!(paired.headers()[header::CACHE_CONTROL], "no-store");
+    let cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (pair, attributes) = cookie.split_once("; ").unwrap();
+    assert!(pair.starts_with("bosco_session=") && pair.len() > 20);
+    assert_eq!(
+        attributes,
+        format!(
+            "Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+            SESSION_TTL / 1000
+        )
+    );
+    let replay = host.exchange(&code, Some(ORIGIN)).await;
+    assert_problem(replay, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    // A script without Origin can pair with a fresh code.
+    let scripted = host.exchange(&host.code(), None).await;
+    assert_eq!(scripted.status(), StatusCode::NO_CONTENT);
+    let expired = host.pairing().mint_code(now_ms() - CODE_TTL - 1).unwrap();
+    let late = host.exchange(&expired, Some(ORIGIN)).await;
+    assert_problem(late, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    for body in ["{", r#"{"code":"c","colour":"red"}"#, r#"{"code":1}"#] {
+        let response = host
+            .send("POST", "/api/v1/pair/exchange", body, &[("origin", ORIGIN)])
+            .await;
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+}
+
+#[tokio::test]
+async fn the_cookie_is_secure_behind_a_trusted_https_origin() {
+    let host = Host::with(config(Some("https://bosco.example")), |s| s).await;
+    let code = host.code();
+    let local = host.exchange(&code, Some(ORIGIN)).await;
+    assert_problem(local, StatusCode::FORBIDDEN, "origin").await;
+    let paired = host.exchange(&code, Some("https://bosco.example")).await;
+    assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+    let cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.ends_with("; Secure"), "{cookie}");
+    assert!(cookie.contains("; HttpOnly; SameSite=Strict;"), "{cookie}");
+}
+
+#[tokio::test]
+async fn a_paired_browser_reads_tasks_and_proposals() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let with = [("cookie", cookie.as_str())];
+    let session = host.get("/api/v1/session", &with).await;
+    assert_eq!(session.status(), StatusCode::OK);
+    let session = json_body(session).await;
+    assert_eq!(session["via"], "cookie");
+    assert_eq!(session["timezone"], "Europe/Paris");
+    assert!(session["expires_at"].as_str().unwrap().ends_with('Z'));
+
+    let tasks = host.get("/api/v1/tasks", &with).await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+    assert_eq!(tasks.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(tasks.headers()[header::CACHE_CONTROL], "no-store");
+    let tasks = json_body(tasks).await;
+    let ids: Vec<_> = tasks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        ids,
+        ["demo-task-parcel", "demo-task-insurance", "demo-task-edf"]
+    );
+    assert_eq!(tasks["watermark"], 0);
+    assert!(tasks.get("next_cursor").is_none());
+    assert_eq!(tasks["items"][2]["source_label"], sample::TASK_LABEL);
+
+    let owner = json_body(
+        host.get("/api/v1/tasks?assignee=owner&limit=1", &with)
+            .await,
+    )
+    .await;
+    assert_eq!(owner["items"].as_array().unwrap().len(), 1);
+    assert_eq!(owner["items"][0]["id"], "demo-task-insurance");
+    let next = owner["next_cursor"].as_str().unwrap();
+    let rest = json_body(
+        host.get(
+            &format!("/api/v1/tasks?assignee=owner&limit=1&cursor={next}"),
+            &with,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(rest["items"][0]["id"], "demo-task-edf");
+    assert!(rest.get("next_cursor").is_none());
+
+    let detail = host.get("/api/v1/tasks/demo-task-edf", &with).await;
+    assert_eq!(detail.status(), StatusCode::OK);
+    assert_eq!(detail.headers()[header::ETAG], "\"0\"");
+    let detail = json_body(detail).await;
+    assert_eq!(detail["data"], json!({"demo": true}));
+    assert_eq!(detail["revision"], 0);
+
+    let proposed = host.propose("matin", "dates.hour(now) < 12").await;
+    let waiting = json_body(host.get("/api/v1/proposals", &with).await).await;
+    assert_eq!(waiting["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting["proposals"][0]["id"], proposed.as_str());
+    let shown = host.proposal(&with, &proposed).await;
+    assert_eq!(shown["kind"], "workflow");
+    assert_eq!(shown["definition"]["target_id"], "matin");
+    assert_eq!(shown["definition"]["version"], 1);
+
+    let missing = host.get("/api/v1/tasks/nope", &with).await;
+    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
+    let invalid = host.get("/api/v1/tasks?state=open&limit=500", &with).await;
+    let invalid = assert_problem(invalid, StatusCode::UNPROCESSABLE_ENTITY, "invalid").await;
+    let paths: Vec<_> = invalid["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["state", "limit"]);
+}
+
+#[tokio::test]
+async fn the_bearer_reads_but_never_acts_as_the_owner() {
+    let host = Host::new().await;
+    let bearer = format!("Bearer {TOKEN}");
+    let with = [("authorization", bearer.as_str())];
+    let tasks = host.get("/api/v1/tasks", &with).await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+    assert_eq!(json_body(tasks).await["items"].as_array().unwrap().len(), 3);
+    let session = json_body(host.get("/api/v1/session", &with).await).await;
+    assert_eq!(session, json!({"via": "bearer"}));
+    let logout = host
+        .send(
+            "POST",
+            "/api/v1/logout",
+            "",
+            &[
+                ("authorization", bearer.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_problem(logout, StatusCode::FORBIDDEN, "owner_only").await;
+    let wrong = host
+        .get(
+            "/api/v1/tasks",
+            &[("authorization", "Bearer 0123456789abcdef0123456789abcdeX")],
+        )
+        .await;
+    assert_problem(wrong, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+}
+
+#[tokio::test]
+async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_session() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let logout = |headers: Vec<(&'static str, String)>| {
+        let host = &host;
+        let mut all = vec![("cookie", cookie.clone())];
+        all.extend(headers);
+        async move {
+            let refs: Vec<(&str, &str)> = all.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            host.send("POST", "/api/v1/logout", "", &refs).await
+        }
+    };
+    let no_csrf = logout(vec![("origin", ORIGIN.into())]).await;
+    assert_problem(no_csrf, StatusCode::FORBIDDEN, "csrf").await;
+    let no_origin = logout(vec![("x-bosco-request", "1".into())]).await;
+    assert_problem(no_origin, StatusCode::FORBIDDEN, "origin").await;
+    let foreign = logout(vec![
+        ("x-bosco-request", "1".into()),
+        ("origin", "http://127.0.0.1:9999".into()),
+    ])
+    .await;
+    assert_problem(foreign, StatusCode::FORBIDDEN, "origin").await;
+    // Still signed in after the refusals.
+    let tasks = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+    let done = logout(vec![
+        ("x-bosco-request", "1".into()),
+        ("origin", "http://localhost:8711".into()),
+    ])
+    .await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(done.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        done.headers()[header::SET_COOKIE],
+        "bosco_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+    let after = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
+    assert_problem(after, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let logged_out = host.send("POST", "/api/v1/logout", "", &[]).await;
+    assert_problem(logged_out, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+}
+
+#[tokio::test]
+async fn an_expired_session_is_unauthenticated() {
+    let host = Host::new().await;
+    let past = now_ms() - SESSION_TTL - 10_000;
+    let mut pairing = host.pairing();
+    let code = pairing.mint_code(past).unwrap();
+    let (secret, expires_at) = pairing.exchange(&code, past + 1).unwrap().unwrap();
+    assert!(expires_at < now_ms());
+    let cookie = format!("bosco_session={secret}");
+    let response = host.get("/api/v1/session", &[("cookie", &cookie)]).await;
+    assert_problem(response, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+}
+
+#[tokio::test]
+async fn public_routes_are_rate_limited() {
+    let host = Host::with(config(None), |state| {
+        state.with_public_budget(2, Duration::from_secs(60))
+    })
+    .await;
+    assert_eq!(
+        host.get("/api/v1/health", &[]).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(host.get("/", &[]).await.status(), StatusCode::OK);
+    let page = host.get("/api/v1/health", &[]).await;
+    // Links have a budget of their own.
+    for _ in 0..2 {
+        let guess = host.exchange("guess", Some(ORIGIN)).await;
+        assert_problem(guess, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    }
+    let link = host.exchange("guess", Some(ORIGIN)).await;
+    for limited in [page, link] {
+        let retry = limited.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(retry.parse::<u64>().unwrap() > 0);
+        assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    }
+    // Authenticated reads have no public budget.
+    let bearer = format!("Bearer {TOKEN}");
+    let tasks = host
+        .get("/api/v1/tasks", &[("authorization", &bearer)])
+        .await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn framework_rejections_are_problems_with_the_specified_codes() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let with = [("cookie", cookie.as_str())];
+    // An oversized pairing body is malformed input, refused before any code is spent.
+    let code = host.code();
+    let oversized = format!(
+        r#"{{"code":"{code}","pad":"{}"}}"#,
+        "x".repeat(3 * 1024 * 1024)
+    );
+    let response = host
+        .send(
+            "POST",
+            "/api/v1/pair/exchange",
+            &oversized,
+            &[("origin", ORIGIN)],
+        )
+        .await;
+    assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    let paired = host.exchange(&code, Some(ORIGIN)).await;
+    assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+    // An id that is not UTF-8 names no resource.
+    for path in ["/api/v1/tasks/%FF", "/api/v1/questions/%FF%FE"] {
+        let response = host.get(path, &with).await;
+        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+}
+
+const WORKFLOW_ROUTES: [&str; 4] = [
+    "/api/v1/workflows",
+    "/api/v1/workflows/demo-releve-matin",
+    "/api/v1/runs?workflow=demo-releve-matin",
+    "/api/v1/runs/event%3A1%3Ademo-releve-matin",
+];
+
+#[tokio::test]
+async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer() {
+    let host = Host::new().await;
+    for path in WORKFLOW_ROUTES {
+        let unpaired = host.get(path, &[]).await;
+        assert_problem(unpaired, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    }
+    let bearer = format!("Bearer {TOKEN}");
+    let cookie = host.pair().await;
+    for credential in [
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+    ] {
+        let mut bodies = Vec::new();
+        for path in WORKFLOW_ROUTES {
+            let response = host.get(path, &[credential]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            bodies.push(json_body(response).await);
+        }
+        let [list, detail, runs, run] = <[Value; 4]>::try_from(bodies).unwrap();
+        let ids: Vec<_> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["demo-releve-weekend", "demo-releve-matin"]);
+        assert_eq!(list["watermark"], 0);
+        assert_eq!(
+            list["items"][1]["sentence"],
+            "Quand un événement demo.reading@1 arrive : note le résultat morning."
+        );
+        assert_eq!(detail["id"], "demo-releve-matin");
+        assert_eq!(detail["active_version"], 1);
+        assert_eq!(
+            detail["graph"]["edges"],
+            json!([{"from": "event", "to": "morning_check"}])
+        );
+        assert_eq!(
+            detail["outputs"],
+            json!([{"name": "morning", "type": "boolean"}])
+        );
+        assert_eq!(runs["items"].as_array().unwrap().len(), 1);
+        assert_eq!(runs["items"][0]["id"], "event:1:demo-releve-matin");
+        assert_eq!(run["state"], "succeeded");
+        assert_eq!(run["path"][0]["node_id"], "morning_check");
+        assert_eq!(
+            run["outputs"],
+            json!([{"name": "morning", "value": true, "triggering_time": "2026-12-07T08:30:00Z", "provenance": "external"}])
+        );
+        assert_eq!(run["effects"], json!([]));
+        // Structure only: no node result, input or event payload reaches the wire.
+        let text = run.to_string();
+        assert!(!text.contains("kwh") && !text.contains("result"), "{text}");
+    }
+    let with = [("cookie", cookie.as_str())];
+    let unescaped = json_body(
+        host.get("/api/v1/runs/event:1:demo-releve-weekend", &with)
+            .await,
+    )
+    .await;
+    assert_eq!(unescaped["outputs"][0]["value"], false);
+    for path in ["/api/v1/workflows/nope", "/api/v1/runs/nope"] {
+        assert_problem(
+            host.get(path, &with).await,
+            StatusCode::NOT_FOUND,
+            "not_found",
+        )
+        .await;
+    }
+    let invalid = host.get("/api/v1/runs?state=open&workflow=", &with).await;
+    let invalid = assert_problem(invalid, StatusCode::UNPROCESSABLE_ENTITY, "invalid").await;
+    let paths: Vec<_> = invalid["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["workflow", "state"]);
+    for query in ["/api/v1/workflows?state=enabled", "/api/v1/runs?limit=many"] {
+        assert_problem(
+            host.get(query, &with).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+}
+
+// Given the seeded demo workflows and one the owner approved from its question
+// When the owner, the bearer and an unpaired caller read a workflow's stored definition, and
+//   the list and detail are read
+// Then the owner gets the stored JSON object, its persona and active version for both; the
+//   bearer gets 403 owner_only and the unpaired caller 401; an unknown workflow is 404; the list
+//   and detail carry the persona but never the definition
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_reads_a_workflows_stored_definition() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let proposed = host.propose("matin", "dates.hour(now) < 12").await;
+    approve(&host, &owner, &proposed).await;
+    let with = [("cookie", cookie.as_str())];
+    for id in ["demo-releve-matin", "matin"] {
+        let path = format!("/api/v1/workflows/{id}/definition");
+        let response = host.get(&path, &with).await;
+        assert_eq!(response.status(), StatusCode::OK, "{id}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let read = json_body(response).await;
+        let mut keys: Vec<&String> = read.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["definition", "persona", "version"]);
+        assert!(read["definition"].is_object(), "{read}");
+        assert_eq!(read["definition"]["id"], id);
+        assert_eq!(read["definition"]["steps"][0]["id"], "morning_check");
+        assert_eq!(
+            (&read["persona"], &read["version"]),
+            (&json!("budget"), &json!(1))
+        );
+        let bearer = format!("Bearer {TOKEN}");
+        assert_problem(
+            host.get(&path, &[("authorization", bearer.as_str())]).await,
+            StatusCode::FORBIDDEN,
+            "owner_only",
+        )
+        .await;
+        assert_problem(
+            host.get(&path, &[]).await,
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        )
+        .await;
+        let detail = json_body(host.get(&format!("/api/v1/workflows/{id}"), &with).await).await;
+        assert_eq!(detail["persona"], "budget");
+        assert!(detail.get("definition").is_none(), "{detail}");
+    }
+    let list = json_body(host.get("/api/v1/workflows", &with).await).await;
+    for item in list["items"].as_array().unwrap() {
+        assert_eq!(item["persona"], "budget", "{item}");
+        assert!(item.get("definition").is_none(), "{item}");
+    }
+    assert_problem(
+        host.get("/api/v1/workflows/nope/definition", &with).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+// Given a callable workflow proposed with no event subscription, allowed to bosco and budget
+//   and pinned for bosco
+// When the owner reads its proposal, approves it, then reads the definition and the workflow detail
+// Then the proposal carries both execute rights and the callable contract; the definition endpoint
+//   returns the callable contract at version 1; the detail sentence names the callable personas;
+//   bosco reads it pinned, budget searchable, ops absent; no subscription or run exists
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "classeur", "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [],
+        "limits": {"allowance_s": 60}, "outputs": {"matched": {"type": "boolean"}},
+        "callable": {
+            "description": "Classe un document et renvoie sa décision.",
+            "input": {"type": "object", "properties": {"reference": {"type": "string"}}, "required": ["reference"]},
+            "allow": ["bosco", "budget"],
+            "pin": ["bosco"]
+        },
+        "steps": [{"id": "yes", "output": {"matched": "True"}}]
+    });
+    let proposal = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&definition).unwrap())
+        .await
+        .unwrap();
+    let bosco_engine::Proposal::Proposed {
+        proposal, version, ..
+    } = proposal
+    else {
+        panic!("refused: {proposal:?}");
+    };
+    assert_eq!(version, 1);
+    let with = [("cookie", cookie.as_str())];
+    let read = host.proposal(&with, &proposal).await;
+    assert_eq!(
+        read["definition"]["rights_delta"],
+        json!({"added": ["execute:bosco", "execute:budget"], "removed": []})
+    );
+    let proposed: Value = serde_json::from_str(
+        read["definition"]["definition"]
+            .as_str()
+            .expect("rendered definition"),
+    )
+    .unwrap();
+    assert_eq!(proposed["callable"], definition["callable"]);
+    approve(&host, &owner, &proposal).await;
+    let detail = json_body(host.get("/api/v1/workflows/classeur", &with).await).await;
+    assert!(detail["subscriptions"].as_array().unwrap().is_empty());
+    assert_eq!(
+        detail["sentence"],
+        "Appelable par bosco, budget (épinglé pour bosco) : note matched : vrai."
+    );
+    let stored = json_body(
+        host.get("/api/v1/workflows/classeur/definition", &with)
+            .await,
+    )
+    .await;
+    assert_eq!(stored["version"], 1);
+    assert_eq!(stored["persona"], "budget");
+    assert_eq!(stored["definition"]["callable"], definition["callable"]);
+    let bosco = host.engine.callable_workflows("bosco").unwrap();
+    assert_eq!(bosco.len(), 1);
+    assert!(bosco[0].pinned);
+    let budget = host.engine.callable_workflows("budget").unwrap();
+    assert_eq!(budget.len(), 1);
+    assert!(!budget[0].pinned);
+    assert!(host.engine.callable_workflows("ops").unwrap().is_empty());
+    let workflow = host.engine.workflow("classeur").unwrap().unwrap();
+    assert_eq!(workflow.item.persona.as_deref(), Some("budget"));
+    let runs = json_body(host.get("/api/v1/runs?workflow=classeur", &with).await).await;
+    assert!(runs["items"].as_array().unwrap().is_empty());
+}
+
+// Given an approved workflow that adds each sample invoice's reference to its `offers` set
+// When a sample invoice runs, and before it ran
+// Then the workflow detail's `seen` carries no set before, and after the run the set's count and
+//   last key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "memoire-factures", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "demo.invoice@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "retiens", "seen": {
+            "set": "offers", "key": "event.payload.reference", "mode": "add"
+        }}]
+    });
+    let proposed = propose_engine_workflow(&host, &definition).await;
+    approve(&host, &owner, &proposed).await;
+    let with = [("cookie", cookie.as_str())];
+    let before = json_body(host.get("/api/v1/workflows/memoire-factures", &with).await).await;
+    assert_eq!(before["seen"], json!([]));
+    let invoice = sample::SampleInvoice {
+        reference: "F-MEM-1".into(),
+        supplier: "EDF".into(),
+        amount_cents: 8200,
+    };
+    host.engine.submit_sample_invoice(&invoice).await.unwrap();
+    let after = json_body(host.get("/api/v1/workflows/memoire-factures", &with).await).await;
+    assert_eq!(
+        after["seen"],
+        json!([{"set": "offers", "count": 1, "last_key": "F-MEM-1"}])
+    );
+}
+
+// Given a workflow approved at version 1 and modified to version 2
+// When the history is read with the cookie, the bearer and no credential
+// Then the owner and the bearer get the versions newest first with the active one, hash, base and
+//   proposal state and never a definition; an unpaired caller gets 401 and an unknown workflow 404
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
+        let proposed = host.propose("matin", expression).await;
+        approve(&host, &owner, &proposed).await;
+    }
+    let path = "/api/v1/workflows/matin/versions";
+    let bearer = format!("Bearer {TOKEN}");
+    for headers in [
+        vec![("cookie", cookie.as_str())],
+        vec![("authorization", bearer.as_str())],
+    ] {
+        let response = host.get(path, &headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = json_body(response).await;
+        assert_eq!(body["active_version"], 2);
+        let items = body["items"].as_array().unwrap();
+        let summary: Vec<_> = items
+            .iter()
+            .map(|v| {
+                (
+                    v["version"].as_u64(),
+                    v["active"].as_bool(),
+                    v["state"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (Some(2), Some(true), Some("accepted")),
+                (Some(1), Some(false), Some("accepted"))
+            ]
+        );
+        assert_eq!(items[0]["base_version"], 1);
+        assert!(items[1].get("base_version").is_none(), "{}", items[1]);
+        assert_eq!(items[0]["hash"].as_str().unwrap().len(), 64);
+        assert!(items[0]["sentence"].as_str().unwrap().contains("morning"));
+        assert!(items[0]["created_at"].is_string());
+        assert!(!body.to_string().contains("\"steps\""), "{body}");
+    }
+    assert_problem(
+        host.get(path, &[]).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+    )
+    .await;
+    assert_problem(
+        host.get(
+            "/api/v1/workflows/nope/versions",
+            &[("cookie", cookie.as_str())],
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+/// The versions of workflow `matin`, read with `cookie`.
+async fn versions(host: &Host, cookie: &str) -> Value {
+    json_body(
+        host.get("/api/v1/workflows/matin/versions", &[("cookie", cookie)])
+            .await,
+    )
+    .await
+}
+
+/// The owner accepts proposal `id` over his cookie.
+async fn approve(host: &Host, owner: &[(&str, &str)], id: &str) {
+    let answered = host.answer(owner, id, "accept").await;
+    assert_eq!(answered.status(), StatusCode::NO_CONTENT);
+}
+
+// Given a workflow at version 2 with version 1 stored
+// When the owner asks to return to versions that do not exist, to the active one, with malformed
+//   bodies, without the owner's credentials, and then to version 1
+// Then 404 (workflow or version), 409 already_active and 400 malformed change nothing, the
+//   bearer, a missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
+//   the proposal of version 3 based on 2, which activates nothing until accepted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_proposes_a_return_to_an_earlier_version() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
+        let proposed = host.propose("matin", expression).await;
+        approve(&host, &owner, &proposed).await;
+    }
+    let path = "/api/v1/workflows/matin/rollback";
+    let before = versions(&host, &cookie).await;
+
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/workflows/nope/rollback",
+            r#"{"version":1}"#,
+            &owner,
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", path, r#"{"version":9}"#, &owner).await,
+        StatusCode::NOT_FOUND,
+        "unknown_version",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", path, r#"{"version":2}"#, &owner).await,
+        StatusCode::CONFLICT,
+        "already_active",
+    )
+    .await;
+    for body in [
+        "",
+        "[1]",
+        "{}",
+        r#"{"version":0}"#,
+        r#"{"version":-1}"#,
+        r#"{"version":"1"}"#,
+        r#"{"version":1.5}"#,
+        r#"{"version":1,"extra":true}"#,
+        r#"{"version":1,"version":1}"#,
+        r#"{"version":18446744073709551616}"#,
+    ] {
+        assert_problem(
+            host.send("POST", path, body, &owner).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+    let bearer = format!("Bearer {TOKEN}");
+    let body = r#"{"version":1}"#;
+    assert_problem(
+        host.send("POST", path, body, &[("authorization", bearer.as_str())])
+            .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", path, body, &[]).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+    )
+    .await;
+    assert_problem(
+        host.send(
+            "POST",
+            path,
+            body,
+            &[("cookie", cookie.as_str()), ("origin", ORIGIN)],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "csrf",
+    )
+    .await;
+    assert_problem(
+        host.send(
+            "POST",
+            path,
+            body,
+            &[
+                ("cookie", cookie.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", "http://evil.example"),
+            ],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "origin",
+    )
+    .await;
+    assert_eq!(
+        versions(&host, &cookie).await,
+        before,
+        "no refusal stored anything"
+    );
+
+    let response = host.send("POST", path, body, &owner).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let offered = json_body(response).await;
+    assert_eq!(offered["version"], 3);
+    let id = offered["proposal"].as_str().unwrap();
+    let shown = host.proposal(&owner, id).await;
+    assert_eq!(shown["state"], "open");
+    assert_eq!(shown["definition"]["version"], 3);
+    assert_eq!(shown["definition"]["base_version"], 2);
+    assert!(
+        shown["definition"]["definition"]
+            .as_str()
+            .unwrap()
+            .contains("< 12")
+    );
+    assert!(
+        shown["definition"]["base_definition"]
+            .as_str()
+            .unwrap()
+            .contains("< 11")
+    );
+    let listed = versions(&host, &cookie).await;
+    assert_eq!(
+        listed["active_version"], 2,
+        "nothing activates before the answer"
+    );
+    assert_eq!(listed["items"][0]["state"], "open");
+    approve(&host, &owner, id).await;
+    let listed = versions(&host, &cookie).await;
+    assert_eq!(listed["active_version"], 3);
+    assert_eq!(listed["items"][0]["hash"], listed["items"][2]["hash"]);
+}
+
+// Given a stored version whose persona the host no longer runs
+// When the owner returns to it
+// Then the answer is 422 invalid with the validator's diagnostics and no version is added
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
+        let proposed = host.propose("matin", expression).await;
+        approve(&host, &owner, &proposed).await;
+    }
+    host.engine.set_personas(["bosco"]);
+    let answer = assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/workflows/matin/rollback",
+            r#"{"version":1}"#,
+            &owner,
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(answer["errors"][0]["code"], "unknown_persona");
+    let listed = json_body(
+        host.get(
+            "/api/v1/workflows/matin/versions",
+            &[("cookie", cookie.as_str())],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
+}
+
+/// The `state` and `revision` of task `id` in engine.db, read with a connection of its own.
+fn task_row(host: &Host, id: &str) -> Option<(String, i64)> {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dir.path().join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT state, revision FROM task WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .ok()
+}
+
+// Given a demo task at revision 0 and a paired browser
+// When the owner marks it done without the owner's credentials, CSRF header or Origin,
+//   without If-Match, with a malformed or stale one, with a body, then at its revision, then
+//   again, and marks a missing task done
+// Then only the paired owner's request at the current revision changes the row, once, to done
+//   at revision 1 (its ETag); every other request is refused with its problem and leaves the
+//   row as it was
+#[tokio::test]
+async fn the_owner_marks_a_task_done_at_its_revision() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let path = "/api/v1/tasks/demo-task-edf/done";
+    let bearer = format!("Bearer {TOKEN}");
+    let owner = |extra: &'static [(&'static str, &'static str)]| {
+        let mut headers = vec![
+            ("cookie", cookie.as_str()),
+            ("x-bosco-request", "1"),
+            ("origin", ORIGIN),
+        ];
+        headers.extend_from_slice(extra);
+        headers
+    };
+    let before = task_row(&host, "demo-task-edf");
+    assert_eq!(before, Some(("todo".into(), 0)));
+    type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
+    let refusals: Vec<Refusal> = vec![
+        (
+            vec![("if-match", "\"0\"")],
+            "",
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        ),
+        (
+            vec![
+                ("authorization", bearer.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", ORIGIN),
+                ("if-match", "\"0\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "owner_only",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("origin", ORIGIN),
+                ("if-match", "\"0\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "csrf",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("x-bosco-request", "1"),
+                ("if-match", "\"0\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "origin",
+        ),
+        (
+            owner(&[]),
+            "",
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+        ),
+        (
+            owner(&[("if-match", "0x")]),
+            "",
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner(&[("if-match", "*")]),
+            "",
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner(&[("if-match", "\"0\"")]),
+            r#"{"state":"done"}"#,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner(&[("if-match", "\"3\"")]),
+            "",
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+    ];
+    for (headers, body, status, code) in refusals {
+        assert_problem(host.send("POST", path, body, &headers).await, status, code).await;
+        assert_eq!(task_row(&host, "demo-task-edf"), before, "{code}");
+    }
+    let done = host
+        .send("POST", path, "", &owner(&[("if-match", "\"0\"")]))
+        .await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.headers()[header::ETAG], "\"1\"");
+    let body = json_body(done).await;
+    assert_eq!(
+        (body["state"].as_str(), body["revision"].as_u64()),
+        (Some("done"), Some(1))
+    );
+    assert_eq!(task_row(&host, "demo-task-edf"), Some(("done".into(), 1)));
+    assert_problem(
+        host.send("POST", path, "", &owner(&[("if-match", "\"1\"")]))
+            .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(task_row(&host, "demo-task-edf"), Some(("done".into(), 1)));
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/tasks/missing/done",
+            "",
+            &owner(&[("if-match", "\"0\"")]),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+// Given failed tasks in several configurations and a paired browser
+// When the owner calls POST .../relaunch with each refusal and with an eligible task
+// Then relaunch is owner-only at the revision, checks failure state, rights, dependencies and
+//   kind before claiming, is unavailable without conversations, and leaves /start and PATCH
+//   reopening as they were
+#[tokio::test]
+async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_preconditions() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,result,ever_terminal,revision,last_lock_generation) VALUES
+               ('relaunch-failed','Essayée','', 'task','test','failure','persona','budget','owner','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-owner','À moi','', 'task','test','failure','owner',NULL,'owner','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-todo','À faire','', 'task','test','todo','persona','budget','owner','[]',NULL,0,2,0),
+               ('relaunch-source','Source','', 'task','test','todo','owner',NULL,'owner','[]',NULL,0,1,1),
+               ('relaunch-dep','Dépend','', 'task','test','failure','persona','budget','owner','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-pre','Prédécesseur','', 'task','test','todo','owner',NULL,'owner','[]',NULL,0,0,0);
+           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,result,ever_terminal,revision,last_lock_generation,interrupted_task_id,interrupted_generation)
+               VALUES ('relaunch-incident','Incident','', 'incident','test','failure','persona','budget','watchdog','[]','{"error":"previous failure"}',1,2,1,'relaunch-source',1);
+           INSERT INTO task_dependency(task_id,depends_on) VALUES ('relaunch-dep','relaunch-pre');"#,
+    )
+    .unwrap();
+    drop(db);
+    let path = "/api/v1/tasks/relaunch-failed/relaunch";
+    let bearer = format!("Bearer {TOKEN}");
+    for (headers, body, status, code) in [
+        (
+            vec![("if-match", "\"2\"")],
+            "",
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        ),
+        (
+            vec![
+                ("authorization", bearer.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", ORIGIN),
+                ("if-match", "\"2\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "owner_only",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("origin", ORIGIN),
+                ("if-match", "\"2\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "csrf",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("x-bosco-request", "1"),
+                ("if-match", "\"2\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "origin",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2]],
+            "",
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2], ("if-match", "2")],
+            "",
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2], ("if-match", "\"2\"")],
+            r#"{"state":"todo"}"#,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            vec![owner[0], owner[1], owner[2], ("if-match", "\"1\"")],
+            "",
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+    ] {
+        assert_problem(host.send("POST", path, body, &headers).await, status, code).await;
+        assert_eq!(
+            task_row(&host, "relaunch-failed"),
+            Some(("failure".into(), 2)),
+            "{code}"
+        );
+    }
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    for (id, expected_status, expected_code) in [
+        ("relaunch-todo", StatusCode::CONFLICT, "transition_refused"),
+        ("relaunch-owner", StatusCode::CONFLICT, "transition_refused"),
+        (
+            "relaunch-incident",
+            StatusCode::CONFLICT,
+            "transition_refused",
+        ),
+        ("relaunch-dep", StatusCode::CONFLICT, "waiting_dependency"),
+    ] {
+        let response = host
+            .send(
+                "POST",
+                &format!("/api/v1/tasks/{id}/relaunch"),
+                "",
+                &at("\"2\""),
+            )
+            .await;
+        let problem = assert_problem(response, expected_status, expected_code).await;
+        if expected_code == "waiting_dependency" {
+            assert_eq!(problem["errors"][0]["path"], "after");
+            assert!(
+                problem["errors"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("relaunch-pre")
+                    || problem["errors"][0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Prédécesseur"),
+                "{problem}"
+            );
+        }
+    }
+    // The failed task keeps its reason and revision; chat start does not accept a failure.
+    let detail = json_body(
+        host.get(
+            "/api/v1/tasks/relaunch-failed",
+            &[("cookie", cookie.as_str())],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(detail["state"], "failure");
+    assert_eq!(detail["revision"], 2);
+    assert_eq!(detail["result"], json!({"error": "previous failure"}));
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/tasks/relaunch-failed/start",
+            "",
+            &at("\"2\""),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    // Eligible without conversations: refused before any claim and nothing written.
+    let unavailable = host.send("POST", path, "", &at("\"2\"")).await;
+    assert_problem(
+        unavailable,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "conversations_unavailable",
+    )
+    .await;
+    assert_eq!(
+        task_row(&host, "relaunch-failed"),
+        Some(("failure".into(), 2))
+    );
+    // A failed persona task is relaunched, never reopened to todo with PATCH.
+    let reopened = host
+        .send(
+            "PATCH",
+            "/api/v1/tasks/relaunch-failed",
+            r#"{"state":"todo"}"#,
+            &at("\"2\""),
+        )
+        .await;
+    assert_problem(reopened, StatusCode::CONFLICT, "transition_refused").await;
+    assert_eq!(
+        task_row(&host, "relaunch-failed"),
+        Some(("failure".into(), 2))
+    );
+    assert_problem(
+        host.send("POST", "/api/v1/tasks/missing/relaunch", "", &at("\"0\""))
+            .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let created = host
+        .send(
+            "POST",
+            "/api/v1/tasks",
+            r#"{"title":"Check delivery","category":"home","assignee":"persona:shopper"}"#,
+            &owner,
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let item = json_body(created).await;
+    let id = item["id"].as_str().unwrap();
+    let path = format!("/api/v1/tasks/{id}");
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let enter = r#"{"state":"waiting","waiting_for":"  Delivery confirmation  "}"#;
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        host.send(
+            "PATCH",
+            &path,
+            enter,
+            &[("authorization", &bearer), ("if-match", "\"0\"")],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    for body in [
+        r#"{"state":"waiting","waiting_for":"   "}"#,
+        r#"{"state":"waiting"}"#,
+        r#"{"state":"todo","waiting_for":"Not legal here"}"#,
+    ] {
+        let problem = assert_problem(
+            host.send("PATCH", &path, body, &at("\"0\"")).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        )
+        .await;
+        assert_eq!(problem["errors"][0]["path"], "waiting_for");
+    }
+    let entered = host.send("PATCH", &path, enter, &at("\"0\"")).await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    assert_eq!(entered.headers()[header::ETAG], "\"1\"");
+    let waiting = json_body(entered).await;
+    assert_eq!(waiting["state"], "waiting");
+    assert_eq!(
+        waiting["waiting_for"],
+        json!({"kind":"owner", "reason":"Delivery confirmation"})
+    );
+    assert_eq!(
+        waiting["assignee"],
+        json!({"kind":"persona","id":"shopper"})
+    );
+    assert_problem(
+        host.send("PATCH", &path, enter, &at("\"0\"")).await,
+        StatusCode::PRECONDITION_FAILED,
+        "task_changed",
+    )
+    .await;
+    let edited = host
+        .send(
+            "PATCH",
+            &path,
+            r#"{"state":"waiting","waiting_for":"Tracking number"}"#,
+            &at("\"1\""),
+        )
+        .await;
+    assert_eq!(edited.status(), StatusCode::OK);
+    assert_eq!(edited.headers()[header::ETAG], "\"2\"");
+    let list = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(listed["wait_reason"], "Tracking number");
+    assert!(listed.get("waiting_for").is_none());
+    assert!(listed.get("waiting_pairs").is_none());
+
+    let Host {
+        dir, app, engine, ..
+    } = host;
+    drop(app);
+    engine.close();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    let state = HostState::new(
+        engine.clone(),
+        dir.path().join("browser.db"),
+        TOKEN.into(),
+        &config(None),
+    )
+    .unwrap()
+    .with_bosco_dirs(&host_dirs(dir.path()));
+    let host = Host {
+        app: router(state),
+        dir,
+        engine,
+        personas: None,
+    };
+    let detail = json_body(host.get(&path, &owner).await).await;
+    assert_eq!(
+        detail["waiting_for"],
+        json!({"kind":"owner", "reason":"Tracking number"})
+    );
+    assert_eq!(detail["revision"], 2);
+    let resumed = host
+        .send("PATCH", &path, r#"{"state":"todo"}"#, &at("\"2\""))
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let resumed = json_body(resumed).await;
+    assert_eq!(resumed["state"], "todo");
+    assert!(resumed.get("wait_reason").is_none() && resumed.get("waiting_for").is_none());
+
+    for (from, wait, end, method, suffix, body, target) in [
+        ("\"3\"", "\"4\"", 5, "POST", "/done", "", "done"),
+        (
+            "\"6\"",
+            "\"7\"",
+            8,
+            "PATCH",
+            "",
+            r#"{"state":"cancelled"}"#,
+            "cancelled",
+        ),
+    ] {
+        if target == "cancelled" {
+            assert_eq!(
+                host.send("PATCH", &path, r#"{"state":"todo"}"#, &at("\"5\""))
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            host.send("PATCH", &path, enter, &at(from)).await.status(),
+            StatusCode::OK
+        );
+        let finished = host
+            .send(method, &format!("{path}{suffix}"), body, &at(wait))
+            .await;
+        assert_eq!(finished.status(), StatusCode::OK);
+        let detail = json_body(finished).await;
+        assert_eq!(detail["state"], target);
+        assert_eq!(detail["revision"], end);
+        assert!(detail.get("wait_reason").is_none() && detail.get("waiting_for").is_none());
+    }
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    // The earlier reservation table is not written by any code now, so its count would always
+    // be zero; only the lock generation and the waiting-index cleanup remain to check.
+    let effects: (i64, i64) = db
+        .query_row(
+            "SELECT last_lock_generation, (SELECT count(*) FROM waiting_task_key WHERE task_id=?1)
+             FROM task WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(effects, (0, 0));
+}
+
+// Given a waiting task created by a workflow, with its structured pairs in the stored wait
+// When the owner reads the waiting task list over HTTP
+// Then that item carries its pairs as `waiting_pairs` and neither `wait_reason` nor `waiting_for`
+#[tokio::test]
+async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for)
+               VALUES ('wf-wait','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-1","supplier":"EDF"}');
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES ('wf-wait','reference','F-1'),('wf-wait','supplier','EDF');"#,
+    )
+    .unwrap();
+    let list = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    let waiting = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "wf-wait")
+        .unwrap();
+    assert_eq!(
+        waiting["waiting_pairs"],
+        json!({"reference": "F-1", "supplier": "EDF"})
+    );
+    assert!(waiting.get("wait_reason").is_none());
+    assert!(waiting.get("waiting_for").is_none());
+}
+
+// Given two waiting tasks created by a workflow, with their structured pairs indexed
+// When the owner moves one to done and tries to edit the title of the other over HTTP
+// Then the move answers 200 with the next ETag, removes it from the waiting list and its index
+//   rows, and the title edit answers 409 transition_refused with nothing written
+#[tokio::test]
+async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
+               ('wf-close','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-1","supplier":"EDF"}'),
+               ('wf-edit','Facture F-2','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-2"}');
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES
+               ('wf-close','reference','F-1'),('wf-close','supplier','EDF'),('wf-edit','reference','F-2');"#,
+    )
+    .unwrap();
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let done = host
+        .send(
+            "PATCH",
+            "/api/v1/tasks/wf-close",
+            r#"{"state":"done"}"#,
+            &at("\"0\""),
+        )
+        .await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.headers()[header::ETAG], "\"1\"");
+    let done = json_body(done).await;
+    assert_eq!(
+        (done["state"].as_str(), done["revision"].as_u64()),
+        (Some("done"), Some(1))
+    );
+    assert!(done.get("waiting_pairs").is_none() && done.get("wait_reason").is_none());
+    let waiting = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    let items = waiting["items"].as_array().unwrap();
+    assert!(items.iter().all(|item| item["id"] != "wf-close"));
+    let kept = items.iter().find(|item| item["id"] == "wf-edit").unwrap();
+    assert_eq!(kept["waiting_pairs"], json!({"reference": "F-2"}));
+
+    let refused = assert_problem(
+        host.send(
+            "PATCH",
+            "/api/v1/tasks/wf-edit",
+            r#"{"title":"Autre titre"}"#,
+            &at("\"0\""),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(refused["code"], "transition_refused");
+    let kept = json_body(host.get("/api/v1/tasks/wf-edit", &owner).await).await;
+    assert_eq!(
+        (
+            kept["title"].as_str(),
+            kept["state"].as_str(),
+            kept["revision"].as_u64()
+        ),
+        (Some("Facture F-2"), Some("waiting"), Some(0))
+    );
+    assert_eq!(kept["waiting_pairs"], json!({"reference": "F-2"}));
+    let rows: (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM waiting_task_key WHERE task_id='wf-close'),
+                    (SELECT count(*) FROM waiting_task_key WHERE task_id='wf-edit')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, (0, 1));
+}
+
+// Given a waiting task created by a workflow, with its structured pairs indexed
+// When the owner marks it done over HTTP with POST .../done
+// Then it answers 200 with the next ETag, leaves the waiting list and removes its index rows
+#[tokio::test]
+async fn the_owner_finishes_a_workflow_wait_by_post_done() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
+               ('wf-done','Facture F-3','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-3"}');
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES ('wf-done','reference','F-3');"#,
+    )
+    .unwrap();
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let done = host
+        .send("POST", "/api/v1/tasks/wf-done/done", "", &at("\"0\""))
+        .await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.headers()[header::ETAG], "\"1\"");
+    let done = json_body(done).await;
+    assert_eq!(
+        (done["state"].as_str(), done["revision"].as_u64()),
+        (Some("done"), Some(1))
+    );
+    assert!(done.get("waiting_pairs").is_none() && done.get("wait_reason").is_none());
+    let waiting = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    assert!(
+        waiting["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != "wf-done")
+    );
+    let rows: i64 = db
+        .query_row(
+            "SELECT count(*) FROM waiting_task_key WHERE task_id='wf-done'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+// Given a paired browser
+// When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
+//   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old
+//   revision, to running, and a demo task that is not ordinary-editable
+// Then only the paired owner creates, a task to do with the owner as creator; a forged creator
+//   or state is malformed; each edit bumps the ETag once; a stale edit is 412, running is 422,
+//   and nothing else changes the row
+#[tokio::test]
+async fn the_owner_creates_and_edits_a_task() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = |extra: &[(&'static str, String)]| {
+        let mut headers: Vec<(&str, String)> = vec![
+            ("cookie", cookie.clone()),
+            ("x-bosco-request", "1".into()),
+            ("origin", ORIGIN.into()),
+            ("content-type", "application/json".into()),
+        ];
+        headers.extend_from_slice(extra);
+        headers
+    };
+    let send =
+        |method: &'static str, path: String, body: Value, headers: Vec<(&'static str, String)>| {
+            let host = &host;
+            async move {
+                let headers: Vec<(&str, &str)> =
+                    headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                host.send(method, &path, &body.to_string(), &headers).await
+            }
+        };
+    let new = json!({"title": "Acheter du lait", "category": "courses",
+                     "assignee": "persona:shopper", "due_at": "2099-01-02"});
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        send(
+            "POST",
+            "/api/v1/tasks".into(),
+            new.clone(),
+            vec![
+                ("authorization", bearer.clone()),
+                ("x-bosco-request", "1".into()),
+                ("origin", ORIGIN.into()),
+            ],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    assert_problem(
+        send(
+            "POST",
+            "/api/v1/tasks".into(),
+            new.clone(),
+            vec![("cookie", cookie.clone()), ("origin", ORIGIN.into())],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "csrf",
+    )
+    .await;
+    for forged in [
+        json!({"title": "x", "category": "c", "creator": "persona:bosco"}),
+        json!({"title": "x", "category": "c", "state": "running"}),
+    ] {
+        assert_problem(
+            send("POST", "/api/v1/tasks".into(), forged, owner(&[])).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+    let body = assert_problem(
+        send(
+            "POST",
+            "/api/v1/tasks".into(),
+            json!({"title": "x", "category": "c", "assignee": "persona:nobody"}),
+            owner(&[]),
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(body["errors"][0]["path"], "assignee");
+    let created = send("POST", "/api/v1/tasks".into(), new, owner(&[])).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()[header::ETAG], "\"0\"");
+    let created = json_body(created).await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["creator"], json!({"kind": "owner"}));
+    assert_eq!(
+        created["assignee"],
+        json!({"kind": "persona", "id": "shopper"})
+    );
+    assert_eq!(
+        (created["state"].as_str(), created["provenance"].as_str()),
+        (Some("todo"), Some("owner"))
+    );
+    assert!(
+        created["due_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2099-01-02")
+    );
+    let read = host
+        .send(
+            "GET",
+            &format!("/api/v1/tasks/{id}"),
+            "",
+            &[("authorization", &bearer)],
+        )
+        .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(json_body(read).await["title"], "Acheter du lait");
+
+    let path = format!("/api/v1/tasks/{id}");
+    let at = |revision: u64| vec![("if-match", format!("\"{revision}\""))];
+    assert_problem(
+        send("PATCH", path.clone(), json!({"title": "y"}), owner(&[])).await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "precondition_required",
+    )
+    .await;
+    let edited = send(
+        "PATCH",
+        path.clone(),
+        json!({"title": "Acheter du lait bio", "description": "2 L", "category": "maison",
+               "due_at": null, "assignee": "owner"}),
+        owner(&at(0)),
+    )
+    .await;
+    assert_eq!(edited.status(), StatusCode::OK);
+    assert_eq!(edited.headers()[header::ETAG], "\"1\"");
+    let edited = json_body(edited).await;
+    assert_eq!(
+        (
+            edited["title"].as_str(),
+            edited["description"].as_str(),
+            edited["category"].as_str()
+        ),
+        (Some("Acheter du lait bio"), Some("2 L"), Some("maison"))
+    );
+    assert!(edited.get("due_at").is_none(), "{edited}");
+    assert_eq!(edited["assignee"], json!({"kind": "owner"}));
+    assert_eq!(edited["creator"], json!({"kind": "owner"}));
+    for (body, revision, status, code) in [
+        (
+            json!({"title": "z"}),
+            0,
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+        // A due date that went past in an open form: the page must offer to read the task again.
+        (
+            json!({"due_at": "2000-01-01"}),
+            0,
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+        (
+            json!({"state": "running"}),
+            1,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        ),
+        (json!({}), 1, StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+        (
+            json!({"creator": "owner"}),
+            1,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+    ] {
+        assert_problem(
+            send("PATCH", path.clone(), body, owner(&at(revision))).await,
+            status,
+            code,
+        )
+        .await;
+    }
+    for (state, revision) in [("cancelled", 1), ("todo", 2), ("done", 3)] {
+        let moved = send(
+            "PATCH",
+            path.clone(),
+            json!({"state": state}),
+            owner(&at(revision)),
+        )
+        .await;
+        assert_eq!(moved.status(), StatusCode::OK, "{state}");
+        let moved = json_body(moved).await;
+        assert_eq!(
+            (moved["state"].as_str(), moved["revision"].as_u64()),
+            (Some(state), Some(revision + 1))
+        );
+    }
+    assert_eq!(task_row(&host, &id), Some(("done".into(), 4)));
+    assert_problem(
+        send(
+            "PATCH",
+            "/api/v1/tasks/missing".into(),
+            json!({"title": "y"}),
+            owner(&at(0)),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+/// Question `id`'s state, answer and client, read with its own connection.
+fn question_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>) {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dir.path().join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT state, answer, client FROM run_question WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .unwrap()
+}
+
+fn enabled_workflow(host: &Host, id: &str) -> Option<i64> {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dir.path().join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT active_version FROM workflow WHERE id=?1 AND state='enabled'",
+        [id],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+fn pending() -> (String, Option<String>, Option<String>) {
+    ("pending".into(), None, None)
+}
+
+// Given an open proposal and a paired browser
+// When the owner answers without the owner's credentials (a bearer beside a valid cookie
+//   included), the CSRF header or one allowed Origin, with a malformed, unknown-field or
+//   duplicate-field body, a choice the proposal does not offer, or another version than the one
+//   shown, then accepts, then accepts again
+// Then only the paired owner's answer on the shown version accepts it, once, with the workflow
+//   enabled at the proposed version; every other request is refused with its problem and leaves
+//   the proposal open
+#[tokio::test]
+async fn the_owner_activates_a_workflow_from_its_proposal() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let id = host.propose("matin", "dates.hour(now) < 12").await;
+    let path = format!("/api/v1/proposals/{id}/answer");
+    let bearer = format!("Bearer {TOKEN}");
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let shown = host.proposal(&owner, &id).await["shown"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let accept = json!({"shown": shown, "choice": "accept"}).to_string();
+    let with_bearer = vec![
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-bosco-request", "1")];
+    let unknown_field =
+        json!({"shown": shown, "choice": "accept", "client": "telegram"}).to_string();
+    let duplicate = format!(r#"{{"choice":"refuse","choice":"accept","shown":"{shown}"}}"#);
+    let other_choice = json!({"shown": shown, "choice": "Activer"}).to_string();
+    let other_version = json!({"shown": "0".repeat(64), "choice": "accept"}).to_string();
+    type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
+    let refusals: Vec<Refusal> = vec![
+        (vec![], &accept, StatusCode::UNAUTHORIZED, "unauthenticated"),
+        (with_bearer, &accept, StatusCode::FORBIDDEN, "owner_only"),
+        (no_csrf, &accept, StatusCode::FORBIDDEN, "csrf"),
+        (no_origin, &accept, StatusCode::FORBIDDEN, "origin"),
+        (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),
+        (
+            owner.clone(),
+            &unknown_field,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner.clone(),
+            &duplicate,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner.clone(),
+            &other_choice,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "proposal_invalid",
+        ),
+        (
+            owner.clone(),
+            &other_version,
+            StatusCode::CONFLICT,
+            "proposal_changed",
+        ),
+    ];
+    for (headers, body, status, code) in refusals {
+        assert_problem(host.send("POST", &path, body, &headers).await, status, code).await;
+        assert_eq!(host.proposal_state(&id), "open", "{code}");
+        assert_eq!(enabled_workflow(&host, "matin"), None, "{code}");
+    }
+    let done = host.send("POST", &path, &accept, &owner).await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(host.proposal_state(&id), "accepted");
+    assert_eq!(enabled_workflow(&host, "matin"), Some(1));
+    // A second click: nothing applied twice.
+    assert_problem(
+        host.send("POST", &path, &accept, &owner).await,
+        StatusCode::CONFLICT,
+        "proposal_changed",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", "/api/v1/proposals/missing/answer", &accept, &owner)
+            .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+// Given open proposals
+// When the owner refuses one, accepts one a newer proposal replaced, and accepts one whose
+//   workflow appeared since it was proposed
+// Then the refusal is recorded with nothing activated, the replaced one no longer waits, and the
+//   last stays open, says why it cannot be accepted, and applies nothing
+#[tokio::test]
+async fn a_refusal_a_replaced_proposal_and_a_moved_base_apply_nothing() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+
+    let soir = host.propose("soir", "dates.hour(now) >= 18").await;
+    let refused = host.answer(&owner, &soir, "refuse").await;
+    assert_eq!(refused.status(), StatusCode::NO_CONTENT);
+    assert_eq!(host.proposal_state(&soir), "refused");
+    assert_eq!(enabled_workflow(&host, "soir"), None);
+
+    let first = host.propose("midi", "dates.hour(now) < 12").await;
+    host.propose("midi", "dates.hour(now) < 13").await;
+    assert_eq!(host.proposal_state(&first), "replaced");
+    assert_problem(
+        host.answer(&owner, &first, "accept").await,
+        StatusCode::CONFLICT,
+        "proposal_changed",
+    )
+    .await;
+    assert_eq!(enabled_workflow(&host, "midi"), None);
+
+    let stale = host.propose("nuit", "dates.hour(now) < 6").await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute(
+        "INSERT INTO workflow(id,mode,state,active_version) VALUES ('nuit','parallel','disabled',1)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let shown = host.proposal(&owner, &stale).await;
+    assert!(
+        shown["blocked"].as_str().unwrap().contains("a changé"),
+        "{shown}"
+    );
+    assert_problem(
+        host.answer(&owner, &stale, "accept").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "proposal_invalid",
+    )
+    .await;
+    assert_eq!(host.proposal_state(&stale), "open");
+    assert_eq!(enabled_workflow(&host, "nuit"), None);
+}
+
+// Given an accepted proposal
+// When the host restarts before anything reads it
+// Then exactly one workflow is listed, enabled at the accepted version
+#[tokio::test]
+async fn an_activation_survives_a_restart() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let proposed = host.propose("matin", "dates.hour(now) < 12").await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    approve(&host, &owner, &proposed).await;
+    let Host {
+        dir,
+        app,
+        engine,
+        personas,
+    } = host;
+    drop(app);
+    personas.unwrap().close().await;
+    engine.close();
+    let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
+    let workflows = reopened
+        .workflows(&bosco_core::api::web::WorkflowQuery::default())
+        .unwrap();
+    let matin: Vec<_> = workflows.items.iter().filter(|w| w.id == "matin").collect();
+    assert_eq!(matin.len(), 1);
+    assert_eq!(
+        (matin[0].state.as_str(), matin[0].active_version),
+        ("enabled", Some(1))
+    );
+}
+
+// Given a run of the demo home waiting on a step proposal
+// When the owner answers it with one of its options
+// Then the answer is recorded on the web and nothing else happens: no application, the run as it
+//   was; Activer's option is not one of a step proposal's
+#[tokio::test]
+async fn a_step_question_answer_is_recorded_only() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let binding = "ab".repeat(32);
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    let run: String = db
+        .query_row("SELECT id FROM run ORDER BY id LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let state = |db: &rusqlite::Connection| -> String {
+        db.query_row("SELECT state FROM run WHERE id=?1", [&run], |r| r.get(0))
+            .unwrap()
+    };
+    let before = state(&db);
+    db.execute(
+        "INSERT INTO run_question (id, request_id, run_id, node_id, iteration, binding, request, options, state, created_at, expires_at)
+         VALUES ('step', 'step-request', ?1, 'confirm', 0, ?2, '{\"shown\":\"Payer ?\"}', '[\"pay\",\"later\"]', 'pending', 1, 9999999999999)",
+        rusqlite::params![run, binding],
+    )
+    .unwrap();
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let path = "/api/v1/questions/run:step";
+    let approve = json!({"reply": "option", "option": "approve"}).to_string();
+    assert_problem(
+        host.send("POST", path, &approve, &owner).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(question_row(&host, "step"), pending());
+    let pay = json!({"reply": "option", "option": "pay"}).to_string();
+    let answered = host.send("POST", path, &pay, &owner).await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(
+        question_row(&host, "step"),
+        ("approved".into(), Some("pay".into()), Some("web".into()))
+    );
+    assert_eq!(state(&db), before);
+}
+
+/// An approved source or workflow, as the owner does it.
+async fn approve_document(engine: &Engine, document: &Value) {
+    let bytes = serde_json::to_vec(document).unwrap();
+    let proposal = if document["kind"] == "source" {
+        engine.propose_source(bytes).await.unwrap()
+    } else {
+        engine.propose_workflow(bytes).await.unwrap()
+    };
+    let bosco_engine::Proposal::Proposed { proposal, .. } = proposal else {
+        panic!("refused: {proposal:?}");
+    };
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
+}
+
+fn price_source(description: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "source", "id": "prices", "description": description,
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {"type": "object", "properties": {"id": {"type": "string"}},
+                "required": ["id"]},
+            "id_field": "id"
+        }
+    })
+}
+
+/// A workflow of Budget's on `event`, with these steps after which it writes `ok`.
+fn budget_workflow(id: &str, event: &str, mut steps: Vec<Value>) -> Value {
+    steps.push(json!({"id": "fin", "output": {"ok": "True"}}));
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": event}],
+        "limits": {"allowance_s": 60}, "outputs": {"ok": {"type": "boolean"}}, "steps": steps
+    })
+}
+
+/// Personas whose model cannot be reached.
+struct Unreachable;
+
+impl bosco_engine::ports::agents::PersonaAgents for Unreachable {
+    fn serves(&self, _: &str) -> bool {
+        true
+    }
+
+    fn run(
+        &self,
+        _: bosco_engine::ports::agents::AgentRequest,
+    ) -> bosco_engine::ports::agents::AgentFuture<'_> {
+        Box::pin(async { Err(bosco_engine::ports::agents::AgentFailure::Unavailable) })
+    }
+}
+
+// Given a workflow asking a persona whose model cannot be reached, and a source
+// When the workflow meets that outage three times, as its source fails three checks, then the
+//   workflow is retired and brought back, its last run ends otherwise, and a new version of the
+//   source is approved
+// Then GET /api/v1/outages names the workflow from its first run, since that run, and the source
+//   from its third check; not the retired workflow, nor one whose last run ended otherwise, nor
+//   the source until its new version has failed three times itself
+#[tokio::test]
+async fn the_outages_are_read_through_the_web_api() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [("cookie", cookie.as_str())];
+    let read = async || json_body(host.get("/api/v1/outages", &headers).await).await;
+    assert_eq!(
+        read().await,
+        json!({"workflows": [], "sources": [], "capped": []})
+    );
+    host.engine.set_agents(std::sync::Arc::new(Unreachable));
+    let agent = json!({"id": "demander", "agent": {"goal": "Classer.", "arguments": {},
+        "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}});
+    approve_document(
+        &host.engine,
+        &budget_workflow("tri", "owner.note@1", vec![agent]),
+    )
+    .await;
+    approve_document(&host.engine, &price_source("Lit les prix")).await;
+    let fail = async |generation| {
+        host.engine
+            .record_source_unhealthy("source.prices", generation, "fetch:timeout")
+            .await
+            .unwrap();
+    };
+    for n in 0..3 {
+        let shown = read().await;
+        assert_eq!(
+            shown["workflows"].as_array().unwrap().len(),
+            n.min(1),
+            "{n}"
+        );
+        assert_eq!(shown["sources"], json!([]), "{n}");
+        host.engine
+            .run_owner_note("tri", &format!("N-{n}"), "note", None)
+            .await
+            .unwrap();
+        fail(1).await;
+    }
+    let outages = read().await;
+    let first = &host
+        .engine
+        .runs(&bosco_core::api::web::RunQuery {
+            workflow: Some("tri".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items[2];
+    assert_eq!(
+        outages["workflows"],
+        json!([{"workflow_id": "tri", "step": "demander", "since": first.finished_at}])
+    );
+    assert_eq!(outages["sources"][0]["source_id"], "source.prices");
+    assert_eq!(outages["sources"][0]["reason"], "fetch:timeout");
+    assert!(outages["sources"][0]["since"].is_string());
+
+    for (path, state) in [("retire", "enabled"), ("restore", "disabled")] {
+        let body = json!({"state": state, "active_version": 1}).to_string();
+        let answered = host
+            .send(
+                "POST",
+                &format!("/api/v1/workflows/tri/{path}"),
+                &body,
+                &[
+                    ("cookie", cookie.as_str()),
+                    ("x-bosco-request", "1"),
+                    ("origin", ORIGIN),
+                    ("content-type", "application/json"),
+                ],
+            )
+            .await;
+        assert_eq!(answered.status(), StatusCode::OK, "{path}");
+        let listed = read().await["workflows"].as_array().unwrap().len();
+        assert_eq!(listed, usize::from(path == "restore"), "{path}");
+    }
+    // Same state and same finish order as a run that failed on its own.
+    rusqlite::Connection::open(host.dir.path().join("engine.db"))
+        .unwrap()
+        .execute(
+            "UPDATE run SET failure_cause='failure'
+             WHERE finished_sequence=(SELECT MAX(finished_sequence) FROM run)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(read().await["workflows"], json!([]));
+    approve_document(&host.engine, &price_source("Lit les prix du jour")).await;
+    for _ in 0..2 {
+        assert_eq!(read().await["sources"], json!([]));
+        fail(2).await;
+    }
+    assert_eq!(read().await["sources"], json!([]));
+    fail(2).await;
+    assert_eq!(read().await["sources"].as_array().unwrap().len(), 1);
+}
+
+// Given a callable workflow, one calling it inside a branch, one giving it to a persona step as a
+//   tool, one that is retired and calls it, and one started by a source's event
+// When a new version of the callable, of a workflow nobody calls, and of the source are proposed,
+//   then the callers change while they wait, then a stored definition is damaged or missing
+// Then each names, when it is read, the other workflows in service its change affects, an
+//   empty list when there are none, and no list at all when it could not be read
+#[tokio::test]
+async fn a_proposed_version_names_the_workflows_it_affects() {
+    let host = Host::proposing().await;
+    let cookie = host.pair().await;
+    let headers = [("cookie", cookie.as_str())];
+    let callee = |text: &str| {
+        let mut callee = budget_workflow("total", "owner.note@1", vec![]);
+        callee["subscribe"] = json!([]);
+        callee["callable"] = json!({"description": text,
+            "input": {"type": "object", "properties": {}, "required": []},
+            "allow": ["budget"], "pin": []});
+        callee
+    };
+    let call = json!({"id": "appel", "call": {"workflow": "total", "arguments": {}}});
+    let nested = json!({"id": "si", "if": "True", "then": [call.clone()],
+        "else": [{"id": "autre", "call": {"workflow": "total", "arguments": {}}}]});
+    approve_document(&host.engine, &callee("Un total")).await;
+    approve_document(
+        &host.engine,
+        &budget_workflow("appelant", "owner.note@1", vec![nested]),
+    )
+    .await;
+    host.engine.set_agents(std::sync::Arc::new(Unreachable));
+    let agent = json!({"id": "demander", "agent": {"goal": "Totaliser.", "arguments": {},
+        "tools": ["workflow:total"], "max_turns": 2, "max_output_tokens": 64, "timeout_s": 15}});
+    approve_document(
+        &host.engine,
+        &budget_workflow("delegue", "owner.note@1", vec![agent]),
+    )
+    .await;
+    approve_document(
+        &host.engine,
+        &budget_workflow("retire", "owner.note@1", vec![call.clone()]),
+    )
+    .await;
+    approve_document(&host.engine, &price_source("Lit les prix")).await;
+    approve_document(
+        &host.engine,
+        &budget_workflow("abonne", "source.prices@1", vec![]),
+    )
+    .await;
+    let retire = json!({"state": "enabled", "active_version": 1}).to_string();
+    let retired = host
+        .send(
+            "POST",
+            "/api/v1/workflows/retire/retire",
+            &retire,
+            &[
+                ("cookie", cookie.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", ORIGIN),
+                ("content-type", "application/json"),
+            ],
+        )
+        .await;
+    assert_eq!(retired.status(), StatusCode::OK);
+
+    let mut unread = budget_workflow("abonne", "source.prices@1", vec![]);
+    unread["limits"]["allowance_s"] = json!(30);
+    let mut waiting = Vec::new();
+    for document in [callee("Un autre total"), unread, price_source("Autrement")] {
+        let bytes = serde_json::to_vec(&document).unwrap();
+        let proposal = if document["kind"] == "source" {
+            host.engine.propose_source(bytes).await.unwrap()
+        } else {
+            host.engine.propose_workflow(bytes).await.unwrap()
+        };
+        let bosco_engine::Proposal::Proposed { proposal, .. } = proposal else {
+            panic!("refused: {proposal:?}");
+        };
+        waiting.push(proposal);
+    }
+    let affected = async |id: &str| {
+        host.proposal(&headers, id).await["definition"]["affected_readers"].clone()
+    };
+    assert_eq!(affected(&waiting[0]).await, json!(["appelant", "delegue"]));
+    assert_eq!(affected(&waiting[1]).await, json!([]));
+    assert_eq!(affected(&waiting[2]).await, json!(["abonne"]));
+
+    approve_document(
+        &host.engine,
+        &budget_workflow("nouveau", "owner.note@1", vec![call]),
+    )
+    .await;
+    assert_eq!(
+        affected(&waiting[0]).await,
+        json!(["appelant", "delegue", "nouveau"])
+    );
+
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT definition FROM definition_version WHERE target_id='nouveau'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // Not JSON, JSON that says nothing, and a definition that is not the one approved.
+    let other = stored.replace("\"total\"", "\"autre\"");
+    assert_ne!(other, stored);
+    for damaged in ["?", "{}", &other] {
+        db.execute(
+            "UPDATE definition_version SET definition=?1 WHERE target_id='nouveau'",
+            [damaged],
+        )
+        .unwrap();
+        for id in &waiting {
+            assert_eq!(affected(id).await, Value::Null, "{damaged}");
+        }
+    }
+    db.execute(
+        "UPDATE definition_version SET definition=?1 WHERE target_id='nouveau'",
+        [&stored],
+    )
+    .unwrap();
+    assert_eq!(affected(&waiting[1]).await, json!([]));
+    db.execute_batch("DELETE FROM definition_version WHERE target_id='nouveau'")
+        .unwrap();
+    for id in &waiting {
+        assert_eq!(affected(id).await, Value::Null, "the version is missing");
+    }
+}
+
+// Given an approved HTTP input source
+// When its health is checked and then fails through the engine
+// Then GET /api/v1/sources shows its active version, generation, state and health with the time
+//   of the last success and the short failure reason
+#[tokio::test]
+async fn the_sources_list_shows_http_input_health_through_the_web_api() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [("cookie", cookie.as_str())];
+    let document = json!({
+        "lang": 1, "kind": "source", "id": "prices",
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "amount": {"type": "integer"}},
+                "required": ["id", "amount"]
+            },
+            "id_field": "id"
+        }
+    });
+    approve_document(&host.engine, &document).await;
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["id"], "source.prices");
+    assert_eq!(listed["sources"][0]["active_version"], 1);
+    assert_eq!(listed["sources"][0]["generation"], 1);
+    assert_eq!(listed["sources"][0]["state"], "active");
+    assert_eq!(listed["sources"][0]["health"], "unknown");
+
+    host.engine
+        .admit_source_event("source.prices", 1, json!({"id": "i1", "amount": 2}), "i1")
+        .await
+        .unwrap();
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["health"], "checked");
+    assert!(
+        listed["sources"][0]["last_success"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+    assert!(listed["sources"][0].get("last_error").is_none());
+
+    host.engine
+        .record_source_unhealthy("source.prices", 1, "program_failed")
+        .await
+        .unwrap();
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["id"], "source.prices");
+    assert_eq!(listed["sources"][0]["health"], "could_not_check");
+    assert_eq!(listed["sources"][0]["last_error"], "program_failed");
+    assert!(
+        listed["sources"][0]["last_error_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+    host.engine
+        .admit_source_event("source.prices", 1, json!({"id": "i2", "amount": 3}), "i2")
+        .await
+        .unwrap();
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["health"], "checked");
+    assert!(listed["sources"][0].get("last_error").is_none());
+    assert!(listed["sources"][0].get("last_error_at").is_none());
+}
+
+// Given an approved HTTP input source
+// When the owner stops it at its generation, then with a stale generation, a malformed body or an
+// unknown source
+// Then the source is stopped at that generation, the stale stop is a conflict, the malformed body
+// is refused and the unknown source is not found
+#[tokio::test]
+async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_conflicts() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("x-bosco-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let document = json!({
+        "lang": 1, "kind": "source", "id": "prices",
+        "description": "Lit le flux des prix",
+        "schedule": {"expression": "*/5 * * * *", "timezone": "UTC"},
+        "fetch": {"url": "https://example.test/feed"},
+        "program": "source['body']",
+        "event": {
+            "payload": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
+            },
+            "id_field": "id"
+        }
+    });
+    approve_document(&host.engine, &document).await;
+    let stopped = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.prices/stop",
+            r#"{"generation":1}"#,
+            &headers,
+        )
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let body = json_body(stopped).await;
+    assert_eq!(body["id"], "source.prices");
+    assert_eq!(body["state"], "stopped");
+    assert_eq!(body["generation"], 1);
+    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
+    assert_eq!(listed["sources"][0]["state"], "stopped");
+
+    let stale = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.prices/stop",
+            r#"{"generation":0}"#,
+            &headers,
+        )
+        .await;
+    assert_problem(stale, StatusCode::CONFLICT, "generation_changed").await;
+    let extra = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.prices/stop",
+            r#"{"generation":1,"extra":true}"#,
+            &headers,
+        )
+        .await;
+    assert_problem(extra, StatusCode::BAD_REQUEST, "malformed").await;
+    let missing = host
+        .send(
+            "POST",
+            "/api/v1/sources/source.unknown/stop",
+            r#"{"generation":1}"#,
+            &headers,
+        )
+        .await;
+    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
+}
+
+/// Propose `definition` through the engine: its proposal's id.
+async fn propose_engine_workflow(host: &Host, definition: &Value) -> String {
+    match host
+        .engine
+        .propose_workflow(serde_json::to_vec(definition).unwrap())
+        .await
+        .unwrap()
+    {
+        bosco_engine::Proposal::Proposed { proposal, .. } => proposal,
+        other => panic!("refused: {other:?}"),
+    }
+}

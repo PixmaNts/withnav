@@ -9,16 +9,10 @@ use withnav::server::{AppState, app};
 
 mod common;
 use common::server::{
-    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server,
+    TestServerConfig, collect_until, post_message_ok, request_json, spawn_server, temp_workspace,
 };
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk, tool_call_chunk};
-
-fn tmp_ws() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("ws");
-    (tmp, ws)
-}
+use common::talk::Talk;
 
 fn usage_chunk(prompt: u64, completion: u64) -> String {
     json!({"choices": [], "usage": {
@@ -70,8 +64,8 @@ async fn scripted_turn(
         .chat_tools(1_000_000)
         .state();
     let (addr, _task) = spawn_server(state.clone()).await;
-    let id = state.create_session(ws, None, false).await.expect("create");
-    let sub = state.subscribe(id, None).await.expect("sub");
+    let id = state.open(ws).await;
+    let sub = state.follow(id).await;
     post_message_ok(&format!("http://{addr}"), &id.to_string(), "read the notes").await;
     let events = collect_until(sub, |e| {
         e.kind == "turn.end" && e.payload["outcome"] == "done"
@@ -86,14 +80,11 @@ async fn scripted_turn(
 // Then it holds the fixed parts only and the budget of its window
 #[tokio::test]
 async fn a_fresh_session_has_a_snapshot_with_the_fixed_parts() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let id = state.open(&ws).await;
     let snap = serde_json::to_value(state.context(id).await.expect("context")).unwrap();
     assert_eq!(snap["model"], "mock/mock-model");
     assert_eq!(snap["gateway"], "mock");
@@ -117,14 +108,11 @@ async fn a_fresh_session_has_a_snapshot_with_the_fixed_parts() {
 // Then the snapshot has the grown history, the provider's last count and a higher revision
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_snapshot_after_a_scripted_turn_keeps_estimate_and_usage_apart() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let fresh = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
-    let fresh_id = fresh
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let fresh_id = fresh.open(&ws).await;
     let before = serde_json::to_value(fresh.context(fresh_id).await.unwrap()).unwrap();
 
     let tmp2 = tempfile::tempdir().unwrap();
@@ -162,7 +150,7 @@ async fn the_snapshot_after_a_scripted_turn_keeps_estimate_and_usage_apart() {
 // Then every context.updated carries a snapshot, revisions rise, the last equals the endpoint, and none is stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_updated_is_emitted_at_boundaries_and_never_stored() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id, events) = scripted_turn(tmp.path(), &ws).await;
     let updates: Vec<&withnav::bus::event::EventEnvelope> = events
         .iter()
@@ -192,7 +180,7 @@ async fn context_updated_is_emitted_at_boundaries_and_never_stored() {
     assert_eq!(&snap, &updates.last().unwrap().payload);
 
     // Live-only: the stored history has no context.updated.
-    let sub = state.subscribe(id, None).await.expect("subscribe");
+    let sub = state.follow(id).await;
     match sub.replay {
         withnav::bus::ResumeOutcome::Replay(replayed) => {
             assert!(replayed.iter().all(|e| e.kind != "context.updated"));
@@ -207,14 +195,11 @@ async fn context_updated_is_emitted_at_boundaries_and_never_stored() {
 // Then it is the snapshot; an unknown id is 404 and a stopped conversation 409
 #[tokio::test]
 async fn the_http_endpoint_serves_the_snapshot() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(200_000)
         .state();
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let id = state.open(&ws).await;
     let router = app(state.clone());
     let path = format!("/v1/sessions/{id}/context");
     let (status, body) = request_json(&router, "GET", &path, None).await;
@@ -235,7 +220,7 @@ async fn the_http_endpoint_serves_the_snapshot() {
     let (status, _) = request_json(&router, "GET", "/v1/sessions/not-an-id/context", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    state.close_session(id).await.expect("close");
+    state.close(id).await;
     let (status, _) = request_json(&router, "GET", &path, None).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
@@ -245,14 +230,11 @@ async fn the_http_endpoint_serves_the_snapshot() {
 // Then it answers the snapshot and renders the gauge line and the breakdown
 #[tokio::test]
 async fn the_context_command_renders_the_gauge_and_the_breakdown() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let id = state.open(&ws).await;
     let out = state.run_command(id, "/context", "").await.expect("run");
     assert!(out.ok, "{out:?}");
     let data = out.data.clone().expect("data");
@@ -273,11 +255,11 @@ async fn the_context_command_renders_the_gauge_and_the_breakdown() {
 // Then its snapshot is a new incarnation with revisions starting again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_session_has_a_new_incarnation() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let (state, id, _) = scripted_turn(tmp.path(), &ws).await;
     let before = serde_json::to_value(state.context(id).await.unwrap()).unwrap();
     assert!(before["revision"].as_u64().unwrap() >= 3);
-    state.close_session(id).await.expect("close");
+    state.close(id).await;
     let (resumed_id, resumed) = state
         .create_or_resume_session(&ws, None, false, Some(id))
         .await
@@ -295,14 +277,11 @@ async fn a_resumed_session_has_a_new_incarnation() {
 // Then it is refused with its usage, like every argument-free command
 #[tokio::test]
 async fn the_context_command_takes_no_arguments() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(1_000_000)
         .state();
-    let id = state
-        .create_session(&ws, None, false)
-        .await
-        .expect("create");
+    let id = state.open(&ws).await;
     let out = state.run_command(id, "context", "now").await.expect("run");
     assert!(!out.ok);
     assert_eq!(out.error.as_deref(), Some("usage: /context"));
@@ -313,7 +292,7 @@ async fn the_context_command_takes_no_arguments() {
 // Then it is refused with a clear error naming models.json
 #[tokio::test]
 async fn an_impossible_budget_refuses_the_session() {
-    let (tmp, ws) = tmp_ws();
+    let (tmp, ws) = temp_workspace();
     let state = TestServerConfig::unreachable(tmp.path())
         .chat_tools(4096)
         .max_output(4096)

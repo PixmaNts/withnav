@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::tests::WorkspaceFixture as Fixture;
+use crate::agent::tests::workspace::WorkspaceFixture as Fixture;
 use crate::tools::{Registry, ToolContext, ToolStatus};
 use serde_json::json;
 use std::fs;
@@ -1008,17 +1008,17 @@ async fn resources_are_complete_within_the_validation_bound() {
     let fx = fixture();
     let dir = fx.home.join(".agents/skills/many");
     add(&dir, "many", "Many files.");
-    for i in 0..(MAX_RESOURCES + 6) {
+    for i in 0..250 {
         fs::write(dir.join(format!("f{i:03}.txt")), "x").unwrap();
     }
     let skills = load(&fx);
     let (_, cx) = context(&fx);
+    // The validation walk refuses a skill of 256 files or more, so the listing
+    // is complete for every skill it lets through: no path is dropped without
+    // a word, however many the skill holds.
     let res = call(&skills, "many", &cx).await;
-    assert_eq!(
-        res.metadata["resources"].as_array().unwrap().len(),
-        MAX_RESOURCES + 6
-    );
-    assert_eq!(res.metadata["resources_omitted"], 0);
+    assert_eq!(res.status, ToolStatus::Ok, "{res:?}");
+    assert_eq!(res.metadata["resources"].as_array().unwrap().len(), 250);
 }
 
 #[tokio::test]

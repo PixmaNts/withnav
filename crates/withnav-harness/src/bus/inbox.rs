@@ -189,12 +189,6 @@ impl ActorInbox {
         self.held = None;
     }
 
-    /// The command_id of the FIRST buffered command — the task_id source for
-    /// the runtime (`active_task_id.or(first command_id)`).
-    pub fn peek_first_buffered_command_id(&self) -> Option<Ulid> {
-        self.commands.first().map(|cmd| cmd.command_id)
-    }
-
     /// Drain everything currently in the transport into the in-actor buffer
     /// (FIFO). Returns how many commands were drained. The runtime drive loop
     /// calls this ONLY at a turn boundary — while the actor runs this stays
@@ -205,20 +199,6 @@ impl ActorInbox {
             self.commands.push(cmd);
         }
         self.commands.len()
-    }
-
-    /// The runtime drive loop's WAIT primitive: await the first command
-    /// (yielding `None` only when all senders are gone), then scoop up
-    /// everything already queued behind it into the in-actor buffer as one
-    /// FIFO batch. The batch itself is applied by the existing
-    /// `apply_batch_to_actor` — this only refills the buffer, so the runtime
-    /// must never call it while a turn is mid-flight.
-    pub async fn next_batch(&mut self) -> Option<usize> {
-        if self.commands.is_empty() {
-            let first = self._rx.recv().await?;
-            self.commands.push(first);
-        }
-        Some(self.drain_transport())
     }
 
     /// Whether a held command waits for the actor to have nothing pending.
@@ -298,6 +278,16 @@ impl ActorInbox {
             if outcome.downgrade_notice.is_none() {
                 outcome.downgrade_notice = cmd.downgrade_notice();
             }
+            let secret_answer = cmd.content.iter().any(|block| {
+                matches!(
+                    block,
+                    crate::bus::command::ContentBlock::SecretAnswer { .. }
+                )
+            });
+            // Where questions are kept, a written message approves nothing and is no secret.
+            if actor.host.keeps_questions && !secret_answer {
+                actor.ignore_unless_ask();
+            }
             if outcome.first_applied.is_none() {
                 actor.begin_skill_turn();
                 outcome.first_applied = Some(cmd.command_id);
@@ -342,7 +332,10 @@ impl ActorInbox {
             if selected
                 && matches!(
                     actor.pending,
-                    Some(crate::agent::actor::PendingInteraction::Ask { .. })
+                    Some(
+                        crate::agent::question::Question::Ask(_)
+                            | crate::agent::question::Question::Secret(_)
+                    )
                 )
             {
                 // Answer the existing tool interaction with captain text only; the selected
@@ -370,7 +363,8 @@ impl ActorInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::actor::{AgentState, PendingInteraction};
+    use crate::agent::actor::AgentState;
+    use crate::agent::question::Question;
     use crate::bus::command::{ContentBlock, DeliveryMode};
     use crate::provider::config::{ProviderConfig, ReasoningHistory};
     use crate::provider::openai::ChatMessage;
@@ -389,9 +383,7 @@ mod tests {
         role.tools.insert("skill".into(), false);
         actor.role = Some(std::sync::Arc::new(role));
         actor.captain_task = Some("original task".into());
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "question".into(),
-        });
+        actor.pending = Some(Question::ask("question"));
         let before = serde_json::to_string(&actor.transcript).unwrap();
         let (_, mut inbox) = ActorInbox::channel();
         let mut denied = text_command(DeliveryMode::NextTurn, "denied answer");
@@ -403,10 +395,7 @@ mod tests {
         let result = inbox.apply_batch_to_actor(&mut actor);
         assert_eq!(result.refused.len(), 1);
         assert_eq!(result.applied, 0);
-        assert!(matches!(
-            actor.pending,
-            Some(PendingInteraction::Ask { .. })
-        ));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
         assert_eq!(actor.captain_task.as_deref(), Some("original task"));
         assert_eq!(serde_json::to_string(&actor.transcript).unwrap(), before);
     }
@@ -419,9 +408,7 @@ mod tests {
     fn a_queued_mcp_prompt_never_answers_a_pending_interaction() {
         let mut actor = test_actor();
         actor.captain_task = Some("original task".into());
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "question".into(),
-        });
+        actor.pending = Some(Question::ask("question"));
         let before = serde_json::to_string(&actor.transcript).unwrap();
         let (_, mut inbox) = ActorInbox::channel();
         inbox.commands.push(text_command(
@@ -435,10 +422,7 @@ mod tests {
         let result = inbox.apply_batch_to_actor(&mut actor);
         assert_eq!(result.refused.len(), 1);
         assert_eq!(result.applied, 0);
-        assert!(matches!(
-            actor.pending,
-            Some(PendingInteraction::Ask { .. })
-        ));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
         assert_eq!(actor.captain_task.as_deref(), Some("original task"));
         assert_eq!(serde_json::to_string(&actor.transcript).unwrap(), before);
 
@@ -462,9 +446,7 @@ mod tests {
     #[test]
     fn allowed_selection_answering_ask_keeps_instructions_in_captain_message() {
         let mut actor = test_actor();
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "question".into(),
-        });
+        actor.pending = Some(Question::ask("question"));
         let (_, mut inbox) = ActorInbox::channel();
         let mut selected = text_command(DeliveryMode::NextTurn, "my answer");
         selected.content.push(ContentBlock::LoadedSkill {
@@ -709,9 +691,7 @@ mod tests {
     async fn images_sent_with_an_ask_answer_follow_it_in_a_captain_message() {
         let (tx, mut inbox) = ActorInbox::channel();
         let mut actor = test_actor();
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "ask_1".into(),
-        });
+        actor.pending = Some(Question::ask("ask_1"));
         send(&tx, image_command("this one"));
         inbox.drain_transport();
         inbox.apply_batch_to_actor(&mut actor);
@@ -789,9 +769,7 @@ mod tests {
 
         let mut actor = test_actor();
         actor.state = AgentState::Yielded;
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "call_ask".into(),
-        });
+        actor.pending = Some(Question::ask("call_ask"));
 
         inbox.drain_transport();
         inbox.apply_batch_to_actor(&mut actor);
@@ -884,18 +862,21 @@ mod tests {
         assert_eq!(inbox.cancel(id), CancelOutcome::Over);
     }
 
-    // Given a parked next_batch() call with one command already queued
+    // Given a parked next_inbound() call with one command already queued
     // When a second command arrives before the wait is served
     // Then the buffer refills with BOTH commands in arrival order and
     //      apply_batch_to_actor applies them FIFO; a later
     //      all-senders-dropped resolves to None
     #[tokio::test]
-    async fn next_batch_returns_one_fifo_batch_then_none_when_senders_drop() {
+    async fn next_inbound_returns_one_fifo_batch_then_none_when_senders_drop() {
         let (tx, mut inbox) = ActorInbox::channel();
         send(&tx, text_command(DeliveryMode::NextTurn, "one"));
         send(&tx, text_command(DeliveryMode::NextTurn, "two"));
 
-        assert_eq!(inbox.next_batch().await, Some(2));
+        assert!(matches!(
+            inbox.next_inbound().await,
+            Some(Inbound::Batch(2))
+        ));
         assert!(inbox.has_buffered(), "the batch stays buffered for apply");
 
         let mut actor = test_actor();
@@ -905,7 +886,7 @@ mod tests {
 
         drop(tx);
         assert!(
-            inbox.next_batch().await.is_none(),
+            inbox.next_inbound().await.is_none(),
             "all senders dropped ends the drive loop"
         );
     }
@@ -920,7 +901,7 @@ mod tests {
         use crate::agent::permissions::{PermissionRequest, Scope};
         let mut actor = test_actor();
         actor.state = AgentState::Yielded;
-        actor.pending = Some(PendingInteraction::Permission {
+        actor.pending = Some(Question::Permission {
             request: Box::new(PermissionRequest {
                 requires_captain: false,
                 permission_gate: None,
@@ -964,9 +945,7 @@ mod tests {
         for mut actor in [pending_permission_actor(), {
             let mut a = test_actor();
             a.state = AgentState::Yielded;
-            a.pending = Some(PendingInteraction::Ask {
-                tool_call_id: "call_ask".into(),
-            });
+            a.pending = Some(Question::ask("call_ask"));
             a
         }] {
             let (tx, mut inbox) = ActorInbox::channel();
@@ -1016,9 +995,7 @@ mod tests {
             vec!["build the parser", "drift: look at the lexer"]
         );
 
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "call_ask".into(),
-        });
+        actor.pending = Some(Question::ask("call_ask"));
         send(&tx, command_from("user:cli", "use the local scope"));
         inbox.drain_transport();
         inbox.apply_batch_to_actor(&mut actor);

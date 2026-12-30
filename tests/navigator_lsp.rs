@@ -11,11 +11,13 @@ use tokio_util::sync::CancellationToken;
 use withnav::navigator;
 
 mod common;
+use common::deadline::soon;
 use common::navigator::{
     LspClient, Nav, RemarkAnswer as Answer, ScriptedCommenter as MockCommenter, ScriptedFim,
     ScriptedReflexContext, URI, base_text, big_edit, captain_message, feed_with_session,
     with_min_changed_lines,
 };
+use common::server::clients;
 
 // ---------- tests ----------
 
@@ -25,12 +27,8 @@ async fn failed_legacy_conversion_is_warned_once_after_initialized() {
         let source = ws.join(".withnav");
         std::fs::create_dir_all(&source).unwrap();
         std::fs::write(source.join("pipeline.toml"), "unsupported = true").unwrap();
-        let host = withnav::flows::host::Host::new(
-            ws.join("config"),
-            ws.join("data"),
-            None,
-            std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
-        );
+        let host =
+            withnav::flows::host::Host::new(ws.join("config"), ws.join("data"), None, clients());
         let store = host.store(ws.into());
         let errors = store.migration_diagnostics();
         assert_eq!(errors.len(), 1);
@@ -714,7 +712,7 @@ impl LspClient {
 /// does not.
 #[tokio::test(start_paused = true)]
 async fn reflex_context_is_refreshed_by_the_metacognition() {
-    let (feed, _posted, session_id) = feed_with_session(Ok(())).await;
+    let (feed, session_id) = feed_with_session().await;
     // The conversation holds the session's first captain message already.
     feed.observe(&captain_message(session_id, 2, "use anyhow for errors"))
         .await;
@@ -924,7 +922,7 @@ fn trigger_records(client: &Nav, event: &str) -> Vec<Value> {
 #[tokio::test]
 async fn captain_turn_end_triggers_one_conversation_evaluation_and_the_cooldown_applies() {
     let mock = MockCommenter::new(vec![Answer::Remark(2, "the cache is back")]);
-    let (feed, _posted, session_id) = feed_with_session(Ok(())).await;
+    let (feed, session_id) = feed_with_session().await;
     let mut client = Nav::start_with(mock.clone(), json!({}), |d, _| {
         d.with_conversation(feed.clone())
     })
@@ -964,7 +962,7 @@ async fn captain_turn_end_triggers_one_conversation_evaluation_and_the_cooldown_
 #[tokio::test]
 async fn navigator_caused_turn_end_and_no_focused_document_trigger_nothing() {
     let mock = MockCommenter::new(vec![Answer::Remark(1, "unexpected")]);
-    let (feed, _posted, session_id) = feed_with_session(Ok(())).await;
+    let (feed, session_id) = feed_with_session().await;
     let mut client = Nav::start_with(mock.clone(), json!({}), |d, _| {
         d.with_conversation(feed.clone())
     })
@@ -990,7 +988,7 @@ async fn navigator_caused_turn_end_and_no_focused_document_trigger_nothing() {
 #[tokio::test]
 async fn conversation_trigger_targets_the_last_focused_document() {
     let mock = MockCommenter::new(vec![Answer::Silent]);
-    let (feed, _posted, session_id) = feed_with_session(Ok(())).await;
+    let (feed, session_id) = feed_with_session().await;
     let mut client =
         Nav::start_with(mock, json!({}), |d, _| d.with_conversation(feed.clone())).await;
     let other = "file:///ws/src/other.rs";
@@ -1148,7 +1146,7 @@ async fn an_ordinary_trigger_still_supersedes_a_help_remark_and_tool_rounds_diff
 
 #[tokio::test]
 async fn shared_shutdown_cancels_and_joins_connection_tasks() {
-    let clients = Arc::new(withnav_provider::openai::ClientCache::new());
+    let clients = clients();
     let shared = withnav::navigator::bootstrap::Shared::new(clients);
 
     let (_tx_a, rx_a) = tokio::sync::oneshot::channel::<()>();
@@ -1199,9 +1197,10 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     )
     .unwrap();
 
-    let clients = Arc::new(withnav_provider::openai::ClientCache::new());
+    let clients = clients();
     let preflight = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1214,7 +1213,6 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
         bind: "127.0.0.1:0".parse().unwrap(),
         models_path: None,
         config_dir: cfg.clone(),
-        allow_non_loopback: false,
         bearer_token: Some("test-token".into()),
         history_db: data.join("history.sqlite3"),
         data_dir: data.clone(),
@@ -1278,7 +1276,7 @@ async fn initialize_frame_replay_delivers_first_request_to_serve() {
     assert_eq!(server_info["method"], "withnav/serverInfo");
 
     drop(buf_reader);
-    let _ = tokio::time::timeout(Duration::from_secs(2), serve_task).await;
+    soon(serve_task).await;
 }
 
 #[tokio::test]
@@ -1287,9 +1285,7 @@ async fn conversation_notification_binds_and_unbinds_with_incarnation_check() {
     let session_id = ulid::Ulid::generate();
     let incarnation = ulid::Ulid::generate();
 
-    let post: withnav::navigator::conversation::SessionPost =
-        Arc::new(|_wake| Box::pin(async { Ok(()) }));
-    feed.register_session_incarnation(session_id, incarnation, post, true);
+    feed.register_session_incarnation(session_id, incarnation, true);
 
     let mut nav = Nav::start_with(MockCommenter::new(vec![]), json!({}), |deps, _| {
         deps.with_conversation(feed.clone())
@@ -1370,9 +1366,7 @@ async fn conversation_notification_binds_and_unbinds_with_incarnation_check() {
     // Binding right after create/resume retries when session becomes available
     let s_deferred = ulid::Ulid::generate();
     let inc_deferred = ulid::Ulid::generate();
-    let post_deferred: withnav::navigator::conversation::SessionPost =
-        Arc::new(|_| Box::pin(async { Ok(()) }));
-    feed.register_session_incarnation(s_deferred, inc_deferred, post_deferred, false);
+    feed.register_session_incarnation(s_deferred, inc_deferred, false);
 
     // Send binding while available is still false
     nav.client
@@ -1402,9 +1396,7 @@ async fn conversation_notification_binds_and_unbinds_with_incarnation_check() {
     // another one meanwhile: the late bind must not replace the newer binding.
     let s_late = ulid::Ulid::generate();
     let inc_late = ulid::Ulid::generate();
-    let post_late: withnav::navigator::conversation::SessionPost =
-        Arc::new(|_| Box::pin(async { Ok(()) }));
-    feed.register_session_incarnation(s_late, inc_late, post_late, false);
+    feed.register_session_incarnation(s_late, inc_late, false);
     nav.client
         .notify(
             "withnav/conversation",
@@ -1442,9 +1434,7 @@ async fn conversation_notification_binds_and_unbinds_with_incarnation_check() {
     // bind still waiting for the conversation the editor shows.
     let s_pending = ulid::Ulid::generate();
     let inc_pending = ulid::Ulid::generate();
-    let post_pending: withnav::navigator::conversation::SessionPost =
-        Arc::new(|_| Box::pin(async { Ok(()) }));
-    feed.register_session_incarnation(s_pending, inc_pending, post_pending, false);
+    feed.register_session_incarnation(s_pending, inc_pending, false);
     nav.client
         .notify(
             "withnav/conversation",
@@ -1499,9 +1489,10 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     )
     .unwrap();
 
-    let clients = Arc::new(withnav_provider::openai::ClientCache::new());
+    let clients = clients();
     let preflight_a = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1511,6 +1502,7 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     .unwrap();
     let preflight_b = withnav::session::preflight::Preflight::capture(
         &cfg,
+        &data,
         None,
         &root,
         &withnav::agent::instructions::RulesRoots::default(),
@@ -1523,7 +1515,6 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
         bind: "127.0.0.1:0".parse().unwrap(),
         models_path: None,
         config_dir: cfg.clone(),
-        allow_non_loopback: false,
         bearer_token: Some("test-token".into()),
         history_db: data.join("history.sqlite3"),
         data_dir: data.clone(),
@@ -1540,33 +1531,33 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
     let inc1 = ulid::Ulid::generate();
     let wake_sink_1 = Arc::new(std::sync::Mutex::new(Vec::new()));
     let s1_sink = wake_sink_1.clone();
-    let post1: withnav::navigator::conversation::SessionPost = Arc::new(move |wake| {
-        let sink = s1_sink.clone();
-        Box::pin(async move {
-            sink.lock().unwrap().push(wake);
+    feed.register_session_incarnation(s1, inc1, true);
+    feed.register_flow_poster_incarnation(
+        s1,
+        inc1,
+        Arc::new(move |text, _flow, _run_id, _wake| {
+            s1_sink.lock().unwrap().push(text);
             Ok(())
-        })
-    });
-    feed.register_session_incarnation(s1, inc1, post1, true);
+        }),
+    );
 
     let s2 = ulid::Ulid::generate();
     let inc2 = ulid::Ulid::generate();
     let wake_sink_2 = Arc::new(std::sync::Mutex::new(Vec::new()));
     let s2_sink = wake_sink_2.clone();
-    let post2: withnav::navigator::conversation::SessionPost = Arc::new(move |wake| {
-        let sink = s2_sink.clone();
-        Box::pin(async move {
-            sink.lock().unwrap().push(wake);
+    feed.register_session_incarnation(s2, inc2, true);
+    feed.register_flow_poster_incarnation(
+        s2,
+        inc2,
+        Arc::new(move |text, _flow, _run_id, _wake| {
+            s2_sink.lock().unwrap().push(text);
             Ok(())
-        })
-    });
-    feed.register_session_incarnation(s2, inc2, post2, true);
+        }),
+    );
 
     let s3 = ulid::Ulid::generate();
     let inc3 = ulid::Ulid::generate();
-    let post3: withnav::navigator::conversation::SessionPost =
-        Arc::new(|_| Box::pin(async { Ok(()) }));
-    feed.register_session_incarnation(s3, inc3, post3, true);
+    feed.register_session_incarnation(s3, inc3, true);
 
     // Two editor connections A and B
     let (mut client_a_io, server_a_io) = tokio::io::duplex(64 * 1024);
@@ -1769,39 +1760,35 @@ async fn two_editor_connections_route_by_session_binding_and_focus_switch_clears
         .unwrap();
     let _ = reveal_task_b.await.unwrap();
 
-    // Wake for S1 reaches S1 post hook
-    let wake_s1_outcome = feed
-        .post_targeted_wake(
-            &withnav::navigator::conversation::ConversationTarget {
-                workspace: root.clone(),
-                session_id: s1,
-                incarnation: inc1,
-            },
-            "wake for S1",
-        )
-        .await;
-    assert_eq!(
-        wake_s1_outcome,
-        withnav::navigator::conversation::WakeOutcome::Posted(s1)
+    // A flow note for S1 reaches S1's poster
+    let wake_s1_outcome = feed.post_targeted_flow_note(
+        &withnav::navigator::conversation::ConversationTarget {
+            workspace: root.clone(),
+            session_id: s1,
+            incarnation: inc1,
+        },
+        "wake for S1".into(),
+        "review".into(),
+        "run".into(),
+        true,
     );
+    assert_eq!(wake_s1_outcome, Ok(()));
     assert_eq!(*wake_sink_1.lock().unwrap(), vec!["wake for S1"]);
     assert!(wake_sink_2.lock().unwrap().is_empty());
 
-    // Wake for S2 reaches S2 post hook
-    let wake_s2_outcome = feed
-        .post_targeted_wake(
-            &withnav::navigator::conversation::ConversationTarget {
-                workspace: root.clone(),
-                session_id: s2,
-                incarnation: inc2,
-            },
-            "wake for S2",
-        )
-        .await;
-    assert_eq!(
-        wake_s2_outcome,
-        withnav::navigator::conversation::WakeOutcome::Posted(s2)
+    // A flow note for S2 reaches S2's poster
+    let wake_s2_outcome = feed.post_targeted_flow_note(
+        &withnav::navigator::conversation::ConversationTarget {
+            workspace: root.clone(),
+            session_id: s2,
+            incarnation: inc2,
+        },
+        "wake for S2".into(),
+        "review".into(),
+        "run".into(),
+        true,
     );
+    assert_eq!(wake_s2_outcome, Ok(()));
     assert_eq!(*wake_sink_2.lock().unwrap(), vec!["wake for S2"]);
 
     // Switching editor A's focus to S3 removes the S1 binding

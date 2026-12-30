@@ -1,5 +1,5 @@
 //! Prints the N0 tree of each input line as an S-expression, or REFUSE with the code.
-use assistant_core::n0::syntax::{parse, Expr, Kind, Limits};
+use bosco_core::n0::syntax::{parse, Expr, Kind, Limits};
 fn dump(e: &Expr) -> String {
     let d = |x: &Expr| dump(x);
     match &e.kind {

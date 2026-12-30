@@ -1,4 +1,5 @@
 use super::*;
+use crate::bus::event::ROOT_ACTOR_ID;
 
 #[tokio::test]
 async fn admitted_message_routes_flow_effect_before_consumption() {
@@ -354,93 +355,6 @@ async fn an_attachment_store_failure_on_a_message_is_a_server_error_without_its_
     assert!(!error.to_string().contains("attachments"), "{error}");
 }
 
-/// Keeps the host's sender of the last session started.
-#[derive(Debug, Default)]
-struct KeepSender(Mutex<Option<SessionSender>>);
-
-impl SessionHooks for KeepSender {
-    fn configure_actor(&self, _editor: bool, _actor: &mut crate::agent::actor::AgentActor) {}
-
-    fn started(
-        &self,
-        _info: StartedSession,
-        sender: SessionSender,
-        _subscription: crate::session::Subscription,
-        _cancel: CancellationToken,
-    ) {
-        *self.0.lock().unwrap() = Some(sender);
-    }
-}
-
-#[tokio::test]
-async fn a_host_message_is_published_with_the_secret_hidden() {
-    const VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("cfg")).unwrap();
-    std::fs::write(
-        dir.path().join("cfg/config.json"),
-        r#"{"agents":{"build":{"model":"mock/test"}}}"#,
-    )
-    .unwrap();
-    crate::provider::auth::set_key(&dir.path().join("cfg"), "mock", "test").unwrap();
-    std::fs::write(dir.path().join("models.json"), r#"{"providers":{"mock":{"base_url":"http://127.0.0.1:1/v1"}},"models":{"mock/test":{"provider":"mock","model":"test","context_window":128000}}}"#).unwrap();
-    let hooks = Arc::new(KeepSender::default());
-    let service = Service::with_hooks(
-        SessionConfig {
-            models_path: None,
-            config_dir: dir.path().join("cfg"),
-            history_db: dir.path().join("history.db"),
-            data_dir: dir.path().join("data"),
-            rules_roots: Default::default(),
-        },
-        hooks.clone(),
-        Arc::new(crate::provider::openai::ClientCache::new()),
-    )
-    .unwrap();
-    let id = service
-        .create_session(dir.path(), None, false)
-        .await
-        .unwrap();
-    let sender = hooks
-        .0
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the host got a sender");
-    // Stored after the session started: the sender sees the store as it is now.
-    service
-        .secrets
-        .put(
-            id,
-            dir.path(),
-            "API_KEY",
-            VALUE,
-            crate::secrets::SecretTtl::Day,
-            crate::secrets::SecretScope::Session,
-        )
-        .unwrap();
-    sender
-        .send(
-            format!("drift noticed near {VALUE}"),
-            // An actor the host names (the editor host uses "navigator"): not the Captain.
-            "navigator",
-        )
-        .await
-        .unwrap();
-    let sub = service.subscribe(id, None).await.unwrap();
-    let crate::bus::ResumeOutcome::Replay(events) = sub.replay else {
-        panic!("expected a replay");
-    };
-    let received = events
-        .iter()
-        .find(|event| event.kind == "message.received")
-        .expect("the host message was accepted");
-    let payload = received.payload.to_string();
-    assert!(payload.contains("[secret API_KEY]"), "{payload}");
-    assert!(!payload.contains(VALUE), "{payload}");
-    service.close_all().await;
-}
-
 #[tokio::test]
 async fn service_settings_wiring_discovers_configured_skills() {
     let (dir, service) = test_service();
@@ -632,21 +546,29 @@ async fn a_non_forced_close_waits_for_admitted_work() {
 }
 
 // Given a session start admitted before shutdown
-// When the shutdown drain runs
-// Then it waits for that start to finish (and register) before draining
-#[tokio::test]
+// When the shutdown drain runs, and a minute passes
+// Then it still waits for that start to finish (and register) before draining
+#[tokio::test(start_paused = true)]
 async fn the_drain_waits_for_admitted_session_starts() {
     let (_dir, service) = test_service();
     let ticket = service.admit_work().expect("admitted");
-    let draining = {
+    let mut draining = {
         let service = service.clone();
         tokio::spawn(async move { service.close_all().await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The paused clock moves on only once every task waits: the minute is up when nothing but the
+    // admitted start holds the drain, however slow the machine.
     assert!(
-        !draining.is_finished(),
+        tokio::time::timeout(std::time::Duration::from_secs(60), &mut draining)
+            .await
+            .is_err(),
         "the drain must wait for the admitted start"
     );
+    assert!(matches!(
+        service.admit_work(),
+        Err(ServerError::ShuttingDown)
+    ));
+    tokio::time::resume();
     drop(ticket);
     tokio::time::timeout(std::time::Duration::from_secs(10), draining)
         .await
@@ -730,7 +652,15 @@ async fn a_folder_moved_while_a_session_starts_takes_it_along() {
         let (service, from, to) = (service.clone(), from.clone(), to.clone());
         async move { service.move_workspace(&from, &to).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // A move that waits for the folders keeps new readers out: it is then behind the start, which
+    // still holds them.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while service.folders.try_read().is_ok() && !moving.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the move reaches the folders");
     barrier.release.notify_one();
     let during = starting.await.unwrap().expect("session");
     moving.await.unwrap().expect("moved");

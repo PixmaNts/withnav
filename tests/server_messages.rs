@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod common;
 use common::server::{TestServer, collect_until, create_session, post_message, post_message_body};
 use common::sse::{http_sse, sse_body};
+use common::talk::Talk;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn structured_ask_answer_validates_preserves_captain_authority_and_replays() {
@@ -25,7 +26,7 @@ async fn structured_ask_answer_validates_preserves_captain_authority_and_replays
     .await;
     let id = create_session(&server.base, &server.ws).await;
     let session_id = id.parse().unwrap();
-    let sub = server.state.subscribe(session_id, None).await.unwrap();
+    let sub = server.state.follow(session_id).await;
     assert_eq!(
         post_message(&server.base, &id, "Choose a scope")
             .await
@@ -109,7 +110,7 @@ async fn structured_ask_answer_validates_preserves_captain_authority_and_replays
         post_message_body(&server.base, &id, &body).await.status(),
         400
     );
-    let sub = server.state.subscribe(session_id, None).await.unwrap();
+    let sub = server.state.follow(session_id).await;
     let withnav::bus::ResumeOutcome::Replay(replayed) = sub.replay else {
         panic!("expected replay");
     };
@@ -143,13 +144,13 @@ async fn structured_ask_accepts_multiple_and_custom_answers() {
         .await;
         let id = create_session(&server.base, &server.ws).await;
         let session_id = id.parse().unwrap();
-        let sub = server.state.subscribe(session_id, None).await.unwrap();
+        let sub = server.state.follow(session_id).await;
         post_message(&server.base, &id, "Choose").await;
         collect_until(sub, |e| {
             e.kind == "agent.state" && e.payload["to"] == "yielded"
         })
         .await;
-        let sub = server.state.subscribe(session_id, None).await.unwrap();
+        let sub = server.state.follow(session_id).await;
         let answer = json!({"question_call_id":"ask_many", "selected":selected, "custom":custom});
         assert_eq!(
             post_message_body(
@@ -228,11 +229,7 @@ async fn post_message_acks_immediately_and_drives_a_turn() {
     let server = TestServer::start(vec![http_sse(&sse_body(&[done]))]).await;
 
     let id = create_session(&server.base, &server.ws).await;
-    let sub = server
-        .state
-        .subscribe(id.parse().expect("ulid"), None)
-        .await
-        .expect("subscribe");
+    let sub = server.state.follow(id.parse().expect("ulid")).await;
 
     let resp = post_message(&server.base, &id, "please finish the turn").await;
     assert_eq!(resp.status(), 200);
@@ -312,11 +309,7 @@ async fn full_inbox_is_a_structured_503_inbox_full() {
     // The rejected command was never sequenced (reject happens BEFORE the
     // event): a FRESH subscription replays the ring and shows exactly
     // session.start + 1 + INBOX_CAPACITY message.received envelopes.
-    let fresh = server
-        .state
-        .subscribe(id.parse().expect("ulid"), None)
-        .await
-        .expect("fresh subscribe");
+    let fresh = server.state.follow(id.parse().expect("ulid")).await;
     let received = match fresh.replay {
         withnav::bus::ResumeOutcome::Replay(replay) => replay
             .iter()
@@ -340,11 +333,7 @@ async fn full_inbox_is_a_structured_503_inbox_full() {
 async fn non_text_content_is_a_structured_400_and_not_sequenced() {
     let server = TestServer::start(vec![]).await;
     let id = create_session(&server.base, &server.ws).await;
-    let sub = server
-        .state
-        .subscribe(id.parse().expect("ulid"), None)
-        .await
-        .expect("subscribe");
+    let sub = server.state.follow(id.parse().expect("ulid")).await;
 
     let resp = post_message_body(
         &server.base,
@@ -426,11 +415,7 @@ async fn stop_tears_down_in_order_and_later_messages_are_rejected() {
         let (url, stream_started_rx) = spawn_partial_stream_provider(finish_after).await;
         let server = TestServer::start_with_provider_url(&url).await;
         let id = create_session(&server.base, &server.ws).await;
-        let sub = server
-            .state
-            .subscribe(id.parse().expect("ulid"), None)
-            .await
-            .expect("subscribe before stop");
+        let sub = server.state.follow(id.parse().expect("ulid")).await;
 
         // Start the turn that will be interrupted.
         let resp = post_message(&server.base, &id, "will be interrupted").await;

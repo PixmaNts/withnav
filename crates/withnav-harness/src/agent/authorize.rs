@@ -35,6 +35,7 @@ use crate::permission::{
 };
 use crate::provider::{ToolCall, openai::ChatMessage};
 use crate::settings::ReviewMode;
+use crate::tools::Approval;
 
 /// The permission flows answer within their own budget; past this the rule
 /// applies. The 500 ms past the blocking budget lets a flow that used all of it
@@ -332,8 +333,11 @@ pub(super) fn agent_name(actor: &AgentActor) -> String {
         .to_owned()
 }
 
-fn control(actor: &AgentActor) -> Control {
-    if actor.yolo {
+fn control(actor: &AgentActor, tool: &str) -> Control {
+    let approval = actor.registry.get(tool).map(|tool| tool.approval());
+    if approval == Some(Approval::Asked) {
+        Control::Asked
+    } else if actor.yolo {
         Control::Yolo
     } else if actor
         .bypass
@@ -342,6 +346,8 @@ fn control(actor: &AgentActor) -> Control {
         .enabled
     {
         Control::Bypass
+    } else if actor.listed || approval == Some(Approval::Unasked) {
+        Control::Listed
     } else {
         Control::Normal
     }
@@ -512,7 +518,7 @@ pub(super) async fn authorize_bound(
         evidence: OnceLock::new(),
         cancel: actor.cancel.clone(),
     };
-    let control = control(actor);
+    let control = control(actor, &call.name);
     // The rules, the floor and the paths are read on the blocking pool: a
     // locked database waits there, never on a runtime thread.
     let lookup = {
@@ -716,17 +722,15 @@ pub(super) async fn authorize_bound(
     }
 }
 
-/// Reads the rules and the floor again for a call the parallel review allowed: true when
-/// nothing changed since the question (see [`decide::Lookup::unchanged_since_question`]). A
-/// rule table that cannot be read counts as changed. `bound` is the target a gated call is
-/// bound to (`None` resolves the path again, as WithNav does).
-pub(super) async fn review_still_holds(
+/// Reads the rules and the floor again for a call already put to a question; `None` when the
+/// rule table cannot be read. `bound` is the target a gated call is bound to (`None` resolves
+/// the path again, as WithNav does).
+async fn lookup_again(
     actor: &AgentActor,
     call: &ToolCall,
     repeats: usize,
-    rule_id: Option<i64>,
     bound: Option<&std::path::Path>,
-) -> bool {
+) -> Option<decide::Lookup> {
     let bound = bound.map(std::path::Path::to_path_buf);
     let commands = if call.name == "bash" {
         shell::split(
@@ -743,7 +747,7 @@ pub(super) async fn review_still_holds(
         call.clone(),
         floor_context(actor),
         agent_name(actor),
-        control(actor),
+        control(actor, &call.name),
     );
     tokio::task::spawn_blocking(move || {
         decide::lookup(&Input {
@@ -757,10 +761,36 @@ pub(super) async fn review_still_holds(
             validated: false,
             bound: bound.as_deref(),
         })
-        .is_ok_and(|lookup| lookup.unchanged_since_question(rule_id))
+        .ok()
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
+}
+
+/// Whether nothing changed since the question the parallel review answered (see
+/// [`decide::Lookup::unchanged_since_question`]). Rules that cannot be read count as changed.
+pub(super) async fn review_still_holds(
+    actor: &AgentActor,
+    call: &ToolCall,
+    repeats: usize,
+    rule_id: Option<i64>,
+    bound: Option<&std::path::Path>,
+) -> bool {
+    lookup_again(actor, call, repeats, bound)
+        .await
+        .is_some_and(|lookup| lookup.unchanged_since_question(rule_id))
+}
+
+/// Whether a written `deny` rule stops `call` now.
+pub(super) async fn denied_now(
+    actor: &AgentActor,
+    call: &ToolCall,
+    bound: Option<&std::path::Path>,
+) -> bool {
+    lookup_again(actor, call, 1, bound)
+        .await
+        .is_some_and(|lookup| lookup.denied())
 }
 
 /// Bypass answers what a rule `ask` or the permission flow raised, never the
@@ -1188,6 +1218,26 @@ fn record_detached(actor: &AgentActor, row: decisions::Decision) {
     store.detach(move |store| {
         if let Err(error) = store.record(&row) {
             tracing::warn!(%error, "permission decision not recorded");
+        }
+    });
+}
+
+/// Closes the pending question a bypass answer opened when the path the call
+/// took never settled it: allowed when the call was dispatched, cancelled
+/// when it was refused or interrupted before running.
+pub(super) fn settle_bypass_answer(actor: &AgentActor, id: i64, dispatched: bool) {
+    let Some(store) = actor.permission_store.clone() else {
+        return;
+    };
+    let answer = dispatched.then(|| json!({"answer": "bypass"}));
+    store.detach(move |store| {
+        let (outcome, approved_by) = if dispatched {
+            (Outcome::Allowed, Some("bypass"))
+        } else {
+            (Outcome::Cancelled, None)
+        };
+        if let Err(error) = store.settle_if_pending(id, outcome, answer.as_ref(), approved_by) {
+            tracing::warn!(%error, "permission decision outcome not recorded");
         }
     });
 }

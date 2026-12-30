@@ -1,0 +1,42 @@
+//! The host's side of an app's life. The engine keeps the versions, the proposals and the
+//! owner's answers; the host keeps each app's data, which an approval may change.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use bosco_core::app::Files;
+
+/// What the owner's approval is about to activate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approval {
+    pub id: String,
+    pub version: i64,
+    /// The version in service, if there is one.
+    pub base: Option<i64>,
+    /// The files of the new version; `None` when the app is removed.
+    pub files: Option<Files>,
+    /// The answer he gave, one of the proposal's.
+    pub option: String,
+    /// The digest of the trials' data the proposal was made of; other data is not what he approves.
+    pub trial: Option<String>,
+    /// What he read of the change to his data, by its digest; it must still be so.
+    pub compared: Option<String>,
+    /// The set-aside data the option may take back.
+    pub aside: Option<String>,
+}
+
+/// The data made ready for one approval. Dropped, nothing of the owner's data changed.
+pub trait Prepared: Send {
+    /// The engine recorded the approval: put the data made ready in its place. A host stopped
+    /// before this ends finishes it from that data at its next start.
+    fn commit(self: Box<Self>);
+}
+
+pub type PreparedFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Box<dyn Prepared>, String>> + Send + 'a>>;
+
+pub trait AppHost: Send + Sync {
+    /// Try the approval on a copy of the data, and hold every other call of this app until
+    /// the result is committed or dropped. The error is told to the owner, who may answer again.
+    fn prepare(&self, approval: Approval) -> PreparedFuture<'_>;
+}

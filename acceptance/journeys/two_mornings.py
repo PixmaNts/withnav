@@ -1,15 +1,17 @@
 """Two mornings of a watch the owner approved once: search, judge, ask on Telegram, delegate."""
 
+import json
+
 from harness.fakes import Bot, Call, Mcp, Model, labels
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 WORKFLOW = "morning-offers"
 TOOL = "mcp__shop__search_offers"
 ORDER = "mcp__orders__place_order"
 QUERY = "lampe de bureau"
 LINK = "https://bosco.example/#taches/"
-# The owner's first message to Budget: a request, and a taste that will outlive it.
-SEARCH_ONCE = "Cherche une fois. J’aime le laiton."
+# The owner's first message to Budget.
+SEARCH_ONCE = "Cherche une fois."
 ANSWER = "La lampe de laiton est retenue.\nPrix vérifié : 39 euros."
 
 
@@ -85,6 +87,7 @@ def definition():
         "persona": "budget",
         "mode": "queued",
         "sensitivity": "private",
+        "ask_on_telegram": True,
         "inputs": [],
         # A cron fires once a minute at most: each morning is one minute here.
         "subscribe": [
@@ -115,51 +118,46 @@ def run(report, world):
     bot = world.fake(Bot())
     servers = {"shop": shop, "orders": orders}
     env = write_config(world.folder / "home", model, mcp=servers, telegram=bot)
-    assistant = Assistant(world, "home", env).start().pair()
+    bosco = Bosco(world, "home", env).start().pair()
 
     def all_tasks():
-        return assistant.items("tasks?limit=200")
+        return bosco.items("tasks?limit=200")
 
     def tasks():
         return {t["title"]: t for t in all_tasks()}
 
     def runs(state):
-        return assistant.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
+        return bosco.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
 
     # What the owner sets up once: he adds Budget and Shopper; Budget may search; Shopper may order, once the owner agrees to
     # each order, and takes its tasks by itself.
-    assistant.add_personas("budget", "shopper")
-    assistant.grant("budget", mcp=("shop", "search_offers"))
-    assistant.grant("shopper", mcp=("orders", "place_order"), auto_tasks=True)
-    assistant.stop()
-    assistant.start()
-    assistant.wait_for_tool("budget", "shop")
-    assistant.wait_for_tool("shopper", "orders")
+    bosco.add_personas("budget", "shopper")
+    bosco.grant("budget", mcp=("shop", "search_offers"))
+    bosco.grant("shopper", mcp=("orders", "place_order"), auto_tasks=True)
+    bosco.stop()
+    bosco.start()
+    bosco.wait_for_tool("budget", "shop")
+    bosco.wait_for_tool("shopper", "orders")
 
     # A workflow's tool runs unattended, so it needs the rule an « always » answer saves.
     model.replies["Cherche une fois."] = Call(TOOL, {"query": QUERY})
-    # Read later for what it teaches: one lesson quotes the owner, the other what the shop answered.
-    taught = {"kind": "preference", "for": "everyone", "replaces": None}
-    model.lessons["Cherche une fois."] = [
-        {**taught, "text": "Aime le laiton.", "quote": "J'aime le laiton"},
-        {**taught, "text": "Veut une lampe en chêne.", "quote": OAK["title"]},
-    ]
-    asked, results = assistant.say("budget", SEARCH_ONCE, decision="allow_always")
+    asked, results = bosco.say("budget", SEARCH_ONCE, decision="allow_always")
     report.require(
         "a persona asks before it calls a new tool, and calls it once allowed",
         asked == [TOOL] and results[TOOL]["status"] == "ok" and len(shop.calls) == 1,
         f"asked {asked}, results {results}, calls {shop.calls}",
     )
 
-    card = assistant.propose(model, definition())
+    question = bosco.propose(model, definition())
     report.check(
-        "the proposal waits on a card that names the tool, and nothing runs before the answer",
-        card["change"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
-        and not assistant.items(f"runs?workflow={WORKFLOW}")
+        "the proposal waits on a question that names the tool, and nothing runs before the answer",
+        question["definition"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
+        and json.loads(question["definition"]["definition"])["ask_on_telegram"] is True
+        and not bosco.items(f"runs?workflow={WORKFLOW}")
         and len(shop.calls) == 1,
-        f"card {card}, calls {shop.calls}",
+        f"question {question}, calls {shop.calls}",
     )
-    assistant.approve(card)
+    bosco.approve(question)
 
     # First morning.
     question = report.wait(
@@ -178,7 +176,7 @@ def run(report, world):
     # The stranger picks the other answer, alone, so that an answer taken from him would show.
     stranger = bot.tap(question, "non", by=666)
     report.wait("Bosco has read a stranger's tap", lambda: bot.handled(stranger))
-    waiting = assistant.items("cards?state=pending")
+    waiting = bosco.items("questions?state=pending")
     report.check("a stranger's tap leaves the question waiting", len(waiting) == 1, waiting)
     yes = bot.tap(question, "oui")
     taken = report.wait("the owner's button is acknowledged", lambda: bot.answered(yes))
@@ -222,10 +220,10 @@ def run(report, world):
     report.check("… is told it came too late", "déjà reçu" in refused[0].get("text", ""), refused)
 
     # The night: a restart, and one more offer on sale.
-    report.equal("Bosco stops cleanly on SIGTERM", assistant.stop(), 0)
+    report.equal("Bosco stops cleanly on SIGTERM", bosco.stop(), 0)
     on_sale.append(STEEL)
-    assistant.start()
-    report.equal("the browser is still signed in", assistant.get("session")["via"], "cookie")
+    bosco.start()
+    report.equal("the browser is still signed in", bosco.get("session")["via"], "cookie")
 
     # Second morning. This time Shopper wants to order, which only the owner may allow.
     model.replies["Lampe acier"] = Call(ORDER, {"item": STEEL["url"]})
@@ -241,11 +239,11 @@ def run(report, world):
         lambda task: task.get("state") == "blocked",
         seconds=90,
     )
-    reason = assistant.get(f"tasks/{blocked['id']}")["block_reason"]
+    reason = bosco.get(f"tasks/{blocked['id']}")["block_reason"]
     report.check("the task says which tool", ORDER in reason, reason)
     report.equal("nothing was ordered", orders.calls, [])
     link = LINK + blocked["id"].replace(":", "%3A")
-    notice = f"shopper finished: {STEEL['title']} (blocked); {link}"
+    notice = f"shopper — tâche bloquée : {STEEL['title']} ; {link}"
     report.wait("the owner is told of it", lambda: bot.notices()[1:])
     report.equal("the notice names the task and links to it", bot.notices()[1:], [notice])
 
@@ -272,29 +270,4 @@ def run(report, world):
     )
     report.equal("still nothing was ordered", orders.calls, [])
     report.equal("no run failed", runs("failed") + runs("stopped") + runs("timed_out"), [])
-    # The workflow's runs, and the two tasks Shopper did by itself, are nobody's words to learn from.
-    report.wait(
-        "Bosco reads the owner's conversations once they are over",
-        lambda: len(model.readings) >= 2,
-        seconds=90,
-    )
-    typed = [[m["text"] for m in r["messages"] if m["who"] == "owner"] for r in model.readings]
-    report.equal(
-        "each conversation in which he typed is read once, and nothing else is",
-        sorted(typed),
-        sorted([[SEARCH_ONCE], [f"Propose le workflow {WORKFLOW}."]]),
-    )
-    given = str([r["messages"] for r in model.readings])
-    outside = [*titles, GLASS["title"], "shop.example", ANSWER.split("\n")[0]]
-    report.equal(
-        "no tool's result, run or task was given to that reading",
-        [text for text in outside if text in given],
-        [],
-    )
-    known = report.wait("what he said is kept", lambda: assistant.get("memory")["lessons"])
-    report.equal(
-        "only the lesson in his own words is, with them",
-        [(lesson["text"], lesson["quote"], lesson["source"]) for lesson in known],
-        [("Aime le laiton.", "J'aime le laiton", "learned")],
-    )
     report.equal("the fakes got only expected requests", world.unexpected(), [])

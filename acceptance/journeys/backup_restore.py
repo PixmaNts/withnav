@@ -4,7 +4,8 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from harness.fakes import Bot, Call, Mcp, Model
-from harness.world import Assistant, write_config
+from harness.browser import drive
+from harness.world import Bosco, write_config
 
 TOOL = "mcp__mail__send"
 SEND = {"server": "mail", "name": "send", "result": {"sent": {"type": "boolean"}}}
@@ -25,6 +26,7 @@ def workflow(name, subscribe, message, ask=False):
         "persona": "budget",
         "mode": "parallel",
         "sensitivity": "private",
+        "ask_on_telegram": ask,
         "inputs": [],
         "subscribe": [subscribe],
         "limits": {"allowance_s": 60},
@@ -38,26 +40,26 @@ def run(report, world):
     model = world.fake(Model())
     bot = world.fake(Bot())
     env = write_config(world.folder / "home", model, mcp={"mail": mail}, telegram=bot)
-    source = Assistant(world, "home", env).start().pair()
+    source = Bosco(world, "home", env).start().pair()
 
     def sent():
         return sorted(call["message"] for call in mail.calls)
 
-    def note(assistant, name, text):
+    def note(bosco, name, text):
         sentence = f"Lance {name} : {text}."
         arguments = {"workflow": name, "reference": text, "text": text}
         model.replies[sentence] = Call("workflow_run_note", arguments)
-        return assistant.say("coordinator", sentence)[1]
+        return bosco.say("bosco", sentence)[1]
 
-    def titles(assistant):
-        return {t["title"] for t in assistant.items("tasks?limit=200")}
+    def titles(bosco):
+        return {t["title"] for t in bosco.items("tasks?limit=200")}
 
-    def create(assistant, title):
-        assistant.request("POST", "tasks", {"title": title, "category": "essai"})
+    def create(bosco, title):
+        bosco.request("POST", "tasks", {"title": title, "category": "essai"})
 
     source.add_personas("budget")
     source.grant("budget", mcp=("mail", "send"))
-    source.grant("coordinator", tool_group=("workflow_notes", "workflow_run_note"))
+    source.grant("bosco", tool_group=("workflow_notes", "workflow_run_note"))
     source.stop()
     source.start()
     source.wait_for_tool("budget", "mail")
@@ -67,7 +69,17 @@ def run(report, world):
     on_note = {"event": "owner.note@1"}
     text = "event.payload.text"
     source.approve(source.propose(model, workflow("direct", on_note, text)))
-    source.approve(source.propose(model, workflow("asked", on_note, text, ask=True)))
+    offered = source.propose(model, workflow("asked", on_note, text, ask=True))
+    report.check("the proposal shows its right to ask on Telegram", json.loads(offered["definition"]["definition"])["ask_on_telegram"] is True)
+    source.approve(offered)
+    quiet = workflow("quiet", on_note, text, ask=True)
+    quiet.pop("ask_on_telegram")
+    source.approve(source.propose(model, quiet))
+    note(source, "quiet", "sans Telegram")
+    waiting = report.wait("a question without Telegram rights waits on Today", lambda: [q for q in source.items("questions") if q.get("from") == "quiet"])
+    drive(report, world, "quietQuestion", "the question without Telegram rights appears on Today", link=source.pairing_link())
+    report.equal("the question without Telegram rights sends nothing", bot.questions("sans Telegram"), [])
+    source.request("POST", f"questions/{waiting[0]['id']}", {"reply": "option", "option": "garder"})
     note(source, "direct", "avant")
     create(source, "Créée avant la sauvegarde")
     note(source, "asked", "question")
@@ -105,7 +117,7 @@ def run(report, world):
     source.stop()
     messages = len(bot.messages)
 
-    copy = Assistant(world, "restored", env)
+    copy = Bosco(world, "restored", env)
     code, out, err = world.run("restore", backup, "--home", copy.home)
     report.require("restore fills a new home", code == 0, err)
     report.check(
@@ -134,14 +146,12 @@ def run(report, world):
         [r["state"] for r in copy.items("runs?workflow=asked")],
         ["stopped"],
     )
-    report.equal("no question is left pending", copy.items("cards?state=pending"), [])
-    report.wait("the owner is told of the restore on Telegram", lambda: bot.messages[messages:])
-
+    report.equal("no question is left pending", copy.items("questions?state=pending"), [])
     # The old button, tapped again, then new work: were a message to go twice, it would go first.
     tap = bot.tap(question, "envoyer")
     report.wait("the old question's button is told off", lambda: bot.answered(tap))
     note(copy, "direct", "nouveau")
-    # Every worker of the assistant looks for work at least once a minute. A schedule set further
+    # Every worker of Bosco looks for work at least once a minute. A schedule set further
     # than that, once it ran, shows that each of them had its chance to send something again.
     later = datetime.now(timezone.utc) + timedelta(seconds=70)
     at = later.isoformat(timespec="seconds")
@@ -155,10 +165,6 @@ def run(report, world):
     )
     report.equal("nothing was sent again", sent(), sorted([*once, "nouveau", "plus tard"]))
     told = bot.messages[messages:]
-    report.check(
-        "Telegram got the restore notice alone, once",
-        len(told) == 1 and "restauré" in told[0]["text"] and not told[0].get("reply_markup"),
-        told,
-    )
+    report.equal("Telegram got nothing from the restored home", told, [])
     report.equal("the schedule that passed did not run", copy.items("runs?workflow=once"), [])
     report.equal("the fakes got only expected requests", world.unexpected(), [])

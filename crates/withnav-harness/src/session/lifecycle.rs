@@ -52,6 +52,17 @@ impl Service {
     /// THEN drop the registry entry. Idempotent: a conversation that is
     /// already closed (or only stored) is a no-op; unknown is a 404.
     pub async fn close_session(&self, id: SessionId) -> Result<(), ServerError> {
+        // A kept question outlives the process and a stop withdraws it: a stopped conversation
+        // that waits is resumed to take it.
+        if self.host().keeps_questions && self.handle(id).is_none() {
+            let waiting = self.history().waiting().await;
+            let waiting = waiting.map_err(ServerError::History)?;
+            if waiting.iter().any(|one| one.session == id) {
+                // Boxed: inline, a resume makes every stop's future so large that a debug build
+                // overflowed a 2 MiB thread stack (Windows CI, 2026-12-30).
+                Box::pin(self.answering_handle(id)).await?;
+            }
+        }
         self.close_session_waking(id, true).await
     }
 
@@ -249,6 +260,13 @@ impl Service {
                     .filter(|(id, _)| !owned.contains_key(id))
                     .map(|(id, handle)| {
                         handle.lifecycle = Lifecycle::Stopping;
+                        // A child ends with the process: its request is not kept.
+                        if handle.parent_session_id.is_none() {
+                            handle
+                                .status
+                                .shutting_down
+                                .store(true, std::sync::atomic::Ordering::Release);
+                        }
                         handle.session_cancel.cancel();
                         (*id, handle.clone())
                     })
@@ -394,7 +412,6 @@ mod tests {
     use super::*;
     use crate::agent::actor::AgentActor;
     use crate::bus::SessionBus;
-    use crate::bus::event::ROOT_ACTOR_ID;
     use crate::bus::sequencer::Sequencer;
     use crate::session::actor::start_candidate;
     use crate::session::service::tests::test_service;
@@ -452,7 +469,6 @@ mod tests {
                 idle_actor()
             })))),
             mcp_tools: Default::default(),
-            actor_id: ROOT_ACTOR_ID.to_string(),
             lifecycle: Lifecycle::Active,
             workspace: PathBuf::from("/w"),
             selected: Arc::new(std::sync::Mutex::new(
@@ -493,10 +509,12 @@ mod tests {
             .sequencer
             .publish(start_candidate(Path::new("/w")))
             .expect("start");
+        let observer = handle.sequencer.subscribe_since(None).await.unwrap();
         state.lock_sessions().insert(id, handle.clone());
 
         state.close_session(id).await.expect("close");
 
+        assert_eq!(collect_session_end_seq(observer).await, 1);
         let reply = handle.sequencer.subscribe_since(None).await;
         assert!(reply.is_err(), "the backstop fence closed the sequencer");
         assert!(state.handle(id).is_none());

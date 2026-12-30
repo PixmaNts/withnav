@@ -1,0 +1,330 @@
+//! The two tools of the `displays` group. `display` draws an answer in blocks in the owner's
+//! conversation: Bosco reads it strictly, takes the figures of the reads it names itself, and says
+//! which are its own and which the model's. `display_keep` prepares the box in which the owner
+//! keeps an answer he asked to keep; it keeps nothing.
+//!
+//! Neither reaches anything outside the conversation, so no one is asked before them.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
+
+use bosco_core::api::display::Answer;
+use bosco_core::api::web::{Diagnostic, RhythmRequest};
+use bosco_core::display::schema_with_reads;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use withnav_harness::agent::actor::AgentActor;
+use withnav_harness::session::StartedSession;
+use withnav_harness::tools::ToolResult;
+
+use super::{Answered, Turn, reads};
+use crate::introspection::HostCell;
+use crate::personas::Persona;
+use crate::tools::{Failure, Refusal, host as upgrade_host, parse, unasked};
+
+pub const DISPLAY: &str = "display";
+pub const DISPLAY_KEEP: &str = "display_keep";
+/// The `displays` group's tools.
+pub const TOOLS: [&str; 2] = [DISPLAY, DISPLAY_KEEP];
+
+const DRAW: &str = "Draw your answer for the owner in the conversation: a chart, a table, a list, a drawing. Draw, without being asked, when the answer compares things, follows something in time, or holds more than three figures; never write a Markdown table. A plain sentence is enough for one fact, a yes or no, or an opinion. Read first: a block takes its figures from what you read for this request with `from`, and Bosco then vouches for them; what you write yourself is marked as yours. A block that takes figures from a read holds nothing else of yours than names and units: put a goal, a threshold, a state or a remark in a block of its own. Labels, column and series names say what is measured, never what you think of it. Nothing in it can be pressed. Then end with one or two sentences saying what to conclude, without repeating the figures. A refusal lists every fault with its place: correct them all and draw again.";
+const KEEP: &str = "Prepare the box in which the owner keeps an answer you drew in this conversation, when he asks to keep it (« garde ça », « remets-moi ça tous les matins »). Call it only on his own words. It keeps nothing: he chooses and confirms in the box, which Bosco fills with what fits. Give only what he said, in his own words: where (`today` for Aujourd’hui, `page` for a page of its own), a name, and when he wants the question asked again. Then tell him in one sentence to check the box.";
+
+/// Installs both in a session of `persona`; its grants decide whether they are offered.
+pub(crate) fn install(
+    host: &HostCell,
+    persona: &Persona,
+    session: &StartedSession,
+    actor: &mut AgentActor,
+) {
+    let place = Arc::new(Place::Conversation {
+        host: Arc::clone(host),
+        id: session.id.to_string(),
+    });
+    let state = DisplayState {
+        persona: persona.clone(),
+        place,
+    };
+    for tool in [
+        unasked!(state.clone(), DISPLAY, draw_schema(), draw_tool),
+        unasked!(state, DISPLAY_KEEP, keep_schema(), keep_tool),
+    ] {
+        actor.registry.register(tool);
+    }
+}
+
+fn draw_schema() -> Value {
+    json!({"description": DRAW, "parameters": schema_with_reads()})
+}
+
+fn keep_schema() -> Value {
+    json!({
+        "description": KEEP,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "place": {"type": "string", "enum": ["today", "page"]},
+                "name": {"type": "string", "maxLength": 120},
+                "every": {"type": "string", "enum": ["hour", "day", "week"], "description": "Only when he wants the question asked again regularly."},
+                "at": {"type": "string", "description": "HH:MM on his clock, with day or week."},
+                "day": {"type": "string", "enum": super::DAYS, "description": "With week."}
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+/// Where a display is drawn, and so what it may take its figures from.
+enum Place {
+    Conversation {
+        host: HostCell,
+        id: String,
+    },
+    /// A question asked again: the reads are made already, and the answer goes to `drawn`.
+    Again {
+        reads: Vec<Answered>,
+        model: String,
+        drawn: Arc<Mutex<Option<Answer>>>,
+    },
+}
+
+#[derive(Clone)]
+struct DisplayState {
+    persona: Persona,
+    place: Arc<Place>,
+}
+
+/// The `display` of a question asked again: `reads` are its answers, and the last display drawn
+/// is left in `drawn`.
+pub(super) fn again(
+    persona: &Persona,
+    model: String,
+    reads: Vec<Answered>,
+    drawn: Arc<Mutex<Option<Answer>>>,
+) -> Box<dyn withnav_harness::tools::Tool> {
+    let state = DisplayState {
+        persona: persona.clone(),
+        place: Arc::new(Place::Again {
+            reads,
+            model,
+            drawn,
+        }),
+    };
+    unasked!(state, DISPLAY, draw_schema(), draw_tool)
+}
+
+/// `display_keep`'s arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepArgs {
+    #[serde(default)]
+    place: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    every: Option<String>,
+    #[serde(default)]
+    at: Option<String>,
+    #[serde(default)]
+    day: Option<String>,
+}
+
+pub(super) fn now() -> String {
+    time::OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .ok()
+        .and_then(|now| {
+            now.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+/// The most faults told at once.
+const FAULTS: usize = 20;
+
+fn faults(problems: &[Diagnostic]) -> Refusal {
+    let lines: Vec<String> = problems
+        .iter()
+        .take(FAULTS)
+        .map(|problem| format!("- {}: {}", problem.path, problem.message))
+        .collect();
+    Refusal::new(
+        "invalid_display",
+        format!(
+            "nothing was drawn; correct every fault and draw again:\n{}",
+            lines.join("\n")
+        ),
+    )
+}
+
+async fn draw_tool(state: DisplayState, args: Value) -> Result<ToolResult, Failure> {
+    Ok(state.draw(args).await?)
+}
+
+async fn keep_tool(state: DisplayState, args: Value) -> Result<ToolResult, Failure> {
+    Ok(state.keep(args).await?)
+}
+
+impl DisplayState {
+    /// What was read for this request, and the model answering it.
+    async fn read_so_far(&self) -> Result<(Vec<Answered>, String), Refusal> {
+        let (host, id) = match self.place.as_ref() {
+            Place::Again { reads, model, .. } => return Ok((reads.clone(), model.clone())),
+            Place::Conversation { host, id } => (host, id),
+        };
+        let gone = || {
+            Refusal::new(
+                "unavailable",
+                "the conversation could not be read: try again",
+            )
+        };
+        let core = upgrade_host(host).map_err(|_| gone())?;
+        let service = core.service(&self.persona).ok_or_else(gone)?;
+        let events = super::events(&service, id).await.map_err(|_| gone())?;
+        let session = id.parse().map_err(|_| gone())?;
+        let model = service
+            .session_summary(session)
+            .await
+            .map(|summary| summary.model)
+            .unwrap_or_default();
+        let turn = Turn::of(&events, None);
+        let tools = turn.done.iter().map(|done| done.tool.as_str());
+        let seals = reads::seals(&core, &self.persona, tools);
+        Ok((turn.reads(&seals), model))
+    }
+
+    async fn draw(&self, authored: Value) -> Result<ToolResult, Refusal> {
+        let (answered, model) = self.read_so_far().await?;
+        let mut problems = pictures(&authored);
+        let filled = match super::read(&authored, &answered) {
+            Ok(filled) if problems.is_empty() => filled,
+            Ok(_) => return Err(faults(&problems)),
+            Err(more) => {
+                problems.extend(more);
+                return Err(faults(&problems));
+            }
+        };
+        let answer = Answer {
+            display: filled.display,
+            reads: filled.reads,
+            author: self.persona.id().to_owned(),
+            model,
+            at: now(),
+        };
+        // With the answer, so that keeping it later compares the tools with what they were then.
+        let seals: BTreeMap<&str, &str> = answered
+            .iter()
+            .filter_map(|read| Some((read.call.tool.as_str(), read.call.seal.as_deref()?)))
+            .collect();
+        let mut metadata = json!({ "display": answer });
+        if !seals.is_empty() {
+            metadata["seals"] = json!(seals);
+        }
+        if let Place::Again { drawn, .. } = self.place.as_ref() {
+            *drawn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
+        }
+        Ok(ToolResult::ok("Drawn: the owner sees it here, and it stays in the conversation. Say what to conclude in one or two sentences; he can keep it with « Garde ça » under it.")
+            .with_metadata(metadata))
+    }
+
+    async fn keep(&self, args: Value) -> Result<ToolResult, Refusal> {
+        let args: KeepArgs = parse(args)?;
+        let Place::Conversation { host, id } = self.place.as_ref() else {
+            return Err(Refusal::new("unavailable", "nothing is kept here"));
+        };
+        if args
+            .place
+            .as_deref()
+            .is_some_and(|place| !["today", "page"].contains(&place))
+        {
+            return Err(Refusal::invalid("place is \"today\" or \"page\""));
+        }
+        let rhythm = args.every.map(|every| RhythmRequest {
+            every,
+            at: args.at,
+            day: args.day,
+        });
+        if rhythm
+            .as_ref()
+            .is_some_and(|rhythm| super::rhythm_of(rhythm).is_none())
+        {
+            return Err(Refusal::invalid(
+                "every hour alone, every day with at (HH:MM), or every week with day and at",
+            ));
+        }
+        let service = host
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|core| core.service(&self.persona));
+        let events = match service {
+            Some(service) => super::events(&service, id).await.ok(),
+            None => None,
+        };
+        let Some(events) = events else {
+            return Err(Refusal::new(
+                "unavailable",
+                "the conversation could not be read: try again",
+            ));
+        };
+        // The model fills this argument: a name the owner did not say could judge his figures, and
+        // would stand above every new reading of them.
+        let said = Turn::of(&events, None).question;
+        let name = args
+            .name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .filter(|name| said.to_lowercase().contains(&name.to_lowercase()));
+        let Some(call) = last_drawn(&events) else {
+            return Err(Refusal::new(
+                "nothing_drawn",
+                "no answer was drawn in this conversation: draw it with display first, then prepare the box",
+            ));
+        };
+        let mut keep = json!({ "call": call });
+        for (name, value) in [
+            ("place", args.place.map(Value::from)),
+            ("name", name.map(Value::from)),
+            ("rhythm", rhythm.map(|rhythm| json!(rhythm))),
+        ] {
+            if let Some(value) = value {
+                keep[name] = value;
+            }
+        }
+        Ok(ToolResult::ok("The box is ready under this answer. Nothing is kept until the owner confirms in it: tell him so in one sentence, and never say it is kept.")
+            .with_metadata(json!({ "keep": keep })))
+    }
+}
+
+/// The last answer drawn, by its call.
+fn last_drawn(events: &[withnav_client_api::event::EventEnvelope]) -> Option<String> {
+    let drawn = events.iter().rfind(|event| {
+        event.kind == "tool.post_call" && event.payload["metadata"]["display"].is_object()
+    })?;
+    drawn.payload["tool_call_id"].as_str().map(str::to_owned)
+}
+
+/// No read of a conversation hands over a picture yet: a name made up would show an empty frame.
+fn pictures(authored: &Value) -> Vec<Diagnostic> {
+    let blocks = authored["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate();
+    blocks
+        .flat_map(|(block, value)| {
+            let items = value["items"].as_array().into_iter().flatten().enumerate();
+            items
+                .filter(|(_, item)| !item["image"].is_null())
+                .map(move |(item, _)| {
+                    Diagnostic::new(
+                        "image_unknown",
+                        format!("blocks[{block}].items[{item}].image"),
+                        "no picture can be shown here; give the page in url instead",
+                    )
+                })
+        })
+        .collect()
+}

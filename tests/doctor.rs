@@ -602,6 +602,31 @@ async fn fixtures_unknown_keys_aliases_permissions_defaults_flows_and_variants()
     );
 }
 
+// Given a chat model whose window and variants are written, on a provider that lists its models
+// When images are written too, then left to the list
+// Then only the second run reads the list, as starting a session would
+#[tokio::test]
+async fn images_left_to_the_provider_make_the_live_doctor_read_its_list() {
+    let mut calls_by_case = Vec::new();
+    for images in [Some(true), None] {
+        let (base, calls, task) = server(200, false, Duration::ZERO).await;
+        let root = tempfile::tempdir().unwrap();
+        let (config, args) = fixture(root.path(), &base);
+        let path = config.join("models.json");
+        let mut models: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        models["providers"]["fake"]["catalog_format"] = json!("omniroute");
+        if let Some(images) = images {
+            models["models"]["fake/chat"]["images"] = json!(images);
+        }
+        std::fs::write(path, models.to_string()).unwrap();
+        inspect(&args, &config, None, Some(root.path().join("data"))).await;
+        calls_by_case.push(calls.load(Ordering::SeqCst));
+        task.abort();
+    }
+    assert!(calls_by_case[1] > calls_by_case[0], "{calls_by_case:?}");
+}
+
 #[tokio::test]
 async fn live_catalogue_refresh_is_memory_only_and_offline_offer_warns() {
     let (base, calls, task) = server(200, false, Duration::ZERO).await;

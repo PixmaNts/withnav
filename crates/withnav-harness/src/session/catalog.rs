@@ -91,18 +91,21 @@ impl Service {
     pub async fn delete(&self, id: SessionId) -> Result<(), ServerError> {
         let _gate = self.lifecycle_gate(id).await?;
         self.wait_child_operation(id).await;
-        // The children are read before anything is deleted: deleting this
-        // session removes its `child_links` rows, so after that the list can
-        // no longer be rebuilt. The same list drives the decision cleanup.
+        // A live session is closed; a stored one is a no-op; an id the store
+        // does not know is a 404.
+        let parent = self.handle(id).and_then(|handle| handle.parent_session_id);
+        self.close_session_gated(id).await?;
+        // The children are read after the close: a closed conversation admits
+        // no child, so a creation that was in flight has finished and left its
+        // link in the store. They are read before anything is deleted, because
+        // deleting this session removes its `child_links` rows and after that
+        // the list can no longer be rebuilt. The same list drives the decision
+        // cleanup.
         let children = self
             .history()
             .child_ids(id)
             .await
             .map_err(ServerError::History)?;
-        // A live session is closed; a stored one is a no-op; an id the store
-        // does not know is a 404.
-        let parent = self.handle(id).and_then(|handle| handle.parent_session_id);
-        self.close_session_gated(id).await?;
         if parent.is_none() {
             // The root owned the conversation's "as long as this conversation
             // runs" secrets; a close ends them, and so must a delete, or they

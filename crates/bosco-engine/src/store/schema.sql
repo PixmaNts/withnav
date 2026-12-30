@@ -1,0 +1,649 @@
+-- The engine's database, whole. A base of another number is refused, never converted: any change
+-- here must change SCHEMA_VERSION in store/mod.rs.
+-- Instants are UTC Unix milliseconds. Owners named by (kind, id) are checked by the store.
+
+-- Definitions and rights
+
+-- Every definition, numbered and immutable; a proposal points at the version it proposes.
+CREATE TABLE definition_version (
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('workflow', 'persona', 'input', 'event_kind', 'source', 'app')),
+    target_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    content_hash TEXT NOT NULL CHECK (length(content_hash) > 0),
+    definition TEXT NOT NULL,
+    -- When the owner accepted this version of a workflow, a source or an app.
+    approved_at INTEGER,
+    PRIMARY KEY (target_kind, target_id, version)
+) STRICT;
+
+CREATE TABLE persona (
+    id TEXT PRIMARY KEY NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('enabled', 'paused')),
+    definition_kind TEXT NOT NULL DEFAULT 'persona' CHECK (definition_kind = 'persona'),
+    active_version INTEGER,
+    FOREIGN KEY (definition_kind, id, active_version)
+        REFERENCES definition_version(target_kind, target_id, version)
+) STRICT;
+
+CREATE TABLE workflow (
+    id TEXT PRIMARY KEY NOT NULL,
+    persona_id TEXT,
+    mode TEXT NOT NULL CHECK (mode IN ('parallel', 'queued')),
+    state TEXT NOT NULL CHECK (state IN ('enabled', 'disabled', 'invalid')),
+    definition_kind TEXT NOT NULL DEFAULT 'workflow' CHECK (definition_kind = 'workflow'),
+    active_version INTEGER,
+    failure_streak INTEGER NOT NULL DEFAULT 0 CHECK (failure_streak >= 0),
+    paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+    FOREIGN KEY (definition_kind, id, active_version)
+        REFERENCES definition_version(target_kind, target_id, version),
+    FOREIGN KEY (persona_id) REFERENCES persona(id)
+) STRICT;
+
+CREATE TABLE subscription (
+    workflow_id TEXT NOT NULL REFERENCES workflow(id),
+    kind TEXT NOT NULL,
+    kind_version INTEGER NOT NULL CHECK (kind_version > 0),
+    definition_kind TEXT NOT NULL DEFAULT 'event_kind' CHECK (definition_kind = 'event_kind'),
+    condition TEXT,
+    PRIMARY KEY (kind, kind_version, workflow_id),
+    FOREIGN KEY (definition_kind, kind, kind_version)
+        REFERENCES definition_version(target_kind, target_id, version)
+) STRICT;
+
+CREATE INDEX subscription_by_workflow ON subscription(workflow_id);
+
+-- What a call step was approved against, whatever the callee declares later.
+CREATE TABLE workflow_call_output_contract (
+    workflow_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    step_id TEXT NOT NULL,
+    outputs TEXT NOT NULL,
+    PRIMARY KEY (workflow_id, version, step_id)
+) STRICT;
+
+CREATE TABLE grant_right (
+    id TEXT PRIMARY KEY NOT NULL,
+    holder_kind TEXT NOT NULL,
+    holder_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    right_name TEXT NOT NULL,
+    definition_kind TEXT NOT NULL,
+    definition_id TEXT NOT NULL,
+    definition_version INTEGER NOT NULL,
+    revoked_at INTEGER,
+    FOREIGN KEY (definition_kind, definition_id, definition_version)
+        REFERENCES definition_version(target_kind, target_id, version)
+) STRICT;
+
+CREATE INDEX grant_by_holder ON grant_right(holder_kind, holder_id, target_kind, target_id, right_name);
+
+-- Sources and events
+
+CREATE TABLE source (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL,
+    cursor TEXT,
+    health TEXT NOT NULL DEFAULT 'unknown' CHECK (health IN ('unknown', 'checked', 'could_not_check')),
+    last_success INTEGER,
+    last_error TEXT,
+    configuration TEXT NOT NULL DEFAULT '{}'
+) STRICT;
+
+-- `occurred` is the sender's own text.
+CREATE TABLE event (
+    admission_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL REFERENCES source(id),
+    event_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    kind_version INTEGER NOT NULL CHECK (kind_version > 0),
+    occurred TEXT NOT NULL,
+    received INTEGER NOT NULL,
+    admission_sequence INTEGER NOT NULL UNIQUE CHECK (admission_sequence > 0),
+    content_hash TEXT NOT NULL CHECK (length(content_hash) > 0),
+    payload TEXT,
+    UNIQUE (source_id, event_id)
+) STRICT;
+
+-- Runs and their calls
+
+-- `finished_sequence` is the place in finish order: the purge and the outages read it.
+CREATE TABLE run (
+    id TEXT PRIMARY KEY NOT NULL,
+    event_admission_id INTEGER REFERENCES event(admission_id),
+    workflow_id TEXT NOT NULL REFERENCES workflow(id),
+    definition_kind TEXT NOT NULL DEFAULT 'workflow' CHECK (definition_kind = 'workflow'),
+    definition_version INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('held', 'queued', 'running', 'waiting', 'succeeded', 'failed', 'timed_out', 'stopped', 'cancelled')),
+    admission_sequence INTEGER NOT NULL CHECK (admission_sequence > 0),
+    claim_owner TEXT,
+    claim_generation INTEGER NOT NULL DEFAULT 0 CHECK (claim_generation >= 0),
+    claim_expiry INTEGER,
+    next_node TEXT,
+    iteration INTEGER NOT NULL DEFAULT 0 CHECK (iteration >= 0),
+    wait_reason TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
+    parent_run_id TEXT REFERENCES run(id),
+    remaining_allowance_ms INTEGER CHECK (remaining_allowance_ms >= 0),
+    failure_cause TEXT,
+    finished_sequence INTEGER,
+    finished_at INTEGER,
+    CHECK (state <> 'held' OR definition_version IS NULL),
+    CHECK (definition_version IS NOT NULL OR state IN ('held', 'stopped', 'cancelled')),
+    CHECK (remaining_allowance_ms IS NOT NULL OR state IN ('held', 'stopped', 'cancelled')),
+    CHECK ((claim_owner IS NULL) = (claim_expiry IS NULL)),
+    FOREIGN KEY (definition_kind, workflow_id, definition_version)
+        REFERENCES definition_version(target_kind, target_id, version),
+    UNIQUE (event_admission_id, workflow_id)
+) STRICT;
+
+CREATE INDEX run_by_claim_expiry ON run(claim_expiry) WHERE claim_expiry IS NOT NULL;
+
+CREATE INDEX run_by_finished_sequence ON run(finished_sequence) WHERE finished_sequence IS NOT NULL;
+
+CREATE INDEX run_by_state_admission ON run(state, admission_sequence);
+
+CREATE TABLE node_result (
+    run_id TEXT NOT NULL REFERENCES run(id),
+    node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL CHECK (iteration >= 0),
+    result TEXT,
+    model TEXT,
+    input_tokens INTEGER CHECK (input_tokens >= 0),
+    output_tokens INTEGER CHECK (output_tokens >= 0),
+    duration_ms INTEGER CHECK (duration_ms >= 0),
+    PRIMARY KEY (run_id, node_id, iteration)
+) STRICT;
+
+CREATE TABLE output (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES run(id),
+    workflow_id TEXT NOT NULL REFERENCES workflow(id),
+    name TEXT NOT NULL,
+    triggering_time INTEGER NOT NULL,
+    admission_sequence INTEGER NOT NULL CHECK (admission_sequence > 0),
+    schema_version INTEGER NOT NULL CHECK (schema_version > 0),
+    expires_at INTEGER,
+    value TEXT
+) STRICT;
+
+CREATE UNIQUE INDEX output_by_run_name ON output(run_id, name);
+
+CREATE INDEX output_latest ON output(workflow_id, name, triggering_time DESC, admission_sequence DESC);
+
+-- A named set a workflow keeps across runs and versions; `seq` evicts the oldest first.
+CREATE TABLE seen_key (
+    seq INTEGER PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    set_name TEXT NOT NULL,
+    key TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    UNIQUE (workflow_id, set_name, key)
+) STRICT;
+
+CREATE INDEX seen_key_order ON seen_key(workflow_id, set_name, seq);
+
+-- The deadline of a run parked by a schedule step.
+CREATE TABLE run_schedule (
+    run_id TEXT NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL,
+    due_ms INTEGER NOT NULL,
+    PRIMARY KEY (run_id, node_id, iteration)
+) STRICT;
+
+CREATE TABLE nested_call (
+    parent_run_id TEXT NOT NULL REFERENCES run(id),
+    step_id TEXT NOT NULL,
+    child_run_id TEXT NOT NULL UNIQUE REFERENCES run(id),
+    depth INTEGER NOT NULL CHECK (depth BETWEEN 1 AND 5),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (parent_run_id, step_id)
+) STRICT;
+
+-- One row per caller and request id, so a retried call never makes a second run.
+CREATE TABLE workflow_call (
+    caller_persona TEXT NOT NULL CHECK (length(caller_persona) > 0),
+    request_id TEXT NOT NULL CHECK (length(request_id) > 0),
+    run_id TEXT NOT NULL UNIQUE REFERENCES run(id),
+    arguments_hash TEXT NOT NULL CHECK (length(arguments_hash) > 0),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (caller_persona, request_id)
+) STRICT;
+
+-- 'unknown': the server may have done it and gave no usable answer; the step goes on.
+CREATE TABLE agent_call (
+    run_id TEXT NOT NULL REFERENCES run(id),
+    step_id TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    iteration INTEGER NOT NULL CHECK (iteration >= 0),
+    tool TEXT NOT NULL,
+    read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
+    dispatched_at INTEGER NOT NULL,
+    settled_at INTEGER,
+    outcome TEXT CHECK (outcome IN ('ok', 'error', 'denied', 'interrupted', 'unknown')),
+    CHECK ((settled_at IS NULL) = (outcome IS NULL)),
+    PRIMARY KEY (run_id, step_id, seq)
+) STRICT;
+
+-- A call that acts outside, of a run step or of a task session.
+CREATE TABLE effect (
+    id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL REFERENCES run(id),
+    node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL CHECK (iteration >= 0),
+    attempt INTEGER NOT NULL CHECK (attempt >= 0),
+    effect_class TEXT NOT NULL CHECK (effect_class IN ('read', 'idempotent', 'non_idempotent')),
+    state TEXT NOT NULL CHECK (state IN ('intent', 'dispatching', 'sent', 'failed', 'refused', 'unknown')),
+    incident_task_id TEXT UNIQUE,
+    outcome TEXT
+) STRICT;
+
+CREATE UNIQUE INDEX effect_run_key ON effect(run_id, node_id, iteration, attempt);
+
+-- Retention
+
+-- The run row stays: this mark says "erased" rather than a run that wrote nothing.
+CREATE TABLE run_erasure (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES run(id),
+    erased_at INTEGER NOT NULL
+) STRICT;
+
+-- The end the purge counts from when the run recorded none.
+CREATE TABLE run_end_seen (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES run(id),
+    seen_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE retention_pass (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    running_runs INTEGER NOT NULL DEFAULT 0 CHECK (running_runs >= 0),
+    finished_at INTEGER,
+    runs INTEGER CHECK (runs >= 0),
+    CHECK ((finished_at IS NULL) = (runs IS NULL))
+) STRICT;
+
+-- What Bosco prepared for the owner (proposals.rs): the thing exists only once he accepts it.
+CREATE TABLE proposal (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('persona','workflow','app','source','mcp_server',
+                                     'outside_agent','scheduled_task','setting')),
+  target TEXT,
+  persona TEXT,
+  conversation TEXT,
+  summary TEXT NOT NULL,
+  content TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','accepted','refused','replaced','withdrawn'))
+) STRICT;
+CREATE UNIQUE INDEX proposal_open ON proposal(kind, target) WHERE state='open';
+
+-- Questions: authorization requests
+
+-- About one step iteration of a run; answered once.
+CREATE TABLE run_question (
+    id TEXT PRIMARY KEY NOT NULL,
+    request_id TEXT NOT NULL UNIQUE,
+    run_id TEXT NOT NULL REFERENCES run(id),
+    node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL CHECK (iteration >= 0),
+    binding TEXT NOT NULL CHECK (length(binding) = 64 AND binding NOT GLOB '*[^0-9a-f]*'),
+    request TEXT NOT NULL,
+    options TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'refused', 'ignored', 'expired', 'withdrawn')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
+    answered_at INTEGER,
+    answer TEXT,
+    client TEXT CHECK (client IN ('telegram', 'web')),
+    CHECK ((state IN ('approved', 'refused', 'ignored')) = (answered_at IS NOT NULL)),
+    CHECK ((answered_at IS NULL) = (client IS NULL)),
+    CHECK ((state = 'approved') = (answer IS NOT NULL)),
+    CHECK (answered_at IS NULL OR answered_at < expires_at)
+) STRICT;
+
+CREATE INDEX run_question_pending_by_expiry ON run_question(expires_at) WHERE state = 'pending';
+
+CREATE UNIQUE INDEX run_question_pending_step ON run_question(run_id, node_id, iteration)
+    WHERE state = 'pending';
+
+CREATE TABLE run_question_withdrawal (
+    question_id TEXT PRIMARY KEY NOT NULL REFERENCES run_question(id),
+    reason TEXT NOT NULL CHECK (reason = 'run_cancelled')
+) STRICT;
+
+CREATE TRIGGER run_question_withdrawal_of_withdrawn BEFORE INSERT ON run_question_withdrawal
+WHEN (SELECT state FROM run_question WHERE id = NEW.question_id) IS NOT 'withdrawn'
+BEGIN
+    SELECT RAISE(ABORT, 'only a withdrawn question has a withdrawal reason');
+END;
+
+-- Tasks and their automatic start
+
+CREATE TABLE task (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'incident')),
+    category TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('todo', 'running', 'waiting', 'blocked', 'done', 'failure', 'cancelled')),
+    assignee_kind TEXT NOT NULL CHECK (assignee_kind IN ('owner', 'persona')),
+    assignee_id TEXT,
+    creator_kind TEXT NOT NULL CHECK (creator_kind IN ('owner', 'persona', 'workflow', 'watchdog', 'effect_recovery', 'workflow_failure')),
+    creator_id TEXT,
+    due_at INTEGER,
+    data TEXT,
+    source_label TEXT,
+    result TEXT,
+    evidence TEXT NOT NULL,
+    waiting_for TEXT,
+    block_reason TEXT,
+    lock_owner TEXT,
+    lock_expiry INTEGER,
+    last_lock_generation INTEGER NOT NULL DEFAULT 0 CHECK (last_lock_generation >= 0),
+    ever_terminal INTEGER NOT NULL DEFAULT 0 CHECK (ever_terminal IN (0, 1)),
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    interrupted_task_id TEXT REFERENCES task(id),
+    interrupted_generation INTEGER CHECK (interrupted_generation > 0),
+    CHECK ((assignee_kind = 'persona') = (assignee_id IS NOT NULL)),
+    CHECK ((lock_owner IS NULL) = (lock_expiry IS NULL)),
+    CHECK (state NOT IN ('done', 'failure', 'cancelled') OR ever_terminal = 1),
+    CHECK (lock_owner IS NULL OR (state = 'running' AND last_lock_generation > 0)),
+    CHECK ((kind = 'incident') = (creator_kind IN ('watchdog', 'effect_recovery', 'workflow_failure'))),
+    CHECK ((creator_kind IN ('persona', 'workflow')) = (creator_id IS NOT NULL)),
+    CHECK ((interrupted_task_id IS NULL) = (interrupted_generation IS NULL)),
+    CHECK (creator_kind <> 'watchdog' OR interrupted_task_id IS NOT NULL),
+    CHECK (interrupted_task_id IS NULL OR (kind = 'incident' AND creator_kind = 'watchdog' AND interrupted_task_id <> id))
+) STRICT;
+
+CREATE UNIQUE INDEX task_interruption_incident ON task(interrupted_task_id, interrupted_generation)
+WHERE interrupted_task_id IS NOT NULL;
+
+CREATE TRIGGER task_monotonic_fields BEFORE UPDATE ON task
+WHEN NEW.ever_terminal < OLD.ever_terminal OR NEW.last_lock_generation < OLD.last_lock_generation OR NEW.revision < OLD.revision
+BEGIN SELECT RAISE(ABORT, 'task monotonic fields cannot decrease'); END;
+
+-- Held until each `depends_on` task is done.
+CREATE TABLE task_dependency (
+    task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+    depends_on TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+    PRIMARY KEY (task_id, depends_on),
+    CHECK (task_id <> depends_on)
+) STRICT;
+
+CREATE INDEX task_dependency_depends_on ON task_dependency(depends_on, task_id);
+
+CREATE TABLE task_auto_start (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id)
+) STRICT;
+
+-- Title and description come from outside text: shown quoted, never read as instructions.
+CREATE TABLE task_external_text (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id)
+) STRICT;
+
+-- The result goes to the owner on Telegram when the task is done.
+CREATE TABLE task_result_request (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id)
+) STRICT;
+
+-- Given to an outside agent: never started again, and one running task per agent.
+CREATE TABLE task_agent (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES task(id),
+    agent_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    mode_wanted TEXT NOT NULL,
+    mode_real TEXT,
+    version TEXT
+) STRICT;
+
+CREATE TABLE waiting_task_key (
+    task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (task_id, key)
+) STRICT;
+
+CREATE INDEX waiting_task_key_lookup ON waiting_task_key(key, value, task_id);
+
+CREATE TABLE delegation_attempt (
+    task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    persona TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    outcome TEXT CHECK (outcome IN ('completed', 'stopped', 'outcome_unknown')),
+    CHECK ((ended_at IS NULL) = (outcome IS NULL)),
+    PRIMARY KEY (task_id, generation)
+) STRICT;
+
+-- Tells, after a crash, a call that settled or only read from one whose effect is in doubt.
+CREATE TABLE delegation_attempt_call (
+    task_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    call_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
+    dispatched_at INTEGER NOT NULL,
+    settled_at INTEGER,
+    outcome TEXT CHECK (outcome IN ('ok', 'error', 'interrupted', 'not_started')),
+    PRIMARY KEY (task_id, generation, seq),
+    FOREIGN KEY (task_id, generation) REFERENCES delegation_attempt(task_id, generation) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE dispatcher_usage (
+    persona_id TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    deliveries INTEGER NOT NULL CHECK (deliveries >= 0),
+    PRIMARY KEY(persona_id, bucket)
+) STRICT;
+
+-- Reminders and scheduled tasks
+
+-- A passive reminder: it runs nothing and wakes no model.
+CREATE TABLE reminder (
+    id TEXT PRIMARY KEY NOT NULL,
+    label TEXT NOT NULL,
+    creator_kind TEXT NOT NULL CHECK (creator_kind IN ('owner', 'persona')),
+    creator_id TEXT,
+    conversation TEXT,
+    interval_ms INTEGER CHECK (interval_ms IS NULL OR interval_ms >= 60000),
+    next_due INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('active', 'done', 'cancelled')),
+    created_at INTEGER NOT NULL,
+    CHECK ((creator_kind = 'persona') = (creator_id IS NOT NULL)),
+    CHECK ((state = 'active') = (next_due IS NOT NULL))
+) STRICT;
+
+CREATE INDEX reminder_due ON reminder(next_due) WHERE state = 'active';
+
+-- A further firing of an unread firing counts in it.
+CREATE TABLE reminder_firing (
+    id INTEGER PRIMARY KEY,
+    reminder_id TEXT NOT NULL REFERENCES reminder(id),
+    due_at INTEGER NOT NULL,
+    fired_at INTEGER NOT NULL,
+    occurrences INTEGER NOT NULL CHECK (occurrences >= 1),
+    acknowledged_at INTEGER
+) STRICT;
+
+CREATE UNIQUE INDEX reminder_firing_unread ON reminder_firing(reminder_id) WHERE acknowledged_at IS NULL;
+
+-- A firing due while `last_task_id` still runs is skipped; missed ones make one.
+CREATE TABLE scheduled_task (
+    id TEXT PRIMARY KEY NOT NULL,
+    persona TEXT NOT NULL,
+    title TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    interval_ms INTEGER CHECK (interval_ms IS NULL OR interval_ms >= 60000),
+    next_due INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('active', 'done', 'stopped')),
+    created_at INTEGER NOT NULL,
+    last_task_id TEXT REFERENCES task(id),
+    last_fired_at INTEGER,
+    CHECK ((state = 'active') = (next_due IS NOT NULL)),
+    CHECK ((last_task_id IS NULL) = (last_fired_at IS NULL))
+) STRICT;
+
+CREATE INDEX scheduled_task_due ON scheduled_task(next_due) WHERE state = 'active';
+
+-- `cron` and `zone` keep the hour across clock changes. No foreign key: a removed display leaves
+-- its stopped scheduled task listed.
+CREATE TABLE scheduled_task_display (
+    scheduled_task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_task(id),
+    display_id TEXT NOT NULL,
+    cron TEXT NOT NULL,
+    zone TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX scheduled_task_display_of ON scheduled_task_display(display_id);
+
+CREATE TABLE app_trigger (
+    scheduled_task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_task(id),
+    app_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    cron TEXT NOT NULL,
+    paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
+    UNIQUE (app_id, name)
+) STRICT;
+
+-- Apps
+
+-- A removed one keeps its row and versions. `checked_with`: the build whose tests last passed.
+CREATE TABLE app (
+    id TEXT PRIMARY KEY NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('enabled', 'suspended', 'removed')),
+    definition_kind TEXT NOT NULL DEFAULT 'app' CHECK (definition_kind = 'app'),
+    active_version INTEGER NOT NULL,
+    reason TEXT,
+    checked_with TEXT,
+    -- A removal the owner accepted with its data erased: the host may still have to erase it.
+    erase INTEGER NOT NULL DEFAULT 0 CHECK (erase IN (0, 1)),
+    CHECK ((state = 'suspended') = (reason IS NOT NULL)),
+    FOREIGN KEY (definition_kind, id, active_version)
+        REFERENCES definition_version(target_kind, target_id, version)
+) STRICT;
+
+CREATE TABLE app_file (
+    sha256 TEXT PRIMARY KEY NOT NULL CHECK (length(sha256) = 64),
+    text TEXT NOT NULL
+) STRICT;
+
+-- What a button sends outside, written before it leaves so the same press never acts twice.
+-- 'sent': it left and no answer was recorded.
+CREATE TABLE app_action (
+    n INTEGER PRIMARY KEY,
+    app_id TEXT NOT NULL,
+    call TEXT NOT NULL,
+    what TEXT NOT NULL,
+    target TEXT NOT NULL,
+    -- Everything that was about to leave, as JSON; emptied on older records.
+    content TEXT NOT NULL,
+    -- 'sent': it left and no answer was recorded, so nobody knows what came of it.
+    state TEXT NOT NULL CHECK (state IN ('sent', 'done', 'error')),
+    -- The HTTP status an address answered with; beside 'sent', a redirection.
+    status INTEGER,
+    at INTEGER NOT NULL,
+    UNIQUE (app_id, call)
+) STRICT;
+
+-- A send the owner is asked about. `press` is the host's own: what he reads and what runs again.
+-- Settled once answered or ended, and kept until it expires: a second answer is told what became of
+-- the press.
+CREATE TABLE app_question (
+    id TEXT PRIMARY KEY NOT NULL,
+    app_id TEXT NOT NULL,
+    call TEXT NOT NULL,
+    -- The digest of what was pressed: the same button pressed again asks one question.
+    what TEXT NOT NULL,
+    press TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    settled INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (app_id, what)
+) STRICT;
+
+-- The owner's "do not ask again": one button, one declared target, one version.
+CREATE TABLE app_waiver (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    button TEXT NOT NULL,
+    target TEXT NOT NULL,
+    declaration TEXT NOT NULL,
+    title TEXT NOT NULL,
+    label TEXT NOT NULL,
+    granted_at INTEGER NOT NULL,
+    UNIQUE (app_id, version, button, target, declaration)
+) STRICT;
+
+-- Sent on Telegram at most once: 'sending' is written before the request leaves.
+CREATE TABLE app_message (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    app_id TEXT NOT NULL,
+    app_title TEXT NOT NULL,
+    trigger_name TEXT NOT NULL,
+    -- The version whose trigger wrote it: once another serves, it is not sent.
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    occurrences INTEGER NOT NULL DEFAULT 1,
+    acknowledged_at INTEGER,
+    telegram TEXT NOT NULL DEFAULT 'waiting' CHECK (telegram IN
+        ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored'))
+) STRICT;
+
+CREATE UNIQUE INDEX app_message_unread ON app_message(app_id, trigger_name)
+    WHERE acknowledged_at IS NULL;
+
+CREATE TABLE app_silenced (
+    app_id TEXT PRIMARY KEY NOT NULL
+) STRICT;
+
+-- Settings and what the owner keeps
+
+CREATE TABLE setting (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 0)
+) STRICT;
+
+CREATE TABLE change_log (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    projection TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE kv_entry (
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    size INTEGER NOT NULL CHECK (size >= 0),
+    value TEXT NOT NULL,
+    PRIMARY KEY (owner_kind, owner_id, key)
+) STRICT;
+
+-- `recipe` makes a new answer; a failed refresh leaves `answer` and says why.
+CREATE TABLE kept_display (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    place TEXT NOT NULL CHECK (place IN ('today', 'page')),
+    mode TEXT NOT NULL CHECK (mode IN ('as_is', 'recomputed', 'asked')),
+    answer TEXT NOT NULL CHECK (json_valid(answer)),
+    recipe TEXT CHECK (recipe IS NULL OR json_valid(recipe)),
+    persona TEXT NOT NULL,
+    conversation TEXT NOT NULL,
+    call TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    read_at INTEGER NOT NULL,
+    failed_at INTEGER,
+    failure TEXT,
+    CHECK ((mode = 'as_is') = (recipe IS NULL)),
+    CHECK ((failed_at IS NULL) = (failure IS NULL))
+) STRICT;
+
+INSERT INTO retention_pass (singleton) VALUES (1);

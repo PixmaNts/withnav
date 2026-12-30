@@ -1,0 +1,28 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { boscoSessionClient } from "./conversation-client"
+
+const words = "Ce persona n’utilise que a/one. Avec b/two, cet autre modèle lira la conversation."
+const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+const refused = () => answer(409, { code: "other_reader", status: 409, title: "Conflict", errors: [{ code: "other_reader", path: "/model", message: words }] })
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe("« N’utiliser que ce modèle »", () => {
+  it("sends another model only once he confirmed it", async () => {
+    for (const yes of [false, true]) {
+      const sent: string[] = []
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(String(init.body))
+        return sent.length === 1 ? refused() : answer(200, { ok: true })
+      }))
+      const confirm = vi.fn(async (_words: string) => yes)
+      const client = boscoSessionClient("budget", undefined, undefined, undefined, confirm)
+      const chosen = client.selectModel("s1", "b/two")
+      if (yes) await chosen
+      else await expect(chosen).rejects.toThrow("Le modèle n’a pas été changé.")
+      expect(confirm).toHaveBeenCalledWith(words)
+      expect(sent.map((body) => JSON.parse(body))).toEqual(yes ? [{ model: "b/two" }, { model: "b/two", other_reader_confirmed: true }] : [{ model: "b/two" }])
+    }
+  })
+})
+

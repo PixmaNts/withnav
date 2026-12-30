@@ -1,10 +1,14 @@
 # Sauvegarder, restaurer, mettre à jour
 
+Des copies chaque nuit, un retour en arrière possible, des mises à jour que vous déclenchez.
+
+**Avant la version 1.0.0, les données d’un format ne passent pas à un autre.** Une sauvegarde ne se restaure qu’avec une version du même format. **La 0.16.1 ne lit ni les données ni les sauvegardes de la 0.16.0** : voir [De 0.16.0 à 0.16.1](#de-0160-à-0161).
+
 ## Sauvegarder
 
 Bosco se sauvegarde seul chaque nuit à 3 h et garde les 7 dernières copies. Si la machine était éteinte, il le fait environ une minute après son retour. Tout est dans « Administration », « Réglages », « Sauvegardes ».
 
-« Sauvegarder maintenant » en fait une tout de suite. Seules les copies automatiques sont effacées avec le temps.
+« Sauvegarder maintenant » en fait une tout de suite. Seules les copies automatiques sont effacées avec le temps. L’heure et le nombre gardé se règlent au même endroit.
 
 **Ces copies sont sur le même disque que Bosco.** Copiez-les ailleurs vous-même, par exemple :
 
@@ -19,6 +23,8 @@ Gardez trois choses en tête :
 - Elle ne contient pas la clé du coffre, `~/.config/bosco/vault.key`. Gardez ce fichier à part. Sans lui, vos secrets sont illisibles.
 
 ## Restaurer sur la même machine
+
+Une copie marquée « faite par une autre version, ne se restaure qu’avec elle » demande cette version-là.
 
 1. Arrêtez Bosco et mettez le dossier actuel de côté :
 
@@ -85,7 +91,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
    ```sh
    mkdir ~/bosco-restore
-   tar -xzf ~/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
+   tar -xzf ~/bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
    ~/bosco-restore/bosco restore CHEMIN --home ~/bosco-home
    ```
 
@@ -97,26 +103,70 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 5. Avant l’étape 7, qui démarre Bosco, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
-6. Finissez l’installation, puis [appairez votre navigateur](devices.md#le-premier-navigateur) : la restauration a déconnecté tous les appareils.
+6. Finissez l’installation, puis [appairez votre navigateur](first-start.md#1-ouvrir-la-page) : la restauration a déconnecté tous les appareils.
 7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 6 et 7 ci-dessus.
 
 ## Mettre à jour
 
-1. Ouvrez « Administration », puis « Mises à jour ».
-2. Lisez les nouveautés.
-3. Faites une [sauvegarde](#sauvegarder) : une ancienne version ne peut pas ouvrir une base qu’une nouvelle a mise à jour.
-4. Cliquez sur le bouton « Installer » suivi du numéro de version.
+Bosco ne se met pas à jour tout seul : vous remplacez le programme. Avec NixOS, [suivez la page NixOS](nixos.md#mettre-à-jour).
 
-Bosco vérifie la signature, redémarre et recharge la page. Si la nouvelle version ne répond pas, il remet l’ancienne.
+1. Lisez les nouveautés sur la [page des versions](https://github.com/PixmaNts/withnav/releases).
+2. Faites une [sauvegarde](#sauvegarder).
+3. Téléchargez la nouvelle version et vérifiez sa signature. Remplacez `NOUVELLE_VERSION` par son numéro, celui du titre de la publication, et réglez `ARCH` sur votre machine :
 
-Si la machine a perdu le courant pendant l’installation et que Bosco ne démarre plus, remettez l’ancienne version vous-même. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :
+   ```sh
+   cd ~
+   VERSION=NOUVELLE_VERSION
+   ARCH=x86_64    # ou aarch64
+   ARCHIVE=bosco-$VERSION-$ARCH-unknown-linux-musl.tar.gz
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE.minisig
+   minisign -Vm $ARCHIVE -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+   ```
+
+   Si la vérification échoue, n’installez pas cette archive.
+
+4. Dans le même terminal, dépliez-la à côté de l’ancienne, changez le lien et redémarrez :
+
+   ```sh
+   mkdir -p ~/bosco-home/bin/$VERSION
+   tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+   ln -sfn $VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+   ```
+
+Si la nouvelle version ne démarre pas, remettez l’ancienne. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :
 
 ```sh
 ln -sfn ANCIENNE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
 
-Si l’ancienne version refuse la base, parce que la nouvelle l’a déjà mise à jour, [restaurez](#restaurer-sur-la-même-machine) une sauvegarde faite avant l’installation. Ce qui s’est passé depuis est perdu.
+**Si la nouvelle version garde ses données autrement**, elle refuse de démarrer, sans toucher à la base, et le journal le dit, en anglais (`comes from another version of Bosco`). Rien n’est converti ni effacé. Remettez l’ancienne version, ou partez d’un dossier vide, comme ci-dessous.
 
-La page cherche une nouvelle version une fois par jour et n’installe jamais rien sans vous. Les mises à jour ne sont proposées que si Bosco tourne comme [service](install.md#4-préparer-le-service).
+### De 0.16.0 à 0.16.1
 
-Suite : [limites connues](known-limits.md).
+**La 0.16.1 refuse les données et les sauvegardes de la 0.16.0, et les laisse telles quelles.** Il lui faut un nouveau dossier de données et un nouveau dossier de configuration : conversations, tâches, workflows, personas, modèles, clés et secrets sont à refaire. La page « Mises à jour » de la 0.16.0 ne peut pas s’en charger : la 0.16.1 ne démarre pas, et la 0.16.0 revient.
+
+Après l’étape 3 ci-dessus, faites ceci dans le même terminal, à la place de l’étape 4 :
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.0
+mkdir -m 700 ~/bosco-home
+mkdir -p ~/bosco-home/bin/$VERSION
+tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+ln -s $VERSION ~/bosco-home/bin/current
+systemctl --user start bosco
+```
+
+Le service, son jeton et la clé du coffre sont hors de ce dossier : ils restent. Ensuite, [ouvrez la page et connectez un modèle](first-start.md).
+
+Gardez `~/bosco-0.16.0` : seule la 0.16.0 le lit, et ses sauvegardes aussi. Pour y revenir :
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.1
+mv -T ~/bosco-0.16.0 ~/bosco-home
+systemctl --user start bosco
+```
+
+Suite : [dépannage et limites](troubleshooting.md).

@@ -19,7 +19,7 @@ sys.path.insert(0, str(SITE.parent / "acceptance"))
 from harness.browser import drive  # noqa: E402
 from harness.fakes import Call, Model  # noqa: E402
 from harness.report import Report, Stop  # noqa: E402
-from harness.world import Assistant, World, write_config  # noqa: E402
+from harness.world import Bosco, World, write_config  # noqa: E402
 
 OUT = SITE / "assets" / "img"
 
@@ -54,8 +54,8 @@ def run(report, world):
     # The owner asked for each proposal, so no permission card stands before the workflow's card.
     model.permission = "requested"
     env = write_config(world.folder / "home", model)
-    assistant = Assistant(world, "home", env).start().pair()
-    assistant.grant("shopper", auto_tasks=True)
+    bosco = Bosco(world, "home", env).start().pair()
+    bosco.grant("shopper", auto_tasks=True)
 
     def add(title, category, days, description="", assignee="owner"):
         due = datetime.now(timezone.utc) + timedelta(days=days, hours=1)
@@ -66,15 +66,15 @@ def run(report, world):
             "assignee": assignee,
             "due_at": due.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        assistant.request("POST", "tasks", body)
-        return next(t for t in assistant.items("tasks?limit=200") if t["title"] == title)
+        bosco.request("POST", "tasks", body)
+        return next(t for t in bosco.items("tasks?limit=200") if t["title"] == title)
 
     def propose(sentence, definition, then="C’est prêt : il reste à activer la carte."):
         model.replies[sentence] = Call(
             "workflow_propose", {"definition": json.dumps(definition)}, then
         )
-        _, results = assistant.say("coordinator", sentence)
-        cards = assistant.items("cards?state=pending")
+        _, results = bosco.say("coordinator", sentence)
+        cards = bosco.items("cards?state=pending")
         card = next(
             (c for c in cards if (c.get("change") or {}).get("target_id") == definition["id"]), None
         )
@@ -83,7 +83,7 @@ def run(report, world):
 
     def finish(task):
         match = {"If-Match": f'"{task["revision"]}"'}
-        assistant.open("POST", f"tasks/{task['id']}/done", headers=match).close()
+        bosco.open("POST", f"tasks/{task['id']}/done", headers=match).close()
 
     plumber = add(
         "Payer la facture du plombier",
@@ -124,17 +124,17 @@ def run(report, world):
         (receipt, "Quand j’ai payé le plombier, rappelle-moi de classer le justificatif."),
         (verify, "Après la copie de la sauvegarde, vérifie sa taille avec moi."),
     ]:
-        assistant.approve(propose(sentence, definition))
+        bosco.approve(propose(sentence, definition))
     finish(plumber)
     finish(backup)
     report.wait(
         "both workflows ran, and the second one asks",
-        lambda: assistant.items("cards?state=pending"),
+        lambda: bosco.items("cards?state=pending"),
         seconds=60,
     )
     report.wait(
         "Shopper finished its task",
-        lambda: assistant.items("tasks?limit=200"),
+        lambda: bosco.items("tasks?limit=200"),
         lambda tasks: any(t["assignee"] != "owner" and t["state"] == "done" for t in tasks),
         seconds=60,
     )
@@ -145,8 +145,8 @@ def run(report, world):
             world,
             "pictures",
             "the pictures are taken",
-            link=assistant.pairing_link(),
-            url=assistant.url,
+            link=bosco.pairing_link(),
+            url=bosco.url,
             out=str(OUT),
             names=names,
             **inputs,
@@ -163,7 +163,7 @@ def run(report, world):
         [create("Arroser les plantes", "maison")],
     )
     propose(sentence, plants, "Voici la carte. Rien ne démarre tant que vous ne l’activez pas.")
-    conversations = assistant.get("personas/coordinator/conversations")
+    conversations = bosco.get("personas/coordinator/conversations")
     take(["card"], conversation=conversations["sessions"][0]["id"])
 
     report.equal("the fakes got only expected requests", world.unexpected(), [])

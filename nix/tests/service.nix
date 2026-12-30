@@ -112,7 +112,7 @@
       def with_curl(options, route):
           return machine.succeed(
               f"curl -sS -o /tmp/answer -w '%{{http_code}}' {options} "
-              f"-H 'Origin: {URL}' -H 'X-Assistant-Request: 1' {URL}/api/v1/{route}"
+              f"-H 'Origin: {URL}' -H 'X-Bosco-Request: 1' {URL}/api/v1/{route}"
           )
 
 
@@ -147,12 +147,8 @@
           t.assertIn("unlocked", machine.succeed("bosco vault status"))
           machine.fail(f"grep -raq zq-secret-value {HOME}/config")
 
-      with subtest("a build of Nix offers no update"):
-          t.assertEqual(with_curl("-b /root/jar", "admin/update"), "200")
-          update = json.loads(machine.succeed("cat /tmp/answer"))
-          t.assertEqual(update["channel"]["reason"], "nix_package")
-          t.assertEqual(update["current"], "${program.version}")
-          t.assertFalse(update["available"])
+      with subtest("a build of Nix says the version it was made from"):
+          t.assertEqual(health()["version"], "${program.version}")
 
       with subtest("a persona's shell does its work, and no more"):
           machine.succeed("systemctl stop bosco")
@@ -171,7 +167,7 @@
               {
                   "user": "bosco",
                   "home": HOME,
-                  "root": f"{HOME}/personas/coordinator",
+                  "root": f"{HOME}/personas/bosco",
                   "own_file": "yes",
                   "shared_folder": "yes",
                   "rest_of_home": "no",
@@ -219,7 +215,7 @@
           listening()
           t.assertEqual(len(call("GET", "admin/backups")["backups"]), 1)
 
-      with subtest("an older version refuses the database of a newer one and leaves it alone"):
+      with subtest("the database of another version is refused and left alone"):
           engine = f"runuser -u bosco -- sqlite3 {HOME}/data/engine.db"
           machine.succeed("systemctl stop bosco")
           version = machine.succeed(f"{engine} 'PRAGMA user_version'").strip()
@@ -228,7 +224,7 @@
           kept = machine.succeed(f"{engine} .dump | sha256sum")
           machine.execute("systemctl start bosco")
           machine.wait_until_succeeds(
-              "journalctl -u bosco | grep 'database version 9999 is newer than supported'", timeout=30
+              "journalctl -u bosco | grep 'comes from another version of Bosco (schema 9999'", timeout=30
           )
           machine.fail(f"curl -sf {URL}/api/v1/health")
           machine.succeed("systemctl stop bosco")

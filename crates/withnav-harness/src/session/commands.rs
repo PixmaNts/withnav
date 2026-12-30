@@ -243,8 +243,7 @@ impl CommandOutcome {
                     other => other.to_string(),
                 };
                 format!(
-                    "alias {} (model {}, window {} tokens, from {})",
-                    text("alias"),
+                    "model {} (window {} tokens, from {})",
                     text("model"),
                     text("window"),
                     text("window_source")
@@ -378,5 +377,24 @@ mod tests {
         assert_eq!(route_line("hello"), Routed::Message("hello".into()));
         assert_eq!(route_line("/"), Routed::Message("/".into()));
         assert_eq!(route_line("/ x"), Routed::Message("/ x".into()));
+    }
+
+    #[test]
+    fn model_outcome_reads_the_model_the_window_and_its_source() {
+        let outcome = CommandOutcome {
+            operation_id: Ulid::nil(),
+            name: "model".into(),
+            ok: true,
+            data: Some(serde_json::json!({
+                "model": "mock/mock-model",
+                "window": 128000,
+                "window_source": "config",
+            })),
+            error: None,
+        };
+        assert_eq!(
+            outcome.render_text(),
+            "model mock/mock-model (window 128000 tokens, from config)"
+        );
     }
 }

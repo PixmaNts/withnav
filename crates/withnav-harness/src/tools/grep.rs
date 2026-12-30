@@ -183,7 +183,23 @@ async fn rg_search_command(
     cancel: &CancellationToken,
     command: &mut tokio::process::Command,
 ) -> Result<ToolResult, ToolError> {
+    rg_search_command_with_hook(pattern, root, cancel, command, std::sync::Arc::new(|| {})).await
+}
+
+async fn rg_search_command_with_hook(
+    pattern: &str,
+    root: &Path,
+    cancel: &CancellationToken,
+    command: &mut tokio::process::Command,
+    count_hook: std::sync::Arc<dyn Fn() + Send + Sync>,
+) -> Result<ToolResult, ToolError> {
     compile_pattern(pattern)?;
+    // The count walks the tree independently of the search, so start it now and wait for both
+    // together at the end: the caller waits for the longer of the two instead of their sum. It
+    // keeps one thread: past its entry limit, several count another part of the tree at each call
+    // (25 to 76 sensitive files for one search repeated 9 times, 2026-12-26), so the same search
+    // would read as a new result, and beside rg they save no time.
+    let pending = start_count(root, cancel, Limits::default(), count_hook);
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -256,9 +272,10 @@ async fn rg_search_command(
     }
     matches.truncate(MAX_MATCHES);
     let text = matches.join("\n");
-    count_after_rg(text, partial, root.to_path_buf(), cancel, Limits::default()).await
+    finish_count(pending, text, partial, cancel).await
 }
 
+#[cfg(test)]
 async fn count_after_rg(
     text: String,
     partial: Option<&str>,
@@ -277,22 +294,46 @@ async fn count_after_rg(
     .await
 }
 
-async fn count_after_rg_with(
-    text: String,
-    partial: Option<&str>,
-    root: PathBuf,
+/// A sensitive-file count walking in its own blocking task; dropping it cancels the walk.
+struct PendingCount {
+    _guard: tokio_util::sync::DropGuard,
+    task: tokio::task::JoinHandle<(usize, bool, usize)>,
+    limits: Limits,
+}
+
+fn start_count(
+    root: &Path,
     cancel: &CancellationToken,
     limits: Limits,
     hook: std::sync::Arc<dyn Fn() + Send + Sync>,
-) -> Result<ToolResult, ToolError> {
+) -> PendingCount {
     let token = cancel.child_token();
-    let _count_guard = token.clone().drop_guard();
-    let counted = tokio::task::spawn_blocking(move || {
+    let guard = token.clone().drop_guard();
+    let root = root.to_path_buf();
+    let task = tokio::task::spawn_blocking(move || {
         count_sensitive_with(&root, &token, limits, hook.as_ref())
     });
+    PendingCount {
+        _guard: guard,
+        task,
+        limits,
+    }
+}
+
+async fn finish_count(
+    pending: PendingCount,
+    text: String,
+    partial: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<ToolResult, ToolError> {
+    let PendingCount {
+        _guard,
+        mut task,
+        limits,
+    } = pending;
     let count = tokio::select! { biased;
         _ = cancel.cancelled() => return Ok(ToolResult::interrupted()),
-        counted = tokio::time::timeout(limits.duration + Duration::from_millis(500), counted) => counted,
+        counted = tokio::time::timeout(limits.duration + Duration::from_millis(500), &mut task) => counted,
     };
     let (skipped, complete, visited) = match count {
         Ok(Ok(count)) => count,
@@ -307,6 +348,19 @@ async fn count_after_rg_with(
         result.output.push_str("\n[sensitive count incomplete]");
     }
     Ok(result)
+}
+
+#[cfg(test)]
+async fn count_after_rg_with(
+    text: String,
+    partial: Option<&str>,
+    root: PathBuf,
+    cancel: &CancellationToken,
+    limits: Limits,
+    hook: std::sync::Arc<dyn Fn() + Send + Sync>,
+) -> Result<ToolResult, ToolError> {
+    let pending = start_count(&root, cancel, limits, hook);
+    finish_count(pending, text, partial, cancel).await
 }
 
 fn builder(root: &Path, hidden: bool, depth: usize) -> ignore::WalkBuilder {
@@ -573,6 +627,65 @@ mod tests {
                 .count(),
             MAX_MATCHES
         );
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn sensitive_count_runs_while_the_search_is_still_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("f.txt"), "x\n").unwrap();
+        let gate = tmp.path().join("gate");
+        let script = format!(
+            "echo f.txt:1:x; while [ ! -f '{}' ]; do sleep 0.05; done",
+            gate.display()
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx = std::sync::Mutex::new(Some(tx));
+        let hook: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        });
+        let root = tmp.path().to_path_buf();
+        let cancel = CancellationToken::new();
+        let search = tokio::spawn(async move {
+            let mut command = tokio::process::Command::new("sh");
+            command.kill_on_drop(true).arg("-c").arg(script);
+            rg_search_command_with_hook("x", &root, &cancel, &mut command, hook).await
+        });
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("the count did not start before the search finished")
+            .expect("count hook channel closed");
+        std::fs::write(&gate, "go").unwrap();
+        let result = search.await.unwrap().unwrap();
+        assert!(result.output.contains("f.txt:1:x"), "{:?}", result.output);
+    }
+
+    // Given a tree larger than the count's entry limit, with a sensitive file in each directory
+    // When the same count runs again and again
+    // Then it reports the same numbers each time
+    #[test]
+    fn a_count_cut_at_its_entry_limit_is_the_same_at_each_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in 0..40 {
+            let dir = tmp.path().join(format!("d{dir}"));
+            std::fs::create_dir(&dir).unwrap();
+            for file in 0..6 {
+                std::fs::write(dir.join(format!("{file}.txt")), "").unwrap();
+            }
+            std::fs::write(dir.join("a.key"), "").unwrap();
+        }
+        let limits = Limits {
+            entries: 120,
+            ..Default::default()
+        };
+        let count = || count_sensitive_with(tmp.path(), &CancellationToken::new(), limits, &|| {});
+        let first = count();
+        assert!(!first.1, "the limit cut the count");
+        for _ in 0..50 {
+            assert_eq!(count(), first);
+        }
     }
 
     #[tokio::test]

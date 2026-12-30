@@ -1,0 +1,460 @@
+//! Bosco process: the shared session service started over Bosco's directories
+//! and composition, a health report, and one question answered in a session.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
+use withnav_harness::bus::event::ROOT_ACTOR_ID;
+use withnav_harness::provider::openai::ClientCache;
+use withnav_harness::session::{Service, SessionId};
+
+use crate::dirs::BoscoDirs;
+use crate::profile;
+
+/// The source the owner's own words carry: the terminal, as WithNav's `nav run`.
+const OWNER_SOURCE: &str = "user:cli";
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    #[error(transparent)]
+    Dirs(#[from] crate::dirs::DirsError),
+    #[error(transparent)]
+    Definition(#[from] crate::personas::DefinitionError),
+    #[error(transparent)]
+    PersonaMcp(#[from] crate::persona_mcp::ConfigError),
+    #[error(transparent)]
+    Service(#[from] withnav_harness::error::ServerError),
+    #[error("no answer within {0:?}")]
+    Timeout(Duration),
+    #[error("the session's event stream ended before the turn did")]
+    StreamEnded,
+    #[error("persona skills: {0}")]
+    Skills(String),
+    /// The turn was never started: nothing was sent to the session, so no tool ran.
+    #[error("the turn did not start: {0}")]
+    NotStarted(#[source] Box<HostError>),
+}
+
+/// The answer to one question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub session_id: SessionId,
+    /// How the turn ended (`done`, `error`, `cancelled`, ...).
+    pub outcome: String,
+    /// The text of the model's last response in the turn.
+    pub text: String,
+    /// Provider finish reason for the final response, if reported.
+    pub finish_reason: Option<String>,
+    /// A stable error code when the turn failed.
+    pub error_code: Option<String>,
+}
+
+/// A permission request a turn stopped on: the session waits for the owner's answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PermissionAsk {
+    pub request_id: String,
+    /// The tool the call needs, and the harness's one-line account of what it would do.
+    pub tool: String,
+    pub reason: String,
+    /// The call's arguments as the question holds them: JSON, unless the harness shortened them.
+    pub arguments: String,
+    /// What Always would save, as the question offers it; `None` when it does not offer it.
+    pub always_label: Option<String>,
+}
+
+impl PermissionAsk {
+    /// A `permission.requested` event's request.
+    pub(crate) fn read(payload: &Value) -> Option<Self> {
+        let field = |name: &str| payload[name].as_str().map(str::to_owned);
+        Some(Self {
+            request_id: field("request_id")?,
+            tool: field("tool").unwrap_or_default(),
+            reason: field("reason").unwrap_or_default(),
+            arguments: field("arguments").unwrap_or_default(),
+            always_label: field("always_label"),
+        })
+    }
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnEnd {
+    /// `done`, `error`, `yielded`, ...
+    pub outcome: String,
+    /// The text of the model's last response in the turn.
+    pub text: String,
+    /// Set when the turn stopped on a permission request of its own session.
+    pub permission: Option<PermissionAsk>,
+    /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
+    /// among them.
+    pub tools_started: Vec<String>,
+    /// Fixed, owner-facing diagnosis; never the provider's text.
+    pub(crate) failure_reason: Option<&'static str>,
+}
+
+fn turn_failure_reason(error: &serde_json::Value) -> &'static str {
+    const GENERIC: &str = "The persona's turn failed.";
+    if error["code"].as_str() != Some("provider") {
+        return GENERIC;
+    }
+    let message = error["message"].as_str().unwrap_or_default();
+    let Some((status, detail)) = message
+        .strip_prefix("provider API error (status ")
+        .and_then(|rest| rest.split_once("): "))
+    else {
+        return if message == "no API key found for provider"
+            || message.starts_with("auth store error: ")
+        {
+            "The model provider refused authentication."
+        } else {
+            GENERIC
+        };
+    };
+    if matches!(status, "402" | "429" | "503") {
+        let detail = detail.to_ascii_lowercase();
+        let explicit_quota = detail.contains("insufficient_quota")
+            || detail.contains("quota exhausted")
+            || detail.contains("exceeded your current quota");
+        // The router uses 503 for both ordinary outages and quota-filtered targets.
+        let exhausted_window = detail
+            .split_once("all targets were skipped by pre-dispatch filters (")
+            .is_some_and(|(_, filters)| filters.starts_with("weekly (7d) 100% conn:"));
+        if explicit_quota || (status == "503" && exhausted_window) {
+            return "The model provider's quota is exhausted.";
+        }
+    }
+    match status {
+        "401" | "403" => "The model provider refused authentication.",
+        "429" => "The model provider is rate limiting requests.",
+        "502" | "503" | "504" => "The model provider is temporarily unavailable.",
+        _ => GENERIC,
+    }
+}
+
+fn not_started(error: impl Into<HostError>) -> HostError {
+    HostError::NotStarted(Box::new(error.into()))
+}
+
+/// Sends `content` into the live session `id` under `source`; the turn goes on by itself.
+pub(crate) async fn submit(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    content: Vec<ContentBlock>,
+) -> Result<(), HostError> {
+    service
+        .send(Command {
+            command_id: ulid::Ulid::generate(),
+            session_id: id,
+            source_actor_id: source.into(),
+            target_actor_id: ROOT_ACTOR_ID.into(),
+            mode: DeliveryMode::NextTurn,
+            content,
+            created_at: std::time::SystemTime::now(),
+        })
+        .await
+        .map_err(not_started)?;
+    Ok(())
+}
+
+/// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
+/// An owner-started task (`observe_close`) may close the session while its evidence is read.
+pub(crate) async fn send_and_wait_task(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+    observe_close: bool,
+) -> Result<TurnEnd, HostError> {
+    // Subscribe before sending: the turn's events are read live, after the replay.
+    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
+    let content = vec![ContentBlock::Text {
+        text: prompt.to_owned(),
+    }];
+    submit(service, id, source, content).await?;
+    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    wait_turn(live, timeout, observe_close).await
+}
+
+pub(crate) async fn wait_turn(
+    mut live: tokio::sync::mpsc::Receiver<withnav_harness::bus::event::EventEnvelope>,
+    timeout: Duration,
+    observe_close: bool,
+) -> Result<TurnEnd, HostError> {
+    let mut text = String::new();
+    let mut permission = None;
+    let mut tools_started = Vec::new();
+    let wait = async {
+        while let Some(event) = live.recv().await {
+            match event.kind.as_str() {
+                "llm.response" => {
+                    if let Some(said) = event.payload["message"]["text"].as_str()
+                        && !said.is_empty()
+                    {
+                        text = said.to_owned();
+                    }
+                }
+                "tool.pre_call" => {
+                    if let Some(name) = event.payload["name"].as_str() {
+                        tools_started.push(name.to_owned());
+                    }
+                }
+                "permission.requested" if event.payload["child_session_id"].is_null() => {
+                    permission = PermissionAsk::read(&event.payload);
+                }
+                "turn.end" => {
+                    let outcome = event.payload["outcome"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_owned();
+                    let failure_reason =
+                        (outcome == "error").then(|| turn_failure_reason(&event.payload["error"]));
+                    return Ok((outcome, failure_reason));
+                }
+                // A closed session may not have started its first turn. Keep any tool
+                // evidence already seen rather than waiting for a turn.end that cannot arrive.
+                "session.end" if observe_close => return Ok(("session_ended".to_owned(), None)),
+                _ => {}
+            }
+        }
+        Err(HostError::StreamEnded)
+    };
+    let (outcome, failure_reason) = tokio::time::timeout(timeout, wait)
+        .await
+        .map_err(|_| HostError::Timeout(timeout))??;
+    if outcome != "yielded" {
+        permission = None;
+    }
+    Ok(TurnEnd {
+        outcome,
+        text,
+        permission,
+        tools_started,
+        failure_reason,
+    })
+}
+
+/// A running Bosco: the shared session service over its own directories.
+pub struct Bosco {
+    dirs: BoscoDirs,
+    service: Service,
+}
+
+impl Bosco {
+    /// Creates the directories and starts the session service. Fails when the conversation
+    /// database cannot be opened.
+    pub fn start(dirs: BoscoDirs) -> Result<Self, HostError> {
+        dirs.create()?;
+        let service = crate::persona_mcp::start_service(
+            dirs.session_config(),
+            None,
+            Arc::new(ClientCache::new()),
+            Arc::new(withnav_harness::session::NoHooks),
+        )?;
+        Ok(Self { dirs, service })
+    }
+
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+
+    /// Opens a session as Bosco agent, sends `prompt` as the owner and waits for the
+    /// turn to end. `model` overrides the one `config.json` assigns to the agent.
+    pub async fn ask(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, HostError> {
+        run_turn(
+            &self.service,
+            &self.dirs,
+            profile::AGENT,
+            OWNER_SOURCE,
+            prompt,
+            model,
+            timeout,
+        )
+        .await
+    }
+
+    /// Stops every session and the MCP servers.
+    pub async fn close(&self) {
+        self.service.close_all().await;
+    }
+}
+
+pub(crate) async fn run_turn(
+    service: &Service,
+    dirs: &BoscoDirs,
+    agent: &str,
+    source: &str,
+    prompt: &str,
+    model: Option<&str>,
+    timeout: Duration,
+) -> Result<Reply, HostError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    // Keep creation running after the deadline so its eventual session can be closed; dropping
+    // create_session mid-publication could strand an actor without its session id.
+    let svc = service.clone();
+    let workspace = dirs.workspace.clone();
+    let agent = agent.to_owned();
+    let model = model.map(str::to_owned);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let created = svc
+            .create_session_as(&workspace, model.as_deref(), false, Some(&agent))
+            .await
+            .map(|id| PendingSession {
+                service: svc,
+                id,
+                armed: true,
+            });
+        let _ = tx.send(created);
+    });
+    let mut pending = tokio::time::timeout_at(deadline, rx)
+        .await
+        .map_err(|_| HostError::Timeout(timeout))?
+        .map_err(|_| HostError::StreamEnded)??;
+    let id = pending.id;
+    let result = tokio::time::timeout_at(deadline, async {
+        // Subscribe before sending: the turn's events are read live, after the replay.
+        let mut subscription = service.subscribe(id, None).await?;
+        service
+            .send(Command {
+                command_id: ulid::Ulid::generate(),
+                session_id: id,
+                source_actor_id: source.into(),
+                target_actor_id: ROOT_ACTOR_ID.into(),
+                mode: DeliveryMode::NextTurn,
+                content: vec![ContentBlock::Text {
+                    text: prompt.to_owned(),
+                }],
+                created_at: std::time::SystemTime::now(),
+            })
+            .await?;
+        let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+        let mut text = String::new();
+        let mut finish_reason = None;
+        let mut error_code = None;
+        let wait = async {
+            while let Some(event) = live.recv().await {
+                match event.kind.as_str() {
+                    "llm.response" => {
+                        text = event.payload["message"]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        finish_reason = event.payload["finish_reason"].as_str().map(str::to_owned);
+                    }
+                    "turn.end" => {
+                        error_code = event.payload["error"]["code"].as_str().map(str::to_owned);
+                        return Ok(event.payload["outcome"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            Err(HostError::StreamEnded)
+        };
+        let outcome = wait.await?;
+        Ok(Reply {
+            session_id: id,
+            outcome,
+            text,
+            finish_reason,
+            error_code,
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(reply)) => {
+            pending.armed = false;
+            Ok(reply)
+        }
+        result => match result {
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(HostError::Timeout(timeout)),
+            _ => unreachable!(),
+        },
+    }
+}
+
+struct PendingSession {
+    service: Service,
+    id: SessionId,
+    armed: bool,
+}
+
+impl Drop for PendingSession {
+    fn drop(&mut self) {
+        if self.armed {
+            let service = self.service.clone();
+            let id = self.id;
+            tokio::spawn(async move {
+                let _ = service.close_session(id).await;
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_failure_tests {
+    use super::turn_failure_reason;
+    use serde_json::json;
+
+    #[test]
+    fn provider_failures_use_only_fixed_diagnostics() {
+        for (status, detail, expected) in [
+            (
+                503,
+                "Service temporarily unavailable: all targets were skipped by pre-dispatch filters (weekly (7d) 100% conn:private-id)",
+                "The model provider's quota is exhausted.",
+            ),
+            (
+                429,
+                "insufficient_quota: private-id",
+                "The model provider's quota is exhausted.",
+            ),
+            (
+                503,
+                "Service temporarily unavailable: https://private.invalid",
+                "The model provider is temporarily unavailable.",
+            ),
+            (
+                401,
+                "private-token",
+                "The model provider refused authentication.",
+            ),
+            (
+                403,
+                "private-token",
+                "The model provider refused authentication.",
+            ),
+            (
+                429,
+                "used 100% of requests per minute: private-id",
+                "The model provider is rate limiting requests.",
+            ),
+            (400, "private-prompt", "The persona's turn failed."),
+        ] {
+            let event = json!({"code": "provider", "message": format!("provider API error (status {status}): {detail}")});
+            assert_eq!(turn_failure_reason(&event), expected);
+        }
+        assert_eq!(
+            turn_failure_reason(
+                &json!({"code": "unknown", "message":"provider API error (status 503): quota exhausted"})
+            ),
+            "The persona's turn failed."
+        );
+        assert_eq!(
+            turn_failure_reason(&serde_json::Value::Null),
+            "The persona's turn failed."
+        );
+    }
+}

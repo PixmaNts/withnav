@@ -99,14 +99,6 @@ pub struct ProposedAction {
     pub action: String,
     pub params: BTreeMap<String, serde_json::Value>,
 }
-pub trait ActionExecutor: Send + Sync {
-    fn apply<'a>(
-        &'a self,
-        event: &'a Event,
-        actions: &'a [ProposedAction],
-        cancel: &'a CancellationToken,
-    ) -> BoxFuture<'a, Result<ApplyReport, ApplyError>>;
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     Pending,

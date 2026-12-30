@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ToolError;
 use crate::memory::{Actor, ChangeStatus, ChangedBy};
 use crate::session::{Service, SessionId};
-use crate::tools::{Tool, ToolContext, ToolResult};
+use crate::tools::{Approval, Tool, ToolContext, ToolResult};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
@@ -37,8 +37,8 @@ pub(crate) struct MemoryScope {
 }
 
 impl Tool for MemoryScope {
-    fn is_memory_scope_control(&self) -> bool {
-        true
+    fn approval(&self) -> Approval {
+        Approval::Own
     }
     fn name(&self) -> &str {
         self.action.name()

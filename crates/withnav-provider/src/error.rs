@@ -8,8 +8,6 @@ use withnav_client_api::provider::AssistantMessage;
 pub enum SseError {
     #[error("invalid UTF-8 in SSE stream")]
     Utf8,
-    #[error("unexpected EOF in SSE stream")]
-    UnexpectedEof,
     #[error("malformed SSE frame: {0}")]
     MalformedFrame(String),
     /// The response body failed while streaming (connection reset, timeout, decompression).
@@ -56,9 +54,6 @@ pub enum ProviderError {
     /// A response over the bound this client reads, whatever it holds.
     #[error("{0}")]
     TooLarge(&'static str),
-    /// A configured transport bound was exceeded by an otherwise readable response.
-    #[error("model stream exceeds byte limit")]
-    StreamLimitExceeded,
 }
 
 #[derive(Debug, Error)]
@@ -67,8 +62,6 @@ pub enum ConfigError {
     Read(#[from] std::io::Error),
     #[error("config JSON parse error: {0}")]
     ParseJson(#[from] serde_json::Error),
-    #[error("config TOML parse error: {0}")]
-    ParseToml(#[from] toml::de::Error),
     #[error("missing provider in config: {0}")]
     MissingProvider(String),
     #[error("invalid models.json: {0}")]

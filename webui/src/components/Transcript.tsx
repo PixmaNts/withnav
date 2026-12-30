@@ -202,7 +202,7 @@ function Wake({ item }: { item: Extract<Item, { kind: "wake" }> }) {
   const [open, setOpen] = useState(false);
   const { note } = item;
   const where = note.path ? `${note.path}${note.line ? `:${note.line}` : ""}` : "";
-  const hasDetails = !!(note.lead || note.diff || note.intent || note.rest);
+  const hasDetails = !!(note.diff || note.intent || note.rest);
   return (
     <div className="wake">
       <div className="wake-head">
@@ -218,7 +218,6 @@ function Wake({ item }: { item: Extract<Item, { kind: "wake" }> }) {
       )}
       {open && (
         <div style={{ marginTop: 6 }}>
-          {note.lead && <p style={{ margin: "0 0 6px" }}>{note.lead}</p>}
           {note.diff && (
             <div className="preview">
               {note.diff.split("\n").map((line, i) => (

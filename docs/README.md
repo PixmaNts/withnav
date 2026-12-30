@@ -37,7 +37,12 @@ An outdated document is deleted, not kept here: git has the earlier versions.
 
 | Document | Question it answers | For | State |
 | --- | --- | --- | --- |
-| [`ARCHITECTURE.md`](../ARCHITECTURE.md) | What runs, which module owns what, and where does new code go? | contributor | current; the one map of the code |
+| [`ARCHITECTURE.md`](../ARCHITECTURE.md) | What runs, which module owns what, and where does new code go? The short map of the code. | contributor | current |
+| [`architecture/overview.md`](architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? | contributor | current |
+| [`architecture/crates.md`](architecture/crates.md) | Which crate owns what, and the workspace dependency graph? | contributor | current |
+| [`architecture/entities.md`](architecture/entities.md) | What do the SQLite databases store, and what are the central types? | contributor | current |
+| [`architecture/states.md`](architecture/states.md) | Which states can a task, run, effect, question, proposal, session, turn, agent work, or app take? | contributor | current |
+| [`architecture/phases.md`](architecture/phases.md) | In what order do a turn, a permission, a task, a run, a button, an agent request, a restart and a restore happen? | contributor | current |
 | [`CONTEXT.md`](../CONTEXT.md) | What does each word of the project mean? | contributor | current |
 | [`testing.md`](testing.md) | What is tested, when, and what must pass before a release? | contributor, maintainer | current |
 | [`acceptance/README.md`](../acceptance/README.md) | How do I run Bosco's acceptance journeys, or add one? | contributor | current |
@@ -63,8 +68,7 @@ Bosco, the personal assistant, is a second product on the same engine.
 
 | Document | Question it answers | For | State |
 | --- | --- | --- | --- |
-| [`crates/assistant/README.md`](../crates/assistant/README.md) | How do I run, configure, back up and update it? | user, contributor | current |
-| [`crates/assistant/API.md`](../crates/assistant/API.md) | What are its HTTP routes? | contributor | current |
-| [`architecture/assistant-engine.md`](architecture/assistant-engine.md) | What must the product do? | contributor, maintainer | specification |
-| [`architecture/assistant-tech/`](architecture/assistant-tech/README.md) | How must each part be built? | contributor, maintainer | specification |
-| [`crates/assistant-n1-worker/README.md`](../crates/assistant-n1-worker/README.md) | How does the process that runs small transform programs work? | contributor | current |
+| [`crates/bosco/README.md`](../crates/bosco/README.md) | How do I run, configure, back up and update it? | user, contributor | current |
+| [`architecture/bosco-engine.md`](architecture/bosco-engine.md) | What must the product do? | contributor, maintainer | specification |
+| [`architecture/bosco-tech/`](architecture/bosco-tech/README.md) | How must each part be built? | contributor, maintainer | specification |
+| [`crates/bosco-n1-worker/README.md`](../crates/bosco-n1-worker/README.md) | How does the process that runs small transform programs work? | contributor | current |

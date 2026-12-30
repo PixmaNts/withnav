@@ -973,15 +973,24 @@ impl McpTool {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             // A turn can outlive a reconnect. A scoped tool from the old registry
-            // must not send a call until the new connection advertises that exact tool.
+            // must not send a call until the new connection advertises that exact tool, and
+            // still declares a read to be one: its host may send a read again by itself.
             .filter(|ready| {
                 self.server.tool_allowlist.is_none()
-                    || ready
-                        .tools
-                        .iter()
-                        .any(|tool| tool.original == self.original)
+                    || ready.tools.iter().any(|tool| {
+                        tool.original == self.original
+                            && (tool.declared.read_only || !self.declared.read_only)
+                    })
             })
             .map(|r| (r.peer.clone(), r.disconnected.clone()))
+    }
+
+    /// `result` of a request that was sent and got no usable answer.
+    fn unanswered(result: ToolResult) -> ToolResult {
+        ToolResult {
+            unanswered: true,
+            ..result
+        }
     }
 
     /// The tool result for a request that produced no usable response.
@@ -1238,6 +1247,9 @@ fn direct_structured(
 }
 
 impl Tool for McpTool {
+    fn only_reads(&self) -> bool {
+        self.declared.read_only
+    }
     fn name(&self) -> &str {
         &self.wire
     }
@@ -1288,8 +1300,13 @@ impl Tool for McpTool {
                                 result
                             }
                         }
-                        Err(_) => self.error("mcp_tool_error", "invalid MCP tool result"),
+                        Err(_) => Self::unanswered(
+                            self.error("mcp_tool_error", "invalid MCP tool result"),
+                        ),
                     },
+                    Err(error @ (RequestError::Timeout | RequestError::Disconnected)) => {
+                        Self::unanswered(self.failure(error))
+                    }
                     Err(error) => self.failure(error),
                 },
             )

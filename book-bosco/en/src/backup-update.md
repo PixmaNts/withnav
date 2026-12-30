@@ -1,10 +1,14 @@
 # Back up, restore, update
 
+Copies every night, a way back, updates you start yourself.
+
+**Before version 1.0.0, the data of one format does not go to another.** A backup is restored only with a version of the same format. **0.16.1 reads neither the data nor the backups of 0.16.0**: see [From 0.16.0 to 0.16.1](#from-0160-to-0161).
+
 ## Back up
 
-Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in **« Administration »** (administration), **« Réglages »** (settings), **« Sauvegardes »** (backups).
+Bosco backs itself up every night at 3:00 and keeps the last 7 copies. If the machine was off, it does it about a minute after it is back. Everything is in « Administration », « Réglages », **« Sauvegardes »** (backups).
 
-**« Sauvegarder maintenant »** (back up now) makes one right away. Only the automatic copies are erased over time.
+**« Sauvegarder maintenant »** (back up now) makes one right away. Only the automatic copies are erased over time. The time and the number kept are set in the same place.
 
 **These copies are on the same disk as Bosco.** Copy them elsewhere yourself, for example:
 
@@ -15,10 +19,12 @@ cp -a ~/bosco-home/backups /media/external-disk/
 Keep three things in mind:
 
 - A backup contains your provider keys **in plain text**. Protect it like a password.
-- It also contains your e-mail and a hash of your password, if you turned it on. The password itself is not there, but whoever has this hash can try as many as they like on their own machine.
-- It does not contain the vault key, `~/.config/bosco/vault.key`. Keep this file separately. Without it, your secrets cannot be read.
+- It also contains your e-mail and a digest of your password, if you turned it on. The password itself is not there, but whoever has this digest can try as many as they like on their own machine.
+- It does not contain the vault key, `~/.config/bosco/vault.key`. Keep this file apart. Without it, your secrets cannot be read.
 
 ## Restore on the same machine
+
+A copy marked **« faite par une autre version, ne se restaure qu’avec elle »** (made by another version, restores only with it) asks for that version.
 
 1. Stop Bosco and set the current folder aside:
 
@@ -41,13 +47,13 @@ Keep three things in mind:
    mv ~/bosco-before/bin ~/bosco-home/bin
    ```
 
-4. Unplug the MCP servers of the backup while you check the permissions. If `mv` answers that the file does not exist, go on.
+4. Unplug the MCP servers of the backup while you check the rights. If `mv` answers that the file does not exist, go on.
 
    ```sh
    mv ~/bosco-home/config/persona-mcp.json ~/bosco-home/config/persona-mcp.off
    ```
 
-   As soon as Bosco starts, the workflows that were active in the backup run again, with the permissions of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
+   As soon as it starts, the workflows active in the backup run again, with the rights of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
 
 5. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links. If `pair` answers that the first start is not finished, wait a few seconds and run it again. If you open Bosco at another address than `http://127.0.0.1:8711`, add it with `--url`:
 
@@ -56,7 +62,7 @@ Keep three things in mind:
    ~/bosco-home/bin/current/bosco --home ~/bosco-home pair
    ```
 
-6. In **« Administration »**, **« Droits »** (permissions), remove again the permissions you had removed since the backup. They have come back. Do not change **« Serveurs MCP »** (MCP servers) for now.
+6. In « Administration », « Droits », remove again the rights you had removed since the backup. They have come back. Do not change « Serveurs MCP » for now.
 7. Plug the MCP servers back in. If `mv` answers that the file does not exist, the backup had none:
 
    ```sh
@@ -65,9 +71,9 @@ Keep three things in mind:
 
 If the password was on, it still works, as it was on the day of the backup.
 
-Bosco does not redo what it had started. It stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in **« Travail »** (work) lists them.
+Bosco does not redo what he had started. He stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in « Travail » lists them.
 
-An HTTP source, or a workflow that reads a mailbox, may handle a second time what arrived after the backup. Pause it if that matters.
+A source, or a workflow that reads a mailbox, may handle a second time what arrived after the backup. Pause it if that matters.
 
 Keep `~/bosco-before` until everything works. Never run both folders at the same time.
 
@@ -85,7 +91,7 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
    ```sh
    mkdir ~/bosco-restore
-   tar -xzf ~/bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
+   tar -xzf ~/bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-restore --strip-components=1
    ~/bosco-restore/bosco restore BACKUP_PATH --home ~/bosco-home
    ```
 
@@ -97,26 +103,70 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 5. Before step 7, which starts Bosco, unplug the MCP servers as in step 4 [above](#restore-on-the-same-machine).
-6. Finish the installation, then [pair your browser](devices.md#the-first-browser): the restore disconnected all devices.
-7. Check the permissions, then plug the MCP servers back in, as in steps 6 and 7 above.
+6. Finish the installation, then [pair your browser](first-start.md#1-open-the-page): the restore disconnected all devices.
+7. Check the rights, then plug the MCP servers back in, as in steps 6 and 7 above.
 
 ## Update
 
-1. Open **« Administration »**, then **« Mises à jour »** (updates).
-2. Read what is new.
-3. Make a [backup](#back-up): an old version cannot open a database that a new one has updated.
-4. Click the **« Installer »** (install) button followed by the version number.
+Bosco does not update itself: you replace the program. With NixOS, [follow the NixOS page](nixos.md#update).
 
-Bosco checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
+1. Read what is new on the [releases page](https://github.com/PixmaNts/withnav/releases).
+2. Make a [backup](#back-up).
+3. Download the new version and check its signature. Replace `NEW_VERSION` with its number, such as the one in the release title, and set `ARCH` to your machine:
 
-If the machine lost power during the installation and Bosco no longer starts, put the old version back yourself. `ls ~/bosco-home/bin` lists the versions present. Replace `OLD_VERSION` with the previous one:
+   ```sh
+   cd ~
+   VERSION=NEW_VERSION
+   ARCH=x86_64    # or aarch64
+   ARCHIVE=bosco-$VERSION-$ARCH-unknown-linux-musl.tar.gz
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE.minisig
+   minisign -Vm $ARCHIVE -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+   ```
+
+   If the check fails, do not install this archive.
+
+4. In the same terminal, unpack it beside the old one, change the link and restart:
+
+   ```sh
+   mkdir -p ~/bosco-home/bin/$VERSION
+   tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+   ln -sfn $VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+   ```
+
+If the new version does not start, put the old one back. `ls ~/bosco-home/bin` lists the versions present. Replace `OLD_VERSION` with the previous one:
 
 ```sh
 ln -sfn OLD_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
 
-If the old version refuses the database, because the new one has already updated it, [restore](#restore-on-the-same-machine) a backup made before the installation. What happened since is lost.
+**If the new version keeps its data another way**, it refuses to start, without touching the database, and the journal says so (`comes from another version of Bosco`). Nothing is converted nor erased. Put the old version back, or start from an empty folder, as below.
 
-The page looks for a new version once a day and never installs anything without you. Updates are offered only if Bosco runs as a [service](install.md#4-prepare-the-service).
+### From 0.16.0 to 0.16.1
 
-Next: [known limits](known-limits.md).
+**0.16.1 refuses the data and the backups of 0.16.0, and leaves them as they are.** It needs a new data folder and a new configuration folder: conversations, tasks, workflows, personas, models, keys and secrets have to be set up again. The « Mises à jour » (updates) page of 0.16.0 cannot do it: 0.16.1 does not start, and 0.16.0 comes back.
+
+After step 3 above, do this in the same terminal instead of step 4:
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.0
+mkdir -m 700 ~/bosco-home
+mkdir -p ~/bosco-home/bin/$VERSION
+tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+ln -s $VERSION ~/bosco-home/bin/current
+systemctl --user start bosco
+```
+
+The service, its token and the vault key are outside this folder: they stay. Then [open the page and connect a model](first-start.md).
+
+Keep `~/bosco-0.16.0`: only 0.16.0 reads it, and its backups. To go back to it:
+
+```sh
+systemctl --user stop bosco
+mv -T ~/bosco-home ~/bosco-0.16.1
+mv -T ~/bosco-0.16.0 ~/bosco-home
+systemctl --user start bosco
+```
+
+Next: [troubleshooting and limits](troubleshooting.md).

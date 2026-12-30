@@ -1,0 +1,307 @@
+/* The Conversation tab's shadow root: nav web's stylesheet reads its tokens (--bg, --tx, --ac…) from this host, mapped
+   onto Bosco's Moss theme (styles/themes.css). The root holds only the thread and the composer; the page draws
+   the conversation list, the header and the context around it. Below, nav's thread is restyled
+   for this page: one centred column, the owner's words as bubbles, the persona's turns marked with
+   its face, quiet tool rows and a rounded composer. --persona-col, --persona-initial and --persona-name come from the host element. */
+:host {
+  --bg: var(--wn-bg);
+  --pn: var(--wn-pn);
+  --sf: var(--wn-sf);
+  --bd: var(--wn-bd);
+  --tx: var(--wn-tx);
+  --mu: var(--wn-mu);
+  --ac: var(--wn-ac);
+  --at: var(--wn-at);
+  --acfg: var(--wn-acfg);
+  --gr: var(--wn-gr);
+  --rd: var(--wn-rd);
+  --bl: var(--wn-bl);
+  --pu: var(--wn-pu);
+  --or: var(--wn-or);
+  --la: var(--nav);
+  --shadow: light-dark(rgba(30, 35, 45, 0.16), rgba(0, 0, 0, 0.35));
+  --backdrop: light-dark(rgba(20, 24, 30, 0.28), rgba(0, 0, 0, 0.4));
+  --tint: color-mix(in srgb, var(--ac) 16%, transparent);
+  --tint-strong: color-mix(in srgb, var(--ac) 18%, transparent);
+  --font-brand: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-ui: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--tx);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+.wn-chat {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  container-type: inline-size;
+}
+.wn-chat > .main {
+  flex: 1;
+}
+
+/* One centred column, at most 720 px, for the thread and the composer alike. */
+.transcript {
+  padding: 18px max(24px, calc((100% - 720px) / 2)) 24px;
+  gap: 16px;
+  overscroll-behavior: contain;
+}
+.composer-wrap {
+  padding: 8px max(24px, calc((100% - 720px) / 2)) 12px;
+}
+.slash {
+  left: max(24px, calc((100% - 720px) / 2));
+  right: max(24px, calc((100% - 720px) / 2));
+}
+
+/* The owner's message: a bubble on the right. */
+.msg-captain {
+  align-self: flex-end;
+  max-width: 80%;
+  border-left: 0;
+  background: var(--tint);
+  border-radius: 14px 14px 4px 14px;
+  padding: 8px 12px;
+}
+.msg-captain > .byline {
+  display: none;
+}
+
+/* The persona's turn: its face on the left, its name above the text. */
+.msg-cog {
+  position: relative;
+  padding-left: 36px;
+}
+.msg-cog::before {
+  content: var(--persona-initial, "");
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--persona-col, var(--mu));
+  color: var(--bg);
+  font-weight: 600;
+  font-size: 12px;
+}
+.msg-cog > .byline,
+.msg-cog.plan > .byline {
+  color: var(--tx);
+  font-weight: 600;
+  margin-bottom: -4px;
+}
+/* nav's crew badge names nav's own agents in English; a persona's turn carries the persona's French name instead. */
+.msg-cog > .byline > .crew {
+  display: none;
+}
+.msg-cog > .byline::after {
+  content: var(--persona-name, "");
+}
+
+/* A model's private reasoning is not the owner's to read here: the turn shows what it said and did. */
+.reasoning {
+  display: none;
+}
+
+/* Tool calls: one quiet row each, name in mono. */
+.tools {
+  border-radius: 8px;
+  background: var(--sf);
+}
+.tool {
+  font-size: 12px;
+  padding: 6px 11px;
+}
+
+/* A drawn answer stands in the place of the call that drew it; the other calls of the same step keep their rows. */
+.tool-wrap:has(slot) > .tool-row-inline {
+  display: none;
+}
+.tools:has(> .tool-wrap > slot) {
+  border-color: transparent;
+  background: none;
+  overflow: visible;
+}
+.tools:has(> .tool-wrap > slot) > .tool-wrap {
+  border: 0;
+}
+
+/* The composer: a rounded box with its controls on one row, the send control filled. */
+.composer {
+  border-color: color-mix(in srgb, var(--tx) 32%, var(--bd));
+  border-radius: 14px;
+  padding: 11px 14px 8px;
+  box-shadow: 0 2px 10px var(--shadow);
+}
+.composer:focus-within {
+  border-color: var(--ac);
+}
+.chip.model {
+  border-radius: 999px;
+}
+.send {
+  border-radius: 999px;
+  background: var(--ac);
+  color: var(--acfg);
+  padding: 4px 12px;
+}
+.send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ac) 85%, var(--tx));
+}
+.send.stop {
+  background: transparent;
+}
+
+@container (max-width: 640px) {
+  .transcript {
+    padding: 14px 12px 18px;
+    gap: 14px;
+  }
+  .composer-wrap {
+    padding: 6px 8px 8px;
+  }
+  .slash {
+    left: 8px;
+    right: 8px;
+  }
+  .msg-captain {
+    max-width: 88%;
+  }
+  .msg-cog {
+    padding-left: 0;
+  }
+  .msg-cog::before {
+    display: none;
+  }
+  .composer textarea {
+    font-size: 16px;
+  }
+}
+
+/* A phone: the model's own name, not the path that hides it. */
+@media (max-width: 700px) {
+  .model-path {
+    display: none;
+  }
+}
+/* A phone with its keyboard open: the controls hold on one row, so the conversation stays readable. The model gives
+   way first; how full the context is shows again with the keyboard closed. */
+@media (max-width: 700px) and (max-height: 520px) {
+  .composer {
+    padding: 8px 10px 6px;
+  }
+  .composer textarea {
+    max-height: 96px;
+  }
+  .composer textarea:placeholder-shown {
+    height: 24px !important;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .composer-row {
+    flex-wrap: nowrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .chip.model {
+    flex: 1 1 0;
+  }
+  .ctx-meter {
+    display: none;
+  }
+  .send-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Nav writes its notices in monospace; here they are sentences for the owner. */
+.notice {
+  font-family: var(--font-ui);
+}
+
+/* A narrow chat keeps « Arrêter » and « Envoyer » on one line: the first shows its square alone, its name still read,
+   and the model and the context's fill give way before the buttons do. */
+@container (max-width: 34rem) {
+  /* Only while an answer runs; named by the stop button, which also outranks the wrapping of the attachments' rules. */
+  .composer-row:has(.send.stop) {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .composer-row:has(.send.stop) .chip.model,
+  .composer-row:has(.send.stop) .ctx-meter {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .send {
+    flex: none;
+  }
+  .composer-row .send.stop {
+    justify-content: center;
+    min-width: 30px;
+    min-height: 27px;
+    gap: 0;
+    font-size: 0;
+  }
+}
+
+/* From 360 px up the controls hold on one row: a long model name is cut, never « Envoyer » sent to a second line
+   (seen at 1440 px with « relais/combo/deepseek-v4-flash · low »). Its whole name is in its title and its menu. */
+@container (min-width: 360px) {
+  .composer .composer-row {
+    flex-wrap: nowrap;
+  }
+  /* The name gives way first, down to what still tells models apart; the context's fill only after it. */
+  .composer-row .chip.model {
+    flex: 0 100 auto;
+    min-width: 7rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .ctx-meter {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-row .chip:not(.model),
+  .composer-row .send {
+    flex: none;
+  }
+  /* A touch screen has three 44 px controls before the name: kept at 7rem it pushed « Envoyer » out of the box
+     (26 px at 390 px wide). */
+  @media (pointer: coarse) {
+    .composer .composer-row {
+      gap: 6px;
+    }
+    .composer-row .chip.model {
+      min-width: 2.5rem;
+    }
+  }
+}
+/* Too narrow under a finger for the name and the context's fill both: the name is the one he can press. */
+@container (min-width: 360px) and (max-width: 420px) {
+  @media (pointer: coarse) {
+    .composer-row .ctx-meter {
+      display: none;
+    }
+  }
+}

@@ -51,12 +51,12 @@ use crate::agent::actor::AgentActor;
 use crate::agent::context::{ContextLimits, ContextSnapshot, ContextTracker};
 use crate::agent::definitions::{AgentDefinition, AgentId, AgentRoots, Agents};
 use crate::agent::instructions::Instructions;
+use crate::agent::question::KeptRequest;
 use crate::agent::selection::AgentSelection;
 use crate::agent::skills::Skills;
 use crate::bus::SessionBus;
 use crate::bus::command::Command;
 use crate::bus::event::EventKind;
-use crate::bus::event::ROOT_ACTOR_ID;
 use crate::bus::inbox::ActorInbox;
 use crate::bus::runtime;
 use crate::bus::sequencer::Candidate;
@@ -97,8 +97,6 @@ pub struct SessionHandle {
     /// fence. Shared so the registry's handle clones stay
     /// `Clone`; the fence races to take the same `Option`.
     pub runtime_task: Arc<Mutex<Option<tokio::task::JoinHandle<AgentActor>>>>,
-    /// Always `agent:main` this slice (the single root actor).
-    pub actor_id: String,
     pub lifecycle: Lifecycle,
     pub workspace: PathBuf,
     /// The alias and saved resolution the session talks to now: they change
@@ -229,11 +227,6 @@ impl SessionHandle {
         self.lock_selected().clone()
     }
 
-    /// The alias the session talks to now.
-    pub fn model(&self) -> String {
-        self.selected().alias
-    }
-
     /// What the actor reports as doing in summaries and message acks:
     /// `"stopped"` once stopping has begun (new commands and subscriptions
     /// are rejected from there on), otherwise the runtime's live view of
@@ -260,11 +253,10 @@ impl std::fmt::Debug for SessionHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionHandle")
             .field("incarnation", &self.incarnation)
-            .field("actor_id", &self.actor_id)
             .field("lifecycle", &self.lifecycle)
             .field("actor_state", &self.actor_state())
             .field("workspace", &self.workspace)
-            .field("model", &self.model())
+            .field("model", &self.selected().alias)
             .finish_non_exhaustive()
     }
 }
@@ -334,7 +326,9 @@ struct PreparedSession {
     offered: resolve::Offer,
     limits: ContextLimits,
     session_cancel: CancellationToken,
-    expired: Vec<(Ulid, String)>,
+    expired: Vec<(Ulid, String, serde_json::Value)>,
+    /// The turn of the permission request this resume holds again.
+    asked_turn: Option<Ulid>,
     save_late: bool,
     child_parent: Option<SessionId>,
     mcp_tools: crate::mcp::InstalledTools,
@@ -829,25 +823,6 @@ impl Service {
         Self::start_composed(config, hooks, host, client_cache, Some(scope), None)
     }
 
-    /// Construct an isolated service from a fixed settings and catalog snapshot. This service
-    /// never starts MCP servers from the live settings file. The caller owns transport policy.
-    pub fn with_pinned_composition(
-        config: SessionConfig,
-        hooks: Arc<dyn SessionHooks>,
-        host: Arc<crate::agent::host::HostComposition>,
-        client_cache: Arc<crate::provider::openai::ClientCache>,
-        settings: crate::settings::Settings,
-        catalog: crate::provider::config::ModelsConfig,
-    ) -> Result<Self, ServerError> {
-        let path = config.models_path.clone().unwrap_or_default();
-        let snapshot = resolve::PreparationConfig {
-            settings,
-            catalog,
-            path,
-        };
-        Self::start_composed(config, hooks, host, client_cache, None, Some(snapshot))
-    }
-
     fn start_composed(
         config: SessionConfig,
         hooks: Arc<dyn SessionHooks>,
@@ -1255,6 +1230,7 @@ impl Service {
         let agent = agent.to_string();
         let goal = prompt.to_string();
         let cancel = parent_handle.session_cancel.clone();
+        let test_points = self.test_points.clone();
         if let Err(error) = parent_handle
             .sequencer
             .commit_acked(
@@ -1264,6 +1240,7 @@ impl Service {
                         if cancel.is_cancelled() {
                             return Err("parent cancelled before child commit".into());
                         }
+                        test_points.park(ParkPoint::ChildCommit).await;
                         history
                             .create_child_link(child, agent, goal, frozen, cap, envelope)
                             .await
@@ -1503,6 +1480,7 @@ impl Service {
                         point: crate::agent::host::GatePoint::Offer,
                         call_id: None,
                         tool,
+                        only_reads: false,
                         args: &serde_json::Value::Null,
                         target: None,
                     })
@@ -1541,6 +1519,21 @@ impl Service {
         } else {
             ServerError::SessionNotFound(id.to_string())
         })
+    }
+
+    /// The session an answer to a permission request goes to. Where questions are kept, a
+    /// request waits in a conversation that no longer runs too: it is resumed first.
+    pub async fn answering_handle(&self, id: SessionId) -> Result<SessionHandle, ServerError> {
+        match self.routable_handle(id).await {
+            Err(ServerError::ResumeRequired) if self.host().keeps_questions => {
+                let meta = self.history.meta(id).await.map_err(ServerError::History)?;
+                let meta = meta.ok_or_else(|| ServerError::SessionNotFound(id.to_string()))?;
+                self.create_or_resume_session(Path::new(&meta.workspace), None, false, Some(id))
+                    .await?;
+                self.routable_handle(id).await
+            }
+            handle => handle,
+        }
     }
 
     /// Refuses an archived conversation with [`ServerError::SessionArchived`]. Shared by
@@ -1622,10 +1615,7 @@ impl Service {
         }
         if let Some(name) = names.first() {
             let agent = handle.status.selection.current();
-            if !command.from_captain()
-                || agent.tools.get("skill") == Some(&false)
-                || !self.host().permits("skill")
-            {
+            if !command.from_captain() || self.skill_refusal(&handle).is_some() {
                 return Err(ServerError::MalformedBody(
                     "this agent cannot use the skill tool".into(),
                 ));
@@ -1638,6 +1628,7 @@ impl Service {
                 point: crate::agent::host::GatePoint::SkillLookup,
                 call_id: None,
                 tool: "skill",
+                only_reads: true,
                 args: &serde_json::json!({ "name": name }),
                 target: None,
             }) {
@@ -1671,12 +1662,21 @@ impl Service {
         accept(&handle, command).await
     }
 
+    /// Why this conversation cannot select a skill, or `None` when the agent's
+    /// tool policy and the host both allow the skill tool. The listing and the
+    /// send check share it so an offered skill is never refused on selection.
+    fn skill_refusal(&self, handle: &SessionHandle) -> Option<String> {
+        let agent = handle.status.selection.current();
+        let allowed = agent.tools.get("skill") != Some(&false) && self.host().permits("skill");
+        (!allowed).then(|| "this agent cannot use the skill tool".into())
+    }
+
     /// Lists only the session snapshot's catalog-visible skills and current tool policy.
     pub async fn skills(&self, id: SessionId) -> Result<SkillsBody, ServerError> {
         let handle = self.routable_handle(id).await?;
-        let allowed = handle.status.selection.current().tools.get("skill") != Some(&false);
+        let disabled_reason = self.skill_refusal(&handle);
         Ok(SkillsBody {
-            skills: if allowed {
+            skills: if disabled_reason.is_none() {
                 handle
                     .skills
                     .listed()
@@ -1693,7 +1693,7 @@ impl Service {
             } else {
                 vec![]
             },
-            disabled_reason: (!allowed).then(|| "this agent cannot use the skill tool".into()),
+            disabled_reason,
         })
     }
 
@@ -1797,28 +1797,29 @@ impl Service {
     }
 
     /// The permission requests of a stored session that never got a
-    /// `permission.resolved`: `(request id, tool call id)`, oldest first.
+    /// `permission.resolved`: `(request id, tool call id, payload)`, oldest first.
     async fn unresolved_permissions(
         &self,
         id: SessionId,
-    ) -> Result<Vec<(Ulid, String)>, ServerError> {
+    ) -> Result<Vec<(Ulid, String, serde_json::Value)>, ServerError> {
         use crate::bus::event::{PermissionRequested, PermissionResolved};
         let events = self
             .history
             .permission_events(id)
             .await
             .map_err(ServerError::History)?;
-        let mut open: Vec<(Ulid, String)> = Vec::new();
+        let mut open: Vec<(Ulid, String, serde_json::Value)> = Vec::new();
         for envelope in events {
             if envelope.kind == EventKind::PermissionRequested.as_str() {
-                if let Ok(request) = serde_json::from_value::<PermissionRequested>(envelope.payload)
+                if let Ok(request) =
+                    serde_json::from_value::<PermissionRequested>(envelope.payload.clone())
                     && request.child_session_id.is_none()
                 {
-                    open.push((request.request_id, request.tool_call_id));
+                    open.push((request.request_id, request.tool_call_id, envelope.payload));
                 }
             } else if let Ok(done) = serde_json::from_value::<PermissionResolved>(envelope.payload)
             {
-                open.retain(|(request_id, _)| *request_id != done.request_id);
+                open.retain(|(request_id, ..)| *request_id != done.request_id);
             }
         }
         Ok(open)
@@ -1869,41 +1870,7 @@ impl Service {
                 .validate_message()
                 .map_err(|message| ServerError::MalformedBody(message.into()))?;
         }
-        let handle = self.routable_handle(session_id).await?;
-        if handle.parent_session_id.is_some() {
-            return Err(ServerError::ChildReadOnly);
-        }
-        // Claimed at admission: a second answer for the same request is
-        let (owned, foreign) = {
-            let sessions = self.lock_sessions();
-            let mut owned = None;
-            let mut foreign = false;
-            for child in sessions.values() {
-                if child.parent_session_id.is_some()
-                    && child.status.pending_permission() == Some(request_id)
-                {
-                    foreign = true;
-                    if child.parent_session_id == Some(session_id)
-                        && child.lifecycle == Lifecycle::Active
-                    {
-                        owned = Some(child.clone());
-                        break;
-                    }
-                }
-            }
-            (owned, foreign)
-        };
-        let handle = if handle.status.pending_permission() == Some(request_id) {
-            handle
-        } else if let Some(child) = owned {
-            child
-        } else {
-            return Err(if foreign {
-                ServerError::ChildReadOnly
-            } else {
-                ServerError::PermissionStale
-            });
-        };
+        let handle = self.asking(session_id, &request_id.to_string()).await?;
         if !handle
             .status
             .permission_binding_matches(request_id, call_digest.as_deref(), turn_id)
@@ -1934,7 +1901,8 @@ impl Service {
             }
             CaptainAnswer::Decide(decision) => decision,
         };
-        // refused at once, not after the resumed turn.
+        // Claimed at admission: a second answer for the same request is refused at once,
+        // not after the resumed turn.
         if !handle.status.claim_permission(request_id) {
             return match handle.status.permission_claimed_by(request_id) {
                 Some(crate::agent::permissions::PermissionOrigin::Metacognition) => {
@@ -1968,6 +1936,44 @@ impl Service {
         }
     }
 
+    /// The session that asked `question` in the conversation `id`, resumed for its answer where
+    /// questions are kept: its own, or one of its running children, answered through it.
+    async fn asking(&self, id: SessionId, question: &str) -> Result<SessionHandle, ServerError> {
+        let handle = self.answering_handle(id).await?;
+        if handle.parent_session_id.is_some() {
+            return Err(ServerError::ChildReadOnly);
+        }
+        if handle.status.waits_on(question) {
+            return Ok(handle);
+        }
+        let mut foreign = false;
+        for child in self.lock_sessions().values() {
+            if child.parent_session_id.is_some() && child.status.waits_on(question) {
+                if child.parent_session_id == Some(id) && child.lifecycle == Lifecycle::Active {
+                    return Ok(child.clone());
+                }
+                foreign = true;
+            }
+        }
+        Err(if foreign {
+            ServerError::ChildReadOnly
+        } else {
+            ServerError::PermissionStale
+        })
+    }
+
+    /// The owner's "not now" to `question` (a permission's request id, else the asking call):
+    /// neither a yes nor a no. Nothing it held runs, the model reads that it got no answer, and
+    /// the turn goes on.
+    pub async fn ignore_question(&self, id: SessionId, question: &str) -> Result<(), ServerError> {
+        let handle = self.asking(id, question).await?;
+        match handle.status.ignore_question(question).await {
+            Some(true) => Ok(()),
+            Some(false) => Err(ServerError::PermissionStale),
+            None => Err(ServerError::SessionStopping),
+        }
+    }
+
     /// Creates a session: resolves models.json + the key and the context
     /// window (no chat call: the actor is built but not run until a message
     /// arrives; the provider's model list is read only when the alias has no
@@ -1996,22 +2002,10 @@ impl Service {
             .await
     }
 
-    /// [`create_session`] with the variant to start on: the alias default,
-    /// none, or a variant the alias offers (anything else is an error). The
-    /// variant is saved with the session.
-    pub async fn create_session_with_variant(
-        &self,
-        workspace: &Path,
-        model: Option<&str>,
-        editor: bool,
-        variant: VariantChoice,
-    ) -> Result<SessionId, ServerError> {
-        self.create_session_with(workspace, model, editor, variant, None)
-            .await
-    }
-
-    /// [`create_session_with_variant`](Self::create_session_with_variant)
-    /// running as the primary agent `agent` (`build` when `None`).
+    /// [`create_session`] with the variant to start on — the alias default,
+    /// none, or a variant the alias offers (anything else is an error), saved
+    /// with the session — running as the primary agent `agent` (`build` when
+    /// `None`).
     pub async fn create_session_with(
         &self,
         workspace: &Path,
@@ -2398,6 +2392,31 @@ impl Service {
             .map_err(ServerError::History)
     }
 
+    /// Simulates a killed process: runtime tasks are aborted at once and the
+    /// registry is emptied without a teardown fence, so pending requests stay
+    /// unresolved in the store for the next incarnation to expire.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn simulate_process_death(&self) {
+        let handles: Vec<SessionHandle> = self
+            .lock_sessions()
+            .drain()
+            .map(|(_, handle)| handle)
+            .collect();
+        for handle in handles {
+            if let Some(task) = handle
+                .runtime_task
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+            {
+                task.abort();
+                let _ = task.await;
+            }
+            handle.session_cancel.cancel();
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn pause_shutdown_snapshot(&self, barrier: ChildPreparationBarrier) {
@@ -2520,6 +2539,12 @@ impl Service {
 
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
+    pub fn pause_child_commit(&self, barrier: ChildPreparationBarrier) {
+        self.test_points.pause_child_commit(barrier)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn pause_resume_registration(&self, barrier: ChildPreparationBarrier) {
         self.test_points.pause_resume_registration(barrier)
     }
@@ -2571,12 +2596,6 @@ impl Service {
             .into_iter()
             .filter(|(_, m)| m.api == ApiKind::Chat && m.supports_tools)
             .collect())
-    }
-
-    // The legacy catalog response still asks for a host default. Editor hooks
-    // no longer choose models (October 2026); agent assignments are authoritative.
-    pub fn default_model(&self, _unused: Option<&str>) -> Option<&str> {
-        None
     }
 
     /// Reads the session's local instructions once and logs what became of
@@ -3165,7 +3184,9 @@ impl Service {
         // connection's write for its busy timeout.
         let opened = {
             let data_dir = self.config.data_dir.clone();
-            let expire = resumed.is_some().then(|| session_id.to_string());
+            // A kept question's decision row stays pending for its answer.
+            let expire =
+                (resumed.is_some() && !self.host().keeps_questions).then(|| session_id.to_string());
             tokio::task::spawn_blocking(move || {
                 let store = crate::permission::store::PermissionStore::open(&data_dir)?;
                 if let Some(session) = expire
@@ -3222,11 +3243,19 @@ impl Service {
                 .registry
                 .retain(|name| allowed.get(name).copied().unwrap_or(false));
         }
-        // A permission request does not outlive the process that asked it:
-        // its calls are settled as interrupted and never run again.
+        // A permission request does not outlive the process that asked it, unless the host
+        // keeps its questions: its calls are settled as interrupted and never run again.
+        let mut asked_turn = None;
         let expired = match &resumed {
             Some(_) => {
-                let refused = actor.restore_pending_ask();
+                let mut open = self.unresolved_permissions(session_id).await?;
+                let kept = open.last().filter(|_| actor.host.keeps_questions).and_then(
+                    |(_, _, payload)| {
+                        asked_turn = payload["turn_id"].as_str()?.parse().ok();
+                        serde_json::from_value::<KeptRequest>(payload["resume"].clone()).ok()
+                    },
+                );
+                let refused = actor.restore_question(kept).await;
                 actor.settle_unanswered_calls();
                 // A question the host refused at this resume is settled for good: stored now,
                 // so a later resume never finds it waiting again.
@@ -3236,7 +3265,9 @@ impl Service {
                         .await
                         .map_err(ServerError::History)?;
                 }
-                self.unresolved_permissions(session_id).await?
+                let held = actor.pending_permission().map(|request| request.id);
+                open.retain(|(request_id, ..)| Some(*request_id) != held);
+                open
             }
             None => Vec::new(),
         };
@@ -3260,6 +3291,7 @@ impl Service {
             limits,
             session_cancel,
             expired,
+            asked_turn,
             save_late,
             child_parent,
             mcp_tools,
@@ -3446,6 +3478,7 @@ impl Service {
             limits,
             session_cancel,
             expired,
+            asked_turn,
             save_late: _,
             child_parent,
             mcp_tools,
@@ -3566,7 +3599,7 @@ impl Service {
             actor.max_steps = crate::agent::run_loop::WATCHDOG_FALLBACK_STEPS;
         }
 
-        for (request_id, tool_call_id) in expired {
+        for (request_id, tool_call_id, _) in expired {
             let payload = serde_json::to_value(crate::bus::event::PermissionResolved {
                 child_session_id: None,
                 request_id,
@@ -3661,6 +3694,9 @@ impl Service {
         }
         let status = Arc::new(runtime_status);
         status.init_variant(selected.clone());
+        if let Some(turn_id) = asked_turn {
+            status.show_question(&actor, Some(turn_id));
+        }
         if let Some(seq) = resumed_bypass_seq {
             *status.bypass.lock().unwrap_or_else(|e| e.into_inner()) =
                 crate::agent::actor::BypassState {
@@ -3918,7 +3954,6 @@ impl Service {
             sequencer,
             session_cancel,
             runtime_task,
-            actor_id: ROOT_ACTOR_ID.to_string(),
             lifecycle: Lifecycle::Active,
             workspace: workspace.clone(),
             selected: selected_model,
@@ -3926,7 +3961,7 @@ impl Service {
             parent_session_id: child_parent,
             mcp_tools,
         };
-        let sender = SessionSender::new(session_id, handle.clone());
+        let sender = SessionSender::new(handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
         if child_parent.is_none() && self.preparation_snapshot.is_none() {

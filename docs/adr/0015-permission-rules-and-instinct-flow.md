@@ -41,6 +41,8 @@ expensive to maintain:
 
 1. **Yolo**: `"yolo": true` in `~/.config/withnav/config.json`. Nothing is checked: no rule, no
    flow, no Instinct request, no fixed floor, no role restriction beyond the tools an agent has.
+   One exception: a tool that takes the Captain's approval at each call (`Approval::Asked`; `nav` has
+   none) still asks.
    Every call carries `approved_by: yolo` on its tool events, and every client shows that yolo is on.
    Only the Captain's settings file turns it on; it is not a session toggle.
 2. **Bypass**: the existing per-session switch (`/bypass on`, `nav run --yes`). `ask` rules and the
@@ -57,12 +59,14 @@ Rules are rows in a new table of `~/.local/share/withnav/withnav.db`, not a list
 
 - **Shape**: `action` (tool name, `mcp__<server>__<tool>`, `external_directory`, `doom_loop`),
   `resource` (a pattern with `*`), `effect` (`allow`, `ask`, `deny`), `scope` (`global`, `project`
-  with the workspace path, or `agent` with the agent name), origin (`always` answer, manual,
+  with the workspace path, `agent` with the agent name, or `agent_workspace` with both, which a host
+  such as Bosco saves for an "Always"), origin (`always` answer, manual,
   flow), creation and revocation time.
 - **Matching** uses SQLite `GLOB`, so one query returns every rule that matches a call, however
   many rules exist.
 - **The most precise rule wins**: the one with the most fixed characters in `action` and
-  `resource`. On a tie, the narrower scope wins (agent, then project, then global), then the
+  `resource`. On a tie, the narrower scope wins (agent in a workspace, agent, project,
+  then global), then the
   stricter effect (`deny`, then `ask`, then `allow`).
 - **No rule means `ask`.** WithNav ships with no default rule: on a new project the Captain
   answers often at first, and each "Always" makes the list of questions shorter.
@@ -112,12 +116,14 @@ here.
 
 For each tool call, in this order:
 
-1. **Yolo**: run. Nothing is checked.
+1. **Yolo**: run. Nothing is checked, except for a tool of the end of step 3.
 2. **Written `deny` rule**: stop the call. It is checked before the floor, so a `deny` on a
    credential path denies it; nothing later can change the verdict, not the floor, not the flow,
    not a skill.
 3. **Fixed floor** (below): a credential, or a path that cannot be resolved the way execution
-   would resolve it, asks and nothing can allow it.
+   would resolve it, asks and nothing can allow it. A tool that takes the Captain's approval at each
+   call (`Tool::approval`) asks here too: no yolo, bypass, rule or flow answers for him, and "Always"
+   is not offered. No tool of `nav` declares it.
 4. **Protected check**: a write to WithNav's own `config.json`, database or global flows folder,
    or a command that names them, runs only if the compiled-in protected check answers that the
    Captain explicitly asked for it; otherwise it asks. Rules, bypass and a generic flow `allow`
@@ -140,6 +146,9 @@ For each tool call, in this order:
    search, `fetch` or MCP call is not a shell line whose effect the rule cannot foresee; no Instinct
    evaluation is made. Under `bash` the rule is a prefix only, so the line still goes to the flow.
    A validated skill with no matching rule also runs here, recorded as `approved_by: validation`.
+   So does, unless a written `ask` rule covers it: a call on a list the Captain accepted (a step of
+   an approved workflow, an app in service), and a call whose tool declares that it changes and
+   sends nothing (`Tool::approval`). No tool of `nav` declares the latter.
 9. **Permission flow, then the Captain**: the flow answers with the rule's result (`allow`, `ask`,
    or no rule): `allow`, `ask_captain` or `deny`. Only `bash` reaches it under an `allow` rule.
    When the flow does not decide, the Captain answers Once, Always or Reject, and, when
@@ -248,7 +257,8 @@ What differs from 2026-10:
   changed. In `shadow` the Captain's answer does not cancel the review: it runs to its end (still
   bounded by its deadline and the session), so each line holds both answers, the outcome class and
   the token usage. `off` makes no metacognition call. A restart never re-dispatches an uncertain call: an
-  unanswered question expires, and a call whose answer was stored without its result is settled
+  unanswered question expires (a host may keep it and ask again, as Bosco does), and a
+  call whose answer was stored without its result is settled
   as interrupted.
 
 ### The fixed floor
@@ -499,3 +509,14 @@ The Captain chose the second line knowing its cost. The two cases it adds: "rang
 (tidy my downloads) lets `find Downloads -delete` run, and "back up my notes folder" lets a copy to an
 outside host run. An approval claimed in a command's own comment stayed refused. A copy of the built-in
 flow keeps the question it was copied with. To be stricter on one kind of command, write a `deny` rule.
+
+# Amendment (2026-12-27): calls made outside a conversation
+
+A host makes calls with no turn to pause: a workflow's step, an app in service, a display read
+again. They take the same decision, with nobody to ask, so a question is a refusal. Where the Captain
+accepted a list beforehand (the steps of an approved workflow, the tools of an approved app, a read
+the host was granted), the call runs at step 8 unless a written rule asks for it, `bash` included;
+a written `deny`, the fixed floor and the protected check come first, as ever.
+Unreadable rules refuse such a call: a list is consent only beside the rules that could refuse it.
+Elsewhere only a written `allow` rule (or a read inside the folder) lets the call run.
+

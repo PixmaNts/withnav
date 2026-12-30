@@ -9,12 +9,11 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use withnav::agent::host::HostComposition;
-use withnav::provider::openai::ClientCache;
 use withnav::server::AppState;
 use withnav::session::{NoHooks, Service};
 
 mod common;
-use common::server::TestServerConfig;
+use common::server::{TestServerConfig, clients};
 
 const TOKEN: &str = "seam-test-token-0123456789abcdef0123456789";
 
@@ -26,8 +25,8 @@ fn both_states(root: &std::path::Path) -> (AppState, AppState) {
     let builtin = TestServerConfig::unreachable(&root.join("a"))
         .bearer_token(TOKEN)
         .config();
-    let builtin = AppState::with_hooks(builtin, Arc::new(NoHooks), Arc::new(ClientCache::new()))
-        .expect("builtin state");
+    let builtin =
+        AppState::with_hooks(builtin, Arc::new(NoHooks), clients()).expect("builtin state");
     let config = TestServerConfig::unreachable(&root.join("b"))
         .bearer_token(TOKEN)
         .config();
@@ -36,7 +35,7 @@ fn both_states(root: &std::path::Path) -> (AppState, AppState) {
         session,
         Arc::new(NoHooks),
         HostComposition::withnav(),
-        Arc::new(ClientCache::new()),
+        clients(),
     )
     .expect("service");
     let hosted = AppState::from_service(service, http);

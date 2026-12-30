@@ -66,7 +66,10 @@ impl Session {
                 "Not cancelled: your message already started, in one turn with another \
                  client's message.\n",
             ),
-            (Err(error), _) => tracing::warn!(%error, "cancel"),
+            (Err(error), _) => {
+                tracing::warn!(%error, "cancel");
+                self.say(&format!("Not cancelled: {error}\n"));
+            }
             _ => {}
         }
     }

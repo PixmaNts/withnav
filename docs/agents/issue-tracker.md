@@ -11,7 +11,7 @@ Two places, two purposes:
 disappear. So:
 
 - **A decision never stays only in local notes.** It goes to an ADR in `docs/adr/`, or to the
-  specification it changes (for the assistant, `docs/architecture/assistant-engine.md`).
+  specification it changes (for the assistant, `docs/architecture/bosco-engine.md`).
 - Work that must outlive the session becomes a GitHub issue.
 - A tracked file never sends its reader to a file of `.scratch/`.
 

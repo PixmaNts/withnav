@@ -21,6 +21,37 @@ pub enum FetchVerdict {
 pub trait FetchGuard: Send + Sync {
     /// Judges the full `url`, as the permission rules spell it.
     fn check<'a>(&'a self, url: &'a str) -> futures::future::BoxFuture<'a, FetchVerdict>;
+
+    /// Whether a redirect to another origin is followed to `target`, which is then judged as
+    /// any address.
+    fn follows(&self, _target: &reqwest::Url) -> bool {
+        false
+    }
+}
+
+#[cfg(feature = "test-support")]
+static STAND_INS: std::sync::Mutex<Vec<(String, SocketAddr)>> = std::sync::Mutex::new(Vec::new());
+
+/// Serves the host name `host` from `address`, as a public one, to a host's integration tests:
+/// they reach no public site.
+#[cfg(feature = "test-support")]
+pub fn stand_in(host: &str, address: SocketAddr) {
+    STAND_INS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((host.to_owned(), address));
+}
+
+pub(super) fn stood_in(_host: &str) -> Option<SocketAddr> {
+    #[cfg(feature = "test-support")]
+    return STAND_INS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(host, _)| host == _host)
+        .map(|(_, address)| *address);
+    #[cfg(not(feature = "test-support"))]
+    None
 }
 
 /// Whether `address` is a host of the public internet: not this machine, a private or shared

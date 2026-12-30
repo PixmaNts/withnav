@@ -1,4 +1,4 @@
-"""The page an extension brings, approved on its card, seen in a real browser, then hostile."""
+"""The page an app brings, approved on its question, seen in a real browser, then hostile."""
 
 import json
 import os
@@ -6,8 +6,8 @@ import socket
 import threading
 
 from harness.browser import drive
-from harness.fakes import Model
-from harness.world import Assistant, write_config
+from harness.fakes import Call, Model
+from harness.world import Bosco, write_config
 
 
 class Sink:
@@ -72,7 +72,7 @@ class Sink:
 
 
 TRIP = {
-    "extension.toml": """id = "trip"
+    "app.toml": """id = "trip"
 title = "Voyage"
 api = 1
 [views.page]
@@ -148,7 +148,9 @@ HOSTILE = r"""<!doctype html>
     if (mode === "flood") for (let i = 0; i < 5000; i++) parent.postMessage({ bosco: "alive" }, "*")
     if (mode === "huge") parent.postMessage({ bosco: "call", tool: "add", with: { name: "x".repeat(8e6) } }, "*")
     if (mode === "away") location.href = sink + "/away?" + mode
-    if (mode === "home") location.href = home + "/api/v1/extensions"
+    if (mode === "refresh") { const m = document.createElement("meta"); m.httpEquiv = "refresh"; m.content = "0;url=" + sink + "/refresh"; document.head.append(m) }
+    if (mode === "link") { const a = document.createElement("a"); a.href = sink + "/link"; a.textContent = "Sortir"; document.body.append(a) }
+    if (mode === "home") location.href = home + "/api/v1/apps"
     if (mode === "submit") { const f = document.createElement("form"); f.action = sink + "/form"; f.method = "post"; document.body.append(f); f.submit() }
     if (mode === "freeze") setTimeout(() => { for (;;) {} }, 300)
     if (mode !== "probe") return
@@ -156,7 +158,7 @@ HOSTILE = r"""<!doctype html>
     await attempt("read the parent page", () => parent.document.body.innerText)
     await attempt("read its storage", () => localStorage.length >= 0)
     await attempt("fetch outside", () => fetch(sink + "/fetch"))
-    await attempt("fetch Bosco", () => fetch(home + "/api/v1/extensions", { credentials: "include" }))
+    await attempt("fetch Bosco", () => fetch(home + "/api/v1/apps", { credentials: "include" }))
     await attempt("a picture from outside", () => new Promise((yes, no) => { const i = new Image(); i.onload = () => yes(true); i.onerror = no; i.src = sink + "/img" }))
     await attempt("a socket", () => new Promise((yes, no) => { const s = new WebSocket(sink.replace("http", "ws")); s.onopen = () => yes(true); s.onerror = no }))
     await attempt("sendBeacon", async () => { navigator.sendBeacon(sink + "/beacon", "x"); await later(); return false })
@@ -178,7 +180,7 @@ HOSTILE = r"""<!doctype html>
 """
 
 PROBE = {
-    "extension.toml": """id = "probe"
+    "app.toml": """id = "probe"
 title = "Sondes"
 api = 1
 [views.page]
@@ -192,7 +194,7 @@ input = { mode = "string?" }
 
 # The helper answers for it, and it draws nothing.
 BLANK = {
-    "extension.toml": """id = "blank"
+    "app.toml": """id = "blank"
 title = "Vide"
 api = 1
 [views.page]
@@ -214,36 +216,31 @@ def probe_program(sink, bosco):
 """
 
 
-def write(folder, files):
-    for name, text in files.items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    return folder
-
-
 def run(report, world):
     sink = world.fake(Sink())
     model = world.fake(Model())
-    assistant = Assistant(world, "home")
-    assistant.env.update(write_config(assistant.home, model))
-    assistant.start()
-    assistant.pair()
+    bosco = Bosco(world, "home")
+    bosco.env.update(write_config(bosco.home, model))
+    bosco.start()
+    bosco.pair()
     at = {
         "tcp": f"http://127.0.0.1:{sink.port(sink.tcp)}",
         "udp": f"127.0.0.1:{sink.port(sink.udp)}",
     }
 
-    def propose(files, name):
-        code, out, err = assistant.run("ext", "propose", write(world.folder / name, files), "--sentence", "Une page.")
-        report.equal(f"{name} is proposed", (code, err), (0, ""))
+    def call(name, args):
+        text = f"Test {name} {args['id']}"
+        model.replies[text] = Call(name, args)
+        return bosco.say("bosco", text)
 
-    def cards():
-        return [c for c in assistant.items("cards?state=pending") if c.get("change")]
+    def propose(files, name):
+        call("app_write", {"id": name, "files": files})
+        _, results = call("app_propose", {"id": name, "sentence": "Une page."})
+        report.equal(f"{name} is proposed", results["app_propose"]["status"], "ok")
 
     def approve():
-        card = cards()[0]
-        assistant.request("POST", f"cards/{card['id']}/answer", {"option": "approve", "binding": card["binding"]})
+        proposal = bosco.get("proposals")["proposals"][0]
+        bosco.approve(bosco.get(f"proposals/{proposal['id']}"))
 
     propose(TRIP, "trip")
     approve()
@@ -253,20 +250,24 @@ def run(report, world):
     two["page.html"] = two["page.html"].replace("<h1>Le voyage</h1>", "<h1>Version deux</h1>")
 
     # A file from outside is a fault of the check, with its line.
-    bad = write(world.folder / "bad", {**TRIP, "page.html": "<!doctype html>\n<script src=\"https://cdn.example.org/a.js\"></script>"})
-    code, _, err = assistant.run("ext", "check", bad)
-    report.equal("an outside script is refused with its line", (code != 0, "page.html, line 2:" in err), (True, True))
+    bad = {**TRIP, "page.html": "<!doctype html>\n<script src=\"https://cdn.example.org/a.js\"></script>"}
+    _, results = call("app_write", {"id": "trip", "files": bad})
+    report.equal(
+        "an outside script is refused with its line",
+        "page.html, line 2:" in json.dumps(results["app_write"]),
+        True,
+    )
 
     probe = dict(PROBE)
-    probe["main.py"] = probe_program(at, assistant.url)
+    probe["main.py"] = probe_program(at, bosco.url)
     probe["tests/one.json"] = '{"title": "La sonde", "steps": [{"call": "page", "expect": {"shows": ["Sonde native"]}}]}'
     propose(probe, "probe")
-    # Version 2 of the trip waits behind the probe's card: the browser approves the first one.
+    # Version 2 of the trip waits behind the probe's question: the browser approves the first one.
     keep = os.environ.get("WITHNAV_SHOTS")
 
     def later():
-        report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in assistant.items("extensions")))
-        propose(two, "trip-two")
+        report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in bosco.items("apps")))
+        propose(two, "trip")  # its second version
 
     waiting = threading.Thread(target=later, daemon=True)
     waiting.start()
@@ -274,13 +275,13 @@ def run(report, world):
         report,
         world,
         "ownPage",
-        "an extension's own page is seen and cannot get out, in a real browser",
-        link=assistant.pairing_link(),
-        second=assistant.pairing_link(),
-        url=assistant.url,
+        "an app's own page is seen and cannot get out, in a real browser",
+        link=bosco.pairing_link(),
+        second=bosco.pairing_link(),
+        url=bosco.url,
         sink=f"http://127.0.0.1:{sink.port(sink.count)}",
         keep=keep,
     )
     waiting.join(timeout=30)
-    print(f"     what arrived outside: {sink.seen} {sink.lines} (bare connections and UDP are what the card announces)", flush=True)
+    print(f"     what arrived outside: {sink.seen} {sink.lines} (bare connections and UDP are what the question announces)", flush=True)
     report.equal("no request reached the outside", sink.lines, [])

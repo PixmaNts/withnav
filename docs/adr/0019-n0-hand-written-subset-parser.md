@@ -1,10 +1,10 @@
-# N0 expressions are parsed by a hand-written subset parser in `assistant-core`
+# N0 expressions are parsed by a hand-written subset parser in `bosco-core`
 
 Date: 2026-12-09
 
-Status: Accepted; in service. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
+Status: Accepted; in service. Specification: [05-code-n0-n1.md](../architecture/bosco-tech/05-code-n0-n1.md)
 §1. The « §5 » and « §6 » quoted below are sections of its first version: §5 asked to try Monty's parser and
-type checker first, §6 set the trial of 2026-12-08 and its thresholds. Implemented in `crates/assistant-core/src/n0/` on branch `assistant/n0`: commit
+type checker first, §6 set the trial of 2026-12-08 and its thresholds. Implemented in `crates/bosco-core/src/n0/` on branch `assistant/n0`: commit
 `0d93fd04`, written before this record and kept unchanged, then commit `4a6cab7c`, which adds
 literal lists after `in` (see Consequences).
 
@@ -26,7 +26,7 @@ The parser is the first stage. Type, schema and guard checks and the evaluator b
 
 Constraints on the choice:
 
-- `assistant-core` holds pure rules. It must not depend on the N1 runtime or on a Python
+- `bosco-core` holds pure rules. It must not depend on the N1 runtime or on a Python
   installation.
 - The subset is small: literals, names, field and bracket access, list indexing, comparisons,
   `and`/`or`/`not`, arithmetic, the conditional expression, and a fixed list of calls, including a
@@ -40,10 +40,10 @@ trial did not measure either: its checker was throwaway Python built on CPython'
 
 ## Decision
 
-- **A hand-written lexer and recursive-descent parser** in `assistant-core::n0::syntax`.
+- **A hand-written lexer and recursive-descent parser** in `bosco-core::n0::syntax`.
   - It accepts only the subset grammar and produces a subset tree whose nodes carry byte spans.
   - Constructs outside the subset are refused with stable `n0.*` codes, defined in
-    `assistant-core::n0::diagnostics`.
+    `bosco-core::n0::diagnostics`.
   - It adds no dependency.
 - **The grammar reference is CPython's `ast.parse(text, mode="eval")`.**
   - An accepted text must parse there to an equivalent tree under a fixed mapping. For example,
@@ -65,7 +65,7 @@ trial did not measure either: its checker was throwaway Python built on CPython'
   - list displays are accepted only as a non-empty list of literals forming the whole right
     operand of `in` or `not in`; tuple, set and dict displays, and lists anywhere else, are refused
     (see Consequences).
-- **Ownership**: `assistant-core::n0` owns the parser, the type checker and the evaluator. Monty's
+- **Ownership**: `bosco-core::n0` owns the parser, the type checker and the evaluator. Monty's
   type checker is not used for N0, either linked or in the worker pool (see Alternatives). Monty
   stays the N1 runtime, outside core. Specification §5 needs amending to match.
 - **Parity proof**: the CPython differential test planned for the evaluator also covers syntax.
@@ -129,13 +129,13 @@ After the list-literal addition (`4a6cab7c`), the same runs give:
     already flagged it: "no checker-effort budget triggering CEL".
   - The trial report nevertheless rules "Checker effort within budget … pass — N0 stays Python, no
     CEL switch". It gives two figures: "~250 lines of throwaway Python" for its checker, and "a
-    bounded few hundred lines of Rust in `assistant-core`, matching the pre-trial budget" for the
+    bounded few hundred lines of Rust in `bosco-core`, matching the pre-trial budget" for the
     production checker. That budget exists nowhere, so this record treats the report's pass on
     effort as unsupported. It is not a waiver for the production effort.
   - Measured on 2026-12-09, in non-blank lines, excluding comments, Python docstrings and Rust doc
     comments:
 
-    | Part | Trial checker (`checker-round.py`, Python) | Production (`assistant-core::n0`, Rust) |
+    | Part | Trial checker (`checker-round.py`, Python) | Production (`bosco-core::n0`, Rust) |
     | --- | --- | --- |
     | Lexing and grammar | 0: CPython's `ast` module | included in the next row |
     | Subset rules and refusals | 61 | 898 at `0d93fd04`; 951 at `4a6cab7c` |
@@ -192,7 +192,7 @@ After the list-literal addition (`4a6cab7c`), the same runs give:
 
 ## Notes
 
-2026-12-22. The type and guard checker and the evaluator are written, in `crates/assistant-core/src/n0/`, and a
+2026-12-22. The type and guard checker and the evaluator are written, in `crates/bosco-core/src/n0/`, and a
 test compares the evaluator with recorded CPython results. N0 also has `is_set(x)`. The workspace now
-declares Rust 1.98, and Monty is in it through `assistant-n1-worker`; the parser stayed. The
+declares Rust 1.98, and Monty is in it through `bosco-n1-worker`; the parser stayed. The
 specification describes N0 with literal lists after `in`.

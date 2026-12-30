@@ -126,7 +126,6 @@ pre code { padding: 0; white-space: pre; background: none; }
 .note-details { margin: 8px 0 0 18px; color: var(--nav-fg); }
 .note-details > :first-child { margin-top: 0; }
 .note-details .code-block { margin: 0 0 10px; }
-.note-lead { margin: 0 0 8px; color: var(--nav-fg); }
 .note-section { margin-bottom: 3px; font-size: 0.875rem; font-weight: 600; color: var(--nav-fg); }
 .note-intent { margin-bottom: 10px; padding-left: 9px; border-left: 1px solid var(--vscode-panel-border, var(--vscode-widget-border)); }
 .note-intent p { margin-bottom: 6px; }

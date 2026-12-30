@@ -382,8 +382,8 @@ pub fn route_key(
                 KeyCode::Enter if p.cursor == p.choices.options.len() => {
                     Some(Action::QuestionCustom)
                 }
-                KeyCode::Enter => Some(Action::AnswerQuestion(
-                    withnav_client_api::tools::AskAnswer {
+                KeyCode::Enter => Some(Action::AnswerQuestion {
+                    answer: withnav_client_api::tools::AskAnswer {
                         question_call_id: p.call_id.clone(),
                         selected: if p.choices.multiple {
                             p.selected.clone()
@@ -392,7 +392,8 @@ pub fn route_key(
                         },
                         custom: None,
                     },
-                )),
+                    revision: editor.revision(),
+                }),
                 _ => None,
             };
         }
@@ -402,14 +403,14 @@ pub fn route_key(
             }
             if key.code == KeyCode::Enter && !editor.text().trim().is_empty() {
                 let custom = editor.text().trim().to_owned();
-                editor.clear_if_revision(editor.revision());
-                return Some(Action::AnswerQuestion(
-                    withnav_client_api::tools::AskAnswer {
+                return Some(Action::AnswerQuestion {
+                    answer: withnav_client_api::tools::AskAnswer {
                         question_call_id: p.call_id.clone(),
                         selected: p.selected.clone(),
                         custom: Some(custom),
                     },
-                ));
+                    revision: editor.revision(),
+                });
             }
         }
     }

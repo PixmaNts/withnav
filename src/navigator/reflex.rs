@@ -466,8 +466,9 @@ impl ReflexContext {
         self.model.is_some()
     }
 
-    /// The metacognition's refreshed text, once one exists.
-    #[allow(dead_code)]
+    /// The metacognition's refreshed text, once one exists. Test-only: the live path asks for a
+    /// conversation target through `text_for_target`.
+    #[cfg(test)]
     pub(crate) async fn text(&self) -> Option<String> {
         self.cache.lock().await.text.clone()
     }

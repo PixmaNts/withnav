@@ -871,22 +871,9 @@ impl McpManager {
         Ok((html, body["csp"].clone()))
     }
 
-    /// Calls a tool for an MCP App. Arguments come from app code in a client, so they are
-    /// bounded before anything is sent; the response is bounded before it is copied into a JSON
-    /// value and again after redaction, which can lengthen it.
-    pub async fn call_ui_tool(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-        arguments: serde_json::Map<String, serde_json::Value>,
-    ) -> Result<serde_json::Value, McpUiError> {
-        let tool = self.ui_tool(server_id, tool_name, &arguments)?;
-        self.call_admitted_ui_tool(&tool, arguments).await
-    }
-
     /// The tool an MCP App names on `server_id`, by its name there or its name in a session, once
     /// the arguments are within bounds. Nothing is sent.
-    pub(crate) fn ui_tool(
+    pub fn ui_tool(
         &self,
         server_id: &str,
         tool_name: &str,
@@ -910,8 +897,10 @@ impl McpManager {
     }
 
     /// Calls exactly the tool [`Self::ui_tool`] found: a list that changed since then and no
-    /// longer holds it under both names refuses the call instead of naming another tool.
-    pub(crate) async fn call_admitted_ui_tool(
+    /// longer holds it under both names refuses the call instead of naming another tool. The
+    /// response is bounded before it is copied into a JSON value and again after redaction,
+    /// which can lengthen it.
+    pub async fn call_admitted_ui_tool(
         &self,
         admitted: &McpTool,
         arguments: serde_json::Map<String, serde_json::Value>,

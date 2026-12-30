@@ -2,9 +2,9 @@
 
 Date: 2026-12-16
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4.2,
-§6.3; [01-execution-core.md](../architecture/assistant-tech/01-execution-core.md) §8;
-[03-definitions.md](../architecture/assistant-tech/03-definitions.md) §2. Related:
+Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.md) §4.2,
+§6.3; [01-execution-core.md](../architecture/bosco-tech/01-execution-core.md) §8;
+[03-definitions.md](../architecture/bosco-tech/03-definitions.md) §2. Related:
 [0017](../adr/0017-assistant-generic-engine.md), [0023](../adr/0023-task-steps-composable.md),
 [0024](../adr/0024-workflow-modification.md).
 
@@ -62,7 +62,7 @@ answer only recorded the option without resuming the run. The `waiting` run stat
   compare-and-swap as the web app (one answer across surfaces) and triggers the event-run drain,
   and the keyboard is cleared after answering or expiry. `telegram-state.json` records the ids of
   cards already sent (`asks_sent`, old state files still load); the set is pruned to still-pending
-  cards, a failed send is retried on the next sweep, and a card answered on the web is never sent.
+  cards, a failed send is retried on the next sweep unless Telegram refused the card, which then waits on the web app, and a card answered on the web is never sent.
   A click on an expired card marks it expired, requeues its waiting run and resumes into
   `on_refused`; Telegram does not accept free text as an answer and still refers the owner to the
   web app for permission cards.
@@ -86,3 +86,13 @@ Out of scope when written: Telegram step-card buttons, and `ask` inside a loop b
 
 2026-12-22. Both limits are gone. Telegram sends the buttons, as « Telegram phase 2 » above says, and a loop body
 admits `ask`, with one card per iteration.
+
+2026-12-30. The code now calls this card a question (table `run_question`, `run_questions/mod.rs`). What
+changed with it:
+
+- It waits one day. There are no quiet hours, and `urgent` is gone.
+- « Ignorer » is a third answer on the page: neither a yes nor a no, it takes `on_refused` as an expiry does.
+- `choose` can stand in place of `options`: the owner picks one item of a list of at most 20.
+- It goes to Telegram only when the workflow has `ask_on_telegram`, and shows its context as text, not JSON.
+  `telegram-state.json` keeps the questions sent under `asked`.
+- Telegram answers permission requests too.

@@ -12,8 +12,8 @@ use crate::bus::command::{Command, ContentBlock, DeliveryMode};
 use crate::bus::event::ROOT_ACTOR_ID;
 use crate::error::ServerError;
 use crate::secrets::{
-    SecretAccepted, SecretAccess, SecretError, SecretNote, SecretOutcome, SecretSubmission,
-    SecretView, declined_text, stored_text,
+    SecretAccepted, SecretAccess, SecretError, SecretNote, SecretOutcome, SecretRequestDetails,
+    SecretSubmission, SecretView, declined_text, stored_text,
 };
 
 /// How many parent links the owner lookup follows. Live trees are one level deep (a child cannot
@@ -145,6 +145,26 @@ impl Service {
         settle_result(accepted, stored)
     }
 
+    /// The answer to a `request_secret` when the host keeps the value itself: `keep` stores it
+    /// while the request still waits, and returns what the model reads. Nothing enters this
+    /// service's store.
+    pub async fn settle_secret_kept(
+        &self,
+        id: SessionId,
+        request_id: &str,
+        keep: impl FnOnce(&SecretRequestDetails) -> Result<String, ServerError>,
+    ) -> Result<(), ServerError> {
+        let handle = self.secret_handle(id).await?;
+        accept_secret_answer(&handle, request_id, |details| {
+            let told = keep(&details)?;
+            let stored = SecretOutcome::Stored;
+            let note = note(Some(request_id), &details.name, stored, None);
+            Ok(note_command(id, told, note))
+        })
+        .await
+        .map(drop)
+    }
+
     async fn provide_later(
         &self,
         id: SessionId,
@@ -171,7 +191,7 @@ impl Service {
             .iter()
             .any(|view| view.name == name);
         let view = self.store(owner, handle, &name, &submission)?;
-        if !replaced && !handle.status.pending_ask() && handle.permissions_waiting().is_none() {
+        if !replaced && !handle.status.pending_ask() {
             let text = format!("The Captain provided a secret: {}", stored_text(&view));
             let note = note(
                 (!request_id.is_empty()).then_some(request_id),
@@ -217,13 +237,6 @@ impl Service {
                 }
                 e => ServerError::MalformedBody(e.to_string()),
             })
-    }
-}
-
-impl SessionHandle {
-    /// The permission request this session waits on, if any.
-    fn permissions_waiting(&self) -> Option<Ulid> {
-        self.status.pending_permission()
     }
 }
 

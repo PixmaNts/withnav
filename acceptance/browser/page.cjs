@@ -86,7 +86,13 @@ async function mainScreens(page, errors) {
       await settled(page)
       await page.screenshot({ path: `${shots}/${hash}-${width}.png` })
       const title = await page.title()
-      const alerts = await page.locator("main [role=alert]:visible").allInnerTexts()
+      const alerts = await page.locator("main [role=alert]:visible").evaluateAll((nodes) => nodes
+        .filter((node) => !node.textContent.includes("La configuration globale impose ce modèle"))
+        .map((node) => node.innerText))
+      if (hash === "personas") {
+        const notices = await page.locator("main [role=alert]:visible").allInnerTexts()
+        check(`Personas explains the configured model at ${width} px`, notices.some((text) => text.includes("La configuration globale impose ce modèle") && text.includes("fake/chat")), notices.join(" | "))
+      }
       const wide = await overflow(page)
       const problems = [
         ...(title.startsWith(label) ? [] : [`title « ${title} »`]),
@@ -98,10 +104,14 @@ async function mainScreens(page, errors) {
   await page.goto(`${url}/#taches`)
   const task = page.locator("article[data-task-id]").first()
   await task.waitFor()
-  check("Travail shows the seeded tasks", (await page.locator("article[data-task-id]").count()) === 3)
-  await page.goto(`${url}/#workflows`)
-  await page.getByText("demo-releve-matin").first().waitFor()
-  check("Workflows shows a seeded workflow", true)
+  check("Travail shows the tasks", (await page.locator("article[data-task-id]").count()) === 3)
+}
+
+async function quietQuestion(page) {
+  await page.goto(link)
+  const question = page.locator('[data-section="today-question"][data-kind="run"]').filter({ hasText: "quiet" })
+  await question.waitFor()
+  check("the workflow question waits on Today", await question.isVisible())
 }
 
 /**
@@ -111,8 +121,8 @@ async function mainScreens(page, errors) {
 async function keptAnswer(page, errors) {
   await page.goto(link)
   await page.locator("[data-section=shell]").waitFor()
-  await page.goto(`${url}/#conversation/coordinator/${input.conversation}`)
-  const answer = page.getByRole("article", { name: "Réponse dessinée : Mes tâches" })
+  await page.goto(`${url}/#conversation/bosco/${input.conversation}`)
+  const answer = page.getByRole("article", { name: "Affichage : Mes tâches" })
   await answer.waitFor()
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 800 })
@@ -144,42 +154,42 @@ async function keptAnswer(page, errors) {
   await kept.getByText("Rendre les livres").waitFor()
   check("« Actualiser » reads what changed since", true)
   await kept.getByRole("button", { name: "Donner une page à Mes tâches du jour" }).click()
-  await page.locator("[data-section=apps-column] a").click()
+  await page.locator("[data-section=bar-column] a").click()
   await page.getByRole("heading", { level: 1, name: "Mes tâches du jour" }).waitFor()
   await page.setViewportSize({ width: 360, height: 800 })
-  await page.getByRole("link", { name: "Apps" }).click()
-  await page.locator("[data-section=apps-grid] a").first().waitFor()
-  const grid = await page.locator("[data-section=apps-grid] a").allInnerTexts()
+  await page.locator('a[href="#bar"]:visible').first().click()
+  await page.locator("[data-section=bar-grid] a").first().waitFor()
+  const grid = await page.locator("[data-section=bar-grid] a").allInnerTexts()
   const gear = await page.getByRole("link", { name: "Administration", exact: true }).isVisible()
   check("on a phone its page is under « Apps » and Administration in the header", grid.join() === "Mes tâches du jour" && gear, `${grid} ${gear}`)
   check("the page logs no console error", errors.length === 0, errors.join(" | "))
 }
 
-/** An extension's own page: what he sees of it, and everything a hostile one tries. */
+/** An app's own page: what he sees of it, and everything a hostile one tries. */
 async function ownPage(page, errors) {
   const { sink, keep } = input
   await page.goto(link)
   await shell(page).waitFor()
-  const frameOf = (p) => p.frameLocator("iframe[title^='Page de l’extension']")
-  const iframe = page.locator("iframe[title^='Page de l’extension']")
-  const header = page.getByText(/Page écrite par l’extension « Voyage », version \d+/)
+  const frameOf = (p) => p.frameLocator("iframe[title^='Page de l’app']")
+  const iframe = page.locator("iframe[title^='Page de l’app']")
+  const header = page.getByText(/Page écrite par l’app « Voyage », version \d+/)
   // Past the colours' transitions, or a change of theme is caught half way.
   const shoot = async (p, name) => { if (keep) { await p.waitForTimeout(600); await p.screenshot({ path: `${keep}/${name}.png`, fullPage: true }) } }
 
-  // The card: its sentence, and the page among the files.
+  // The question: its sentence, and the page among the files.
   await page.goto(`${url}/#aujourdhui`)
   await page.getByText("Elle apporte sa propre page « Sondes »").waitFor()
-  const card = await page.locator("main").innerText()
-  check("the card says what the page receives and could send", card.includes("même celles qu’elle n’affiche pas"), card.slice(0, 600))
-  check("and does not say there is no access to the Internet at all", card.includes("Son programme n’a pas accès à Internet.") && !card.includes("N’a aucun accès"), card.slice(0, 900))
+  const question = await page.locator("main").innerText()
+  check("the card says what the page receives and could send", question.includes("même celles qu’elle n’affiche pas"), question.slice(0, 600))
+  check("and does not say there is no access to the Internet at all", question.includes("Son programme n’a pas accès à Internet.") && !question.includes("N’a aucun accès"), question.slice(0, 900))
   await page.getByText(/Le code : \d+ fichiers/).first().click()
-  check("the card shows the HTML like the other files", (await page.getByText("page.html", { exact: true }).count()) > 0)
+  check("the question shows the HTML like the other files", (await page.getByText("page.html", { exact: true }).count()) > 0)
   for (const [width, height] of [[390, 844], [1280, 800]]) {
     for (const scheme of ["dark", "light"]) {
       await page.emulateMedia({ colorScheme: scheme })
       await page.setViewportSize({ width, height })
       await painted(page)
-      await shoot(page, `card-${width}-${scheme}`)
+      await shoot(page, `question-${width}-${scheme}`)
     }
   }
   await page.getByRole("button", { name: "Approuver", exact: true }).click()
@@ -244,9 +254,14 @@ async function ownPage(page, errors) {
   // Version 2 is approved while version 1 is open.
   await page.evaluate(async () => {
     for (;;) {
-      const cards = await (await fetch("/api/v1/cards?state=pending")).json()
-      const card = cards.items.find((c) => c.change?.target_kind === "extension")
-      if (card) return fetch(`/api/v1/cards/${card.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: card.binding }) })
+      const { proposals } = await (await fetch("/api/v1/proposals")).json()
+      const proposal = proposals.find((p) => p.kind === "app" && p.target === "trip")
+      if (proposal) {
+        const shown = await (await fetch(`/api/v1/proposals/${proposal.id}`)).json()
+        const answer = await fetch(`/api/v1/proposals/${proposal.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ choice: "approve", shown: shown.shown }) })
+        if (!answer.ok) throw new Error(`proposal answer: ${answer.status}`)
+        return
+      }
       await new Promise((done) => setTimeout(done, 200))
     }
   })
@@ -254,7 +269,7 @@ async function ownPage(page, errors) {
   check("a change of version closes the old page and opens the new one", (await page.getByText("version 2").count()) > 0 && (await iframe.count()) === 1)
 
   // One address: once, and for the session that asked.
-  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/extensions/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
+  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/apps/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
   const status = (p, address) => p.evaluate(async (a) => (await fetch(a)).status, address)
   const other = await stranger(page)
   await other.goto(input.second)
@@ -303,8 +318,13 @@ async function ownPage(page, errors) {
   await falls("flood", "Cette page envoie trop de messages.")
   await falls("huge", "Cette page envoie ce que Bosco n’attend pas.")
   await falls("away", "Cette page a essayé d’aller ailleurs.")
+  await falls("refresh", "Cette page a essayé d’aller ailleurs.")
+  await page.goto(hostile("link"))
+  await frameOf(page).getByText("Sortir").click()
+  await page.waitForTimeout(1500)
+  check("link: Bosco's address did not change", page.url() === hostile("link"), page.url())
   const own = []
-  page.on("response", (r) => { if (r.frame() !== page.mainFrame() && new URL(r.url()).pathname === "/api/v1/extensions") own.push(r.status()) })
+  page.on("response", (r) => { if (r.frame() !== page.mainFrame() && new URL(r.url()).pathname === "/api/v1/apps") own.push(r.status()) })
   await falls("home", "Cette page a essayé d’aller ailleurs.")
   check("home: a page that goes to an address of Bosco does not carry his session", own.join() === "401", own.join() || "no answer seen")
   await falls("submit", /Cette page (a essayé d’aller ailleurs|a une erreur)\.|Cette page ne répond/).catch(async () => {
@@ -320,7 +340,7 @@ async function ownPage(page, errors) {
   await press(page, "Toujours sans mise en page")
   await page.goto(hostile("probe"))
   await page.getByText("Sonde native", { exact: true }).waitFor()
-  check("« Toujours sans mise en page » holds for that extension", (await iframe.count()) === 0)
+  check("« Toujours sans mise en page » holds for that app", (await iframe.count()) === 0)
   await page.goto(`${url}/#page/trip/page`)
   await iframe.waitFor()
   check("and for that one alone", true)
@@ -633,14 +653,14 @@ async function pictures(page) {
         await rights.getByRole("group", { name: new RegExp(`^${name}`) }).evaluate((group, end) => group.setAttribute("data-picture", end), name)
       await save(persona, "tools", around(persona, ["[data-picture=Web]", "[data-picture=Shell]"], 2))
     }
-    if (names.includes("card")) {
-      // Wide to open the card from the conversation's side column, then as narrow as a phone.
-      const talk = await open(`conversation/coordinator/${conversation}`, 1280)
-      await talk.locator("button[data-action=card-open]").first().click()
-      await talk.locator("article[data-card-id]").waitFor()
+    if (names.includes("question")) {
+      // Wide to open the question from the conversation's side column, then as narrow as a phone.
+      const talk = await open(`conversation/bosco/${conversation}`, 1280)
+      await talk.locator("button[data-action=question-open]").first().click()
+      await talk.locator("article[data-question-id]").waitFor()
       for (const [size, width] of [["wide", 560], ["narrow", 390]]) {
         await talk.setViewportSize({ width, height: 4000 })
-        await save(talk, `card-${size}`, around(talk, ["article[data-card-id]"]))
+        await save(talk, `question-${size}`, around(talk, ["article[data-question-id]"]))
       }
     }
   }
@@ -654,7 +674,7 @@ async function main() {
     page.setDefaultTimeout(20_000)
     const errors = listen(page)
     try {
-      await { pictures, firstStart, mainScreens, keptAnswer, ownPage, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
+      await { pictures, firstStart, mainScreens, quietQuestion, keptAnswer, ownPage, password, identityProvider, providerStopped, providerStillStopped, behindProxy, restored, open, stillConnected }[scenario](page, errors)
     } catch (error) {
       await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {})
       check("the page answers the journey", false, `${error.message} | ${errors.join(" | ")}`)

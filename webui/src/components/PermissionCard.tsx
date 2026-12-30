@@ -7,11 +7,14 @@ import type { ChatWords } from "../session/words";
 type Decision = "allow_once" | "allow_always" | "reject";
 
 /**
- * "Hold for me": stops the parallel review of a request and keeps the card for the Captain. It is
- * a context, not a prop of the answer callback, so the conversation view that renders the card
- * does not have to know the review exists.
+ * What a permission or question card offers besides its answers: "Hold for me" (stops the parallel
+ * review and keeps the card) and, where the server takes it, "Ignore". A context, not a prop, so
+ * the conversation view that renders a card does not have to know either exists.
  */
-export const PermissionHoldContext = createContext<{ hold: (requestId: string) => Promise<void> } | null>(null);
+export const CardActionsContext = createContext<{
+  hold: (requestId: string) => Promise<void>;
+  ignore?: (questionId: string) => Promise<void>;
+} | null>(null);
 
 /**
  * Whether a card that appears may take the keyboard. A product showing two chats at once turns it off in the one the
@@ -42,7 +45,8 @@ function preview(perm: Permission, words: ChatWords["permission"]): { title: str
         lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
       };
     default:
-      return { title: perm.tool, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] };
+      // With the host's sentence, the call itself is named under it, its arguments as they are.
+      return { title: perm.summary ?? perm.tool, path: perm.summary ? perm.tool : undefined, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] };
   }
 }
 
@@ -70,9 +74,9 @@ export function PermissionCard({
   readOnly?: boolean;
 }) {
   const words = useChatWords().permission;
-  const holder = useContext(PermissionHoldContext);
+  const actions = useContext(CardActionsContext);
   const takesFocus = useContext(PermissionFocusContext);
-  const [sending, setSending] = useState<Decision | "hold" | null>(null);
+  const [sending, setSending] = useState<Decision | "hold" | "ignore" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const view = preview(perm, words);
@@ -90,19 +94,18 @@ export function PermissionCard({
       setSending(null);
     }
   };
-  const hold = async () => {
-    if (!holder) return;
-    setSending("hold");
+  const act = async (name: "hold" | "ignore", run: (id: string) => Promise<void>) => {
+    setSending(name);
     setError(null);
     try {
-      await holder.hold(perm.requestId);
+      await run(perm.requestId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
     setSending(null);
   };
   const waiting = !perm.resolution;
-  const canHold = waiting && !readOnly && !!holder && perm.review?.state === "reviewing";
+  const canHold = waiting && !readOnly && !!actions && perm.review?.state === "reviewing";
   return (
     <div className={`perm${waiting ? " waiting" : ""}`} role="group" aria-label={words.group(perm.agent, perm.tool)}>
       <div className="perm-head">
@@ -143,8 +146,13 @@ export function PermissionCard({
             setMessage(event.target.value);
           }} /><span className="muted" role="status">{message ? words.bytes(new TextEncoder().encode(message).length) : ""}</span></div>
           {canHold && (
-            <button type="button" className="btn ghost" disabled={!!sending} onClick={() => void hold()}>
+            <button type="button" className="btn ghost" disabled={!!sending} onClick={() => void act("hold", actions.hold)}>
               {words.hold}
+            </button>
+          )}
+          {actions?.ignore && (
+            <button type="button" className="btn ghost" disabled={!!sending} onClick={() => void act("ignore", actions.ignore!)}>
+              {words.ignore}
             </button>
           )}
           {sending && <span className="muted">{words.sending}</span>}
@@ -220,6 +228,8 @@ function Outcome({ perm, site }: { perm: Permission; site: boolean }) {
       return <div className="outcome">{words.cancelled}</div>;
     case "expired":
       return <div className="outcome">{words.expired}</div>;
+    case "ignored":
+      return <div className="outcome">{words.ignored}</div>;
     default:
       return <div className="outcome">{perm.resolution}</div>;
   }

@@ -1,80 +1,60 @@
-# Utiliser Telegram
+# Telegram
 
-Avec un bot Telegram à vous, vous parlez au Coordinateur depuis votre téléphone et recevez les alertes.
+Avec un bot à vous, vous parlez à Bosco depuis votre téléphone et recevez ce que vous avez demandé.
 
 ## Configurer
 
-Le coffre des secrets doit exister : c’est l’[étape 6 de l’installation](install.md#6-créer-le-coffre-des-secrets).
+Le coffre des secrets doit exister : [étape 6 de l’installation](install.md#6-créer-le-coffre-des-secrets).
 
-1. Dans Telegram, écrivez à `@BotFather`, envoyez `/newbot` et suivez ses questions. Il vous donne un jeton. Gardez ce bot pour Bosco seul.
-2. Dans la page, ouvrez « Administration », « Réglages », puis « Configurer Telegram ».
-3. Collez le jeton dans « Jeton du bot » et cliquez sur « Enregistrer le jeton ».
-4. Cliquez sur « Tester la connexion ».
-5. La page affiche un code court. Envoyez ce code, seul, à votre bot.
-6. Cliquez sur « Détecter ». Repérez la conversation marquée « Cette conversation a envoyé votre code. », puis cliquez sur son bouton « C’est moi ».
-7. Cochez « Canal activé », puis cliquez sur « Enregistrer le canal ». Le canal démarre aussitôt.
+1. Dans Telegram, écrivez à `@BotFather`, envoyez `/newbot` et choisissez un nom : il vous donne un jeton. Gardez ce bot pour Bosco seul.
+2. Dans la page, ouvrez « Administration », « Réglages », « Telegram ».
+3. Collez le jeton dans « Jeton du bot », cliquez sur « Enregistrer le jeton », puis « Tester la connexion ».
+4. La page affiche un code. Envoyez ce code, seul, à votre bot.
+5. Cliquez sur « Détecter ». Repérez « Cette conversation a envoyé votre code. », puis cliquez sur « C’est moi ».
+6. Cochez « Telegram activé », puis cliquez sur « Enregistrer Telegram ». Il démarre aussitôt.
 
-Écrivez à votre bot : le Coordinateur répond. Ce que vous lui aviez envoyé avant ce premier démarrage est ignoré.
+N’importe qui peut écrire à un bot et se donner n’importe quel nom : fiez-vous au code.
 
-## Recevoir les alertes
-
-1. Dans « Réglages », ouvrez « Notifications Telegram ».
-2. Cochez « Notifications activées ».
-3. Cliquez sur « Enregistrer les réglages ». Le réglage vaut aussitôt.
-
-Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche automatique finit, ou quand les sauvegardes ratent. Une [source HTTP](triggers.md#un-flux-public) qui échoue à trois vérifications de suite est dite une fois ; son retour n’est pas annoncé. Six alertes au plus partent par heure ; « Notifications par heure (1 à 60) » change ce nombre. Au-delà, les alertes attendent le message suivant, sauf celle d’une source qui remarche entre-temps. Un message liste dix alertes au plus ; une dernière ligne dit alors combien il en manque (`and 3 more: see the web app.`). « En panne », dans « Aujourd’hui », montre toutes les pannes en cours.
-
-- **Heures calmes** : de 22 h à 8 h, les messages automatiques arrivent sans son.
-- **Résumé du matin** : à 8 h, un message liste ce qui est fait, bloqué ou à décider. Le tout premier ne sert que de point de départ. « Pas de résumé du matin » le supprime.
+Pour que les messages du bot mènent à la page, donnez son adresse dans « URL de l’interface web », sur le même formulaire, puis enregistrez Telegram.
 
 ## Ce que vous pouvez faire
 
-- Écrire au Coordinateur. Un message part après l’autre : attendez la réponse.
-- Lire une réponse dessinée : elle arrive en texte, avec les mêmes chiffres.
-- Envoyer `/new` pour repartir sur une nouvelle conversation.
-- Répondre à la question d’un workflow avec les boutons.
-- Demander au Coordinateur de créer une tâche et de vous en envoyer le résultat.
+- Écrire à Bosco : `ajoute une tâche : acheter du terreau`. Un message envoyé pendant une réponse attend son tour.
+- Lire un affichage : il arrive en texte, avec les mêmes chiffres.
+- Envoyer `/new` pour une nouvelle conversation.
+- [Répondre](answering.md) aux questions et aux autorisations.
+- Parler aux autres personas : créez un groupe avec des sujets, ajoutez-y le bot comme administrateur, puis liez chaque sujet à un persona avec « Ajouter un sujet ».
 
-Pour parler aux autres personas, créez un groupe Telegram avec des sujets, ajoutez-y le bot comme administrateur, puis associez chaque sujet à un persona avec « Ajouter un sujet ».
+D’une conversation, Telegram montre ce qui vous concerne : questions, autorisations, affichages et le dernier texte du tour.
 
-## Autoriser depuis Telegram
+## Ce que Bosco vous envoie
 
-Quand un persona a besoin de votre accord, le bot dit qui veut quoi, avec l’appel en entier, et des boutons « Autoriser une fois » et « Refuser ». « Toujours » n’apparaît que si la carte de la page le propose et que sa portée (quels appels, quels personas, quel dossier) tient en une phrase, écrite avant que vous appuyiez. Vous seul pouvez appuyer ; ce que vous écrivez ne répond à rien.
+- La question d’un workflow qui en a le droit.
+- La demande d’un agent extérieur.
+- Le résultat d’une tâche, si vous l’avez demandé à sa création : `envoie-moi le résultat`.
+- Le message d’une app.
+- L’annonce d’une app proposée, avec le lien pour l’accepter.
 
-Un appel trop long, ou qui contient des caractères cachés ou trompeurs, ne peut qu’être refusé d’ici : autorisez-le sur la page. Après un redémarrage, ou si la demande a été réglée sur la page, un appui le dit et rien n’est exécuté. Les questions d’un persona se règlent sur la page.
-
-Les demandes d’un [agent extérieur](outside-agents.md#répondre-à-une-demande-de-lagent) arrivent aussi ici.
+Les échecs, les pannes et les sauvegardes ratées restent dans « Aujourd’hui ».
 
 ## Envoyer des images
 
-Envoyez une photo, avec ou sans légende, en privé ou dans un sujet : le persona la voit, comme une image jointe sur la page. La légende est votre message. Une phrase envoyée juste après un album fait partie du même message.
+Envoyez une photo, avec ou sans légende. La légende est votre message.
 
-- Un album compte pour un seul message, avec huit images au plus. Les autres sont nommées.
-- Une image envoyée comme fichier (PNG, JPEG, WebP ou GIF) est prise de la même façon.
-- Une image pèse 3,75 Mo au plus, et une conversation en garde 64. Au-delà, écrivez `/new`.
-- Le modèle du persona doit lire les images : sinon le bot le nomme et rien n’est enregistré.
-- Si Bosco redémarre pendant la réception, l’envoi est perdu : le bot le dit au démarrage, renvoyez-le.
+- Huit images au plus par message, 3,9 Mo chacune, 64 par conversation. Ensuite, `/new`.
+- Le modèle du persona doit lire les images.
+- Les messages vocaux, vidéos, autres fichiers, autocollants, positions et contacts ne sont pas lus. Le bot le dit. Passez par la page pour un fichier.
 
-Bosco ne lit pas encore ici les messages vocaux, les vidéos, les autres fichiers, les autocollants, les positions ni ce qui est transféré. Le bot le dit, et la page prend les fichiers, si ce persona a le droit de lire. Ce qu’un autre bot écrit par votre compte est ignoré en silence.
+## Ce qui se fait dans la page
 
-## Ce que vous devez faire dans la page
+- Accepter une proposition.
+- Saisir un secret : le bot dit seulement qu’on vous l’attend. **Ne l’envoyez pas sur Telegram.**
+- Répondre à « Envoyer ? » d’une app.
+- Garder un affichage, donner un droit, autoriser un appel trop long pour un message.
 
-- Approuver un workflow ou une source.
-- Garder une réponse : « garde ça » écrit ici prépare la boîte dans la page.
-- Accorder un droit à un persona, et autoriser ce que Telegram ne peut pas montrer en entier.
-- Envoyer un fichier qui n’est pas une image.
-- Lire une réponse qui prend plus de cinq minutes.
+## Ce qui peut surprendre
 
-## Les messages en anglais
+- « Pas reçu : … » : votre message n’a pas été traité ; la suite dit pourquoi.
+- Si Bosco redémarre pendant qu’il reçoit une image, renvoyez-la.
 
-Une partie des réponses du bot n’est pas traduite.
-
-| Début du message | Sens |
-|---|---|
-| `Not delivered: …` | Votre message n’a pas été traité. La suite dit pourquoi. |
-| `Not delivered: the previous message … is still being worked on` | La réponse précédente n’est pas finie. Attendez-la, puis réécrivez. |
-| `Not delivered: this persona is paused` | Reprenez-le dans « Personas ». |
-| `Conversation closed.` | Votre prochain message ouvre une nouvelle conversation. |
-| `… finished: … (done)` | Une tâche automatique est finie. |
-
-Suite : [régler les personas et leurs droits](personas.md).
+Suite : [personas, droits et secrets](personas.md).

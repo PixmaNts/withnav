@@ -18,7 +18,8 @@ pub(super) struct Input {
     pub text: String,
     /// Criteria sent, numbered 1 to this: a status for a later one is dropped.
     pub sent_criteria: usize,
-    /// The command and file-change items sent: the only lines a `supported` may quote.
+    /// The command and file-change items sent: the only lines a `supported` or a
+    /// `contradicted` may quote.
     evidence: Vec<Evidence>,
     /// Every command and file change the ledger has is in `text`: no item was cut by a bound.
     /// Only then does the absence of a line prove a claim invented.
@@ -143,10 +144,7 @@ fn fit_goal(goal: &mut Section, max: usize, total: usize) {
     if total == 0 || (present == total && goal.len() <= max) {
         return;
     }
-    let marker = |kept: usize| match total - kept {
-        1 => format!("- criterion {total} omitted"),
-        _ => format!("- criteria {}-{total} omitted", kept + 1),
-    };
+    let marker = |kept: usize| format!("- criteria {}-{total} omitted", kept + 1);
     let mut used = goal.header.len() + 1 + goal.items.first().map_or(0, |o| o.len() + 1);
     let mut kept = 0;
     for criterion in goal.items.iter().skip(1).take(present) {
@@ -283,9 +281,9 @@ impl Evidence {
 /// The statuses of an answer (see [`answer`]).
 ///
 /// An entry for a criterion that was not sent, with an unknown status, or for an index already
-/// given is dropped. A `supported` stands only on a quote of a command or file-change line that
-/// was sent: with no quote, a quote the input does not hold, or one of the agent's own words or
-/// of the goal, it becomes `not_checked` (the quote is kept for the log).
+/// given is dropped. A `supported` or a `contradicted` stands only on a quote of a command or
+/// file-change line that was sent: with no quote, a quote the input does not hold, or one of the
+/// agent's own words or of the goal, it becomes `not_checked` (the quote is kept for the log).
 pub(super) fn parse(text: &str, input: &Input) -> Option<Vec<CriterionCheck>> {
     let value = answer(text)?;
     let mut statuses: Vec<CriterionCheck> = Vec::new();
@@ -310,7 +308,11 @@ pub(super) fn parse(text: &str, input: &Input) -> Option<Vec<CriterionCheck>> {
             .take(MAX_EVIDENCE_CHARS)
             .collect();
         let status = match status {
-            CriterionStatus::Supported if !shown(&evidence, input) => CriterionStatus::NotChecked,
+            CriterionStatus::Supported | CriterionStatus::Contradicted
+                if !shown(&evidence, input) =>
+            {
+                CriterionStatus::NotChecked
+            }
             status => status,
         };
         statuses.push(CriterionCheck {
@@ -502,7 +504,7 @@ turns: 1 · last turn: done · compactions: 0
 
     #[test]
     fn answer_shapes_and_entries_that_are_dropped() {
-        use CriterionStatus::{Contradicted, NotChecked};
+        use CriterionStatus::NotChecked;
         // Index 0, negative, a float, a string: none names a sent criterion.
         assert_eq!(
             statuses(
@@ -534,14 +536,59 @@ turns: 1 · last turn: done · compactions: 0
         );
         // Controls and newlines collapse; the evidence bound counts characters.
         let answer = format!(
-            r#"{{"criteria":[{{"index":1,"status":"contradicted","evidence":"a\n\u001b[31mb{}"}}]}}"#,
+            r#"{{"criteria":[{{"index":1,"status":"not_checked","evidence":"a\n\u001b[31mb{}"}}]}}"#,
             "é".repeat(MAX_EVIDENCE_CHARS + 100)
         );
         let parsed = parse(&answer, &input()).unwrap();
-        assert_eq!(parsed[0].status, Contradicted);
+        assert_eq!(parsed[0].status, NotChecked);
         assert_eq!(parsed[0].evidence.chars().count(), MAX_EVIDENCE_CHARS);
         assert!(parsed[0].evidence.starts_with('a'));
         assert!(!parsed[0].evidence.contains(['\n', '\u{1b}']));
+    }
+
+    #[test]
+    fn contradicted_without_a_quote_of_a_command_or_a_file_is_not_checked() {
+        use CriterionStatus::{Contradicted, NotChecked};
+        let answer = |evidence: &str| {
+            format!(
+                r#"{{"criteria":[{{"index":1,"status":"contradicted","evidence":"{evidence}"}}]}}"#
+            )
+        };
+        assert_eq!(statuses(&answer("")), [(1, NotChecked)], "no quote");
+        assert_eq!(statuses(&answer("pytest ok")), [(1, NotChecked)], "absent");
+        assert_eq!(
+            statuses(&answer("all tests pass")),
+            [(1, NotChecked)],
+            "the claim"
+        );
+        assert_eq!(
+            statuses(&answer("exit 0 · cargo test")),
+            [(1, Contradicted)]
+        );
+    }
+
+    #[test]
+    fn a_single_omitted_criterion_accepts_no_status() {
+        let digest = "\
+pre
+[goal: revision 1, active]
+- objective: ship
+- criterion 1: a
+- criterion 2: b
+- criterion 3: c
+[commands: 1, newest first]
+- turn 1 · exit 0 · cargo test
+";
+        let input = build(digest, 4096, 4);
+        assert_eq!(input.sent_criteria, 3);
+        assert!(
+            input.text.contains("- criteria 4-4 omitted"),
+            "{}",
+            input.text
+        );
+        let answer = r#"{"criteria":[{"index":4,"status":"supported","evidence":"cargo test"}]}"#;
+        let statuses = parse(answer, &input).unwrap();
+        assert!(statuses.is_empty(), "{statuses:?}");
     }
 
     fn claims(entries: &str) -> Vec<(String, ClaimStatus, String)> {

@@ -2,7 +2,7 @@
 
 import { X } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keys as queryKeys } from "../api/keys";
 import { useSessions } from "../api/queries";
 import { CommandPalette } from "../components/CommandPalette";
@@ -35,6 +35,10 @@ interface State {
   tabs: Tab[];
   active: number;
 }
+
+const keepTabInView = () => {
+  document.querySelector(".vsc-tabitem[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+};
 
 export function Panel() {
   const qc = useQueryClient();
@@ -139,9 +143,14 @@ export function Panel() {
   // The strip scrolls: the tab on screen stays in it, also once its title has arrived and widened it.
   const titleOf = (id: string | null) => (id ? sessionTitle(rows.find((r) => r.id === id)?.title) : "New session");
   const strip = panel?.tabs.map((t) => titleOf(t.id)).join("\n");
-  useLayoutEffect(() => {
-    document.querySelector(".vsc-tabitem[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [panel?.active, strip]);
+  useLayoutEffect(keepTabInView, [panel?.active, strip]);
+  // A narrower panel, a wider count or new badges shrink the strip without any of those changing.
+  const watchStrip = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    const resized = new ResizeObserver(keepTabInView);
+    resized.observe(box);
+    return () => resized.disconnect();
+  }, []);
 
   if (!panel) return null;
   const shown = panel.tabs[panel.active]!;
@@ -149,7 +158,7 @@ export function Panel() {
   return (
     <div className="vsc-panel">
       <div className="vsc-strip">
-        <div className="vsc-tabs">
+        <div className="vsc-tabs" ref={watchStrip}>
           {panel.tabs.map((tab) => {
             const title = titleOf(tab.id);
             const drop = () => close((t) => t.key === tab.key);

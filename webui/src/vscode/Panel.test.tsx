@@ -149,6 +149,7 @@ beforeEach(() => {
   // The side bar is narrow; jsdom says it is 1024 px wide.
   width(false);
   Element.prototype.scrollIntoView = () => {};
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -708,6 +709,24 @@ it("keeps a conversation waiting for an authorisation in that filter once its ta
 it("names the model of a subagent's row", async () => {
   await listed();
   expect(list().querySelector(".sess.child")!.textContent).toContain("m-one");
+});
+
+it("keeps the tab on screen in view when the strip narrows", async () => {
+  let narrowed = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private run: () => void) {}
+    observe(box: Element) { if (box.classList.contains("vsc-tabs")) narrowed = this.run; }
+    disconnect() {}
+  });
+  const seen: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    if (this.classList.contains("vsc-tabitem")) seen.push(this.textContent!);
+  };
+  for (const id of ["A", "B"]) nav.conversation(id, id);
+  await open({ sessions: ["A", "B"], active: 1 });
+  seen.length = 0;
+  act(() => narrowed());
+  expect(seen).toEqual(["Title B"]);
 });
 
 it("brings the tab on screen into the strip's view", async () => {

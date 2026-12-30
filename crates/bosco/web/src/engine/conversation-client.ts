@@ -1,6 +1,6 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
-import { act, ask, disconnected } from "./api"
+import { act, ask, disconnected, lostAtGateway, MAYBE_DONE } from "./api"
 import { questionsChanged } from "../apps/client"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
@@ -59,6 +59,9 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   try { return (text ? JSON.parse(text) : undefined) as T } catch { return undefined as T }
 }
 
+/** A change whose reply was lost; its status stays what the request got. */
+const lost = (status: number, message = MAYBE_DONE) => new HttpError(status, message, "lost_reply")
+
 /** `request`'s response, for a body that is not JSON. */
 async function answered(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" }
@@ -69,6 +72,7 @@ async function answered(method: string, path: string, body?: unknown, signal?: A
   try {
     response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : raw ? body : JSON.stringify(body), signal })
   } catch (error) {
+    if (method !== "GET") throw lost(0)
     throw new HttpError(0, `Bosco is unreachable (${error instanceof Error ? error.message : String(error)}).`)
   }
   if (response.status === 401) {
@@ -79,6 +83,7 @@ async function answered(method: string, path: string, body?: unknown, signal?: A
     const text = await response.text()
     let parsed: unknown
     try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
+    if (method !== "GET" && lostAtGateway(response, parsed)) throw lost(response.status)
     const code = (parsed as { code?: string } | null)?.code
     noteRefusal(code)
     throw new HttpError(response.status, ownWords(code, parsed) ?? problemMessage(parsed, response.status), code, parsed)
@@ -363,7 +368,11 @@ export function boscoSessionClient(persona: string, confirmFolder: (folder: stri
     models: () => call("GET", `${personaPath(persona)}/models`),
     skills: (id) => call("GET", `${one(id)}/skills`),
     context: (id) => call("GET", `${one(id)}/context`),
-    send: (id, content) => call("POST", `${one(id)}/messages`, { mode: "next-turn", content }),
+    // Said of the message itself: the composer keeps it, and he must not send it twice without knowing.
+    send: (id, content) => call<{ accepted: boolean; actor_state: string }>("POST", `${one(id)}/messages`, { mode: "next-turn", content }).catch((e: unknown) => {
+      if (!(e instanceof HttpError) || e.reason !== "lost_reply") throw e
+      throw lost(e.status, "La réponse de Bosco s’est perdue : votre message est peut-être parti. Regardez la conversation avant de le renvoyer.")
+    }),
     answerQuestion: (id, { question_call_id, ...choice }) => reply(id, question_call_id, { kind: "choice", ...choice }),
     ignoreQuestion: (id, question) => reply(id, question, { kind: "ignore" }),
     stop: (id) => call("POST", `${one(id)}/stop`),

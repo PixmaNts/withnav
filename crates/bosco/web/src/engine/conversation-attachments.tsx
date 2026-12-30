@@ -151,6 +151,7 @@ export function useStoredFiles(persona: string, composer: RefObject<ComposerHand
       const code = e instanceof HttpError ? e.reason : undefined
       const problem = code === "file_in_message" ? "Il reste dans le dossier : un message le nomme déjà."
         : code === "file_changed" ? "Il reste dans le dossier : il a été modifié depuis."
+        : code === "lost_reply" ? (e as HttpError).message
         : code === "not_found" ? "Bosco ne peut plus le supprimer lui-même, sans doute parce qu’il a redémarré : supprimez-le dans le dossier si vous n’en voulez pas."
         : `Il n’a pas été supprimé : ${e instanceof Error ? e.message : String(e)}`
       listed((now) => now.map((s) => (s.persona === persona && s.path === of.path ? { ...s, problem } : s)))
@@ -268,7 +269,7 @@ export function useAttachmentNotice({ persona, conversation, draft, files, model
       <div key={`stored:${s.path}`} role="group" aria-label={`${s.file.name}, déjà enregistré`} className="attach-notice">
         <p>
           {s.problem ? <>{s.file.name} (<code>{s.path}</code>). {s.problem}</>
-            : attached ? <>{s.file.name} est déjà enregistré dans le dossier de {nameOf(persona)}, sous <code>{s.path}</code> : renvoyez le message, il ne sera pas transmis une seconde fois.</>
+            : attached ? <>{s.file.name} est déjà enregistré dans le dossier de {nameOf(persona)}, sous <code>{s.path}</code> : un nouvel envoi du message ne le transmettra pas une seconde fois.</>
             : <>{s.file.name} n’est plus dans le message mais reste dans le dossier de {nameOf(persona)}, sous <code>{s.path}</code>.</>}
         </p>
         {!s.problem && <button type="button" className="btn" onClick={() => void kept.remove(s)}>Supprimer du dossier</button>}

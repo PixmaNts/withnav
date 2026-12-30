@@ -326,6 +326,26 @@ describe("engine host", () => {
     expect(sent[0].headers["x-bosco-request"]).toBe("1")
   })
 
+  it.each([["conversation/bosco/c1", "c1"], ["conversation", "c3"]])("on %s, keeps a message whose reply is lost and says it may have left", async (hash, id) => {
+    serve(conversationHost())
+    const answered = fetch
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = await answered(input, init)
+      if (String(input).endsWith(`/conversations/${id}/messages`)) throw new TypeError("network")
+      return answer
+    }))
+    await open(hash)
+    await waitFor(() => expect(chat().getByRole("textbox")).toBeTruthy())
+    await settle()
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "Paie la facture" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    await settle()
+    expect(chat().getByRole("alert").textContent).toContain("votre message est peut-être parti")
+    expect((chat().getByRole("textbox") as HTMLTextAreaElement).value).toBe("Paie la facture")
+    expect(calls.filter((c) => c.path.endsWith("/messages"))).toHaveLength(1)
+  })
+
   it("starts a new conversation with the model chosen in the draft only", async () => {
     // jsdom has no layout: the model picker scrolls its highlighted row into view.
     Element.prototype.scrollIntoView ??= () => {}

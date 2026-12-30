@@ -415,6 +415,14 @@ describe("a file stored for a message that did not go", () => {
     expect(calls.some((c) => c.method === "DELETE")).toBe(false)
   })
 
+  it("never says a removal whose reply is lost was not done", async () => {
+    await failed({ remove: () => new Response(null, { status: 502 }) })
+    fireEvent.click(within(note()).getByRole("button", { name: "Supprimer du dossier" }))
+    await settle()
+    expect(note().textContent).toContain("c’est peut-être déjà fait")
+    expect(note().textContent).not.toContain("pas été supprimé")
+  })
+
   it.each([["file_in_message", 409, /un message le nomme/], ["file_changed", 409, /a été modifié/], ["not_found", 404, /a redémarré/]])("says why it stays when the host answers %s", async (code, status, why) => {
     await failed({ remove: () => problem(status, code) })
     fireEvent.click(within(note()).getByRole("button", { name: "Supprimer du dossier" }))

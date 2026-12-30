@@ -197,6 +197,26 @@ describe("the cookie client's refusals", () => {
     expect(signedOut).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps the words of a refusal the host itself answers 503", async () => {
+    serve(() => new Response(JSON.stringify({ code: "conversations_unavailable", title: "No conversations" }), { status: 503, headers: { "content-type": "application/problem+json" } }))
+    const error = await client.stop("c1").then(() => null, (e: unknown) => e) as HttpError
+    expect([error.status, error.reason, error.message]).toEqual([503, "conversations_unavailable", "No conversations"])
+  })
+
+  it.each([
+    ["a cut connection", async () => { throw new TypeError("network") }, 0],
+    ["a gateway error", async () => new Response("<html>Bad Gateway</html>", { status: 502 }), 502],
+  ])("says after %s that a change may be done, and of a message that it may have left", async (_, answer, status) => {
+    vi.stubGlobal("fetch", vi.fn(answer))
+    const stop = await client.stop("c1").then(() => null, (e: unknown) => e) as HttpError
+    expect([stop instanceof HttpError, stop.status]).toEqual([true, status])
+    expect(stop.message).toContain("c’est peut-être déjà fait")
+    const send = await client.send("c1", [{ type: "text", text: "x" }]).catch((e) => e)
+    expect(send.status).toBe(status)
+    expect(send.message).toContain("votre message est peut-être parti")
+    expect((await client.list().catch((e) => e)).message).not.toContain("peut-être")
+  })
+
   it("reports an unreachable server as status 0", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network") }))
     const error = await client.list().catch((e) => e)

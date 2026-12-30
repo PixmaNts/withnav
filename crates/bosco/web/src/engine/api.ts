@@ -279,16 +279,22 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
     if (typeof answer !== "object" || answer === null || (receipt && !receipt(answer as T))) throw lost(new EngineError(response.status, "réponse illisible"))
     return answer as T
   }
-  // Only the host's own problem is its refusal: a proxy in between may answer JSON with a code of its own.
-  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(answer) && typeof answer.code === "string"
-    ? answer as { code: string; errors?: Partial<Diagnostic>[] } : null
+  const problem = hostProblem(response, answer)
   const error = new EngineError(response.status, problem?.code ?? null)
   error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", code: e.code ?? "invalide", message: e.message ?? "" })) ?? []
   error.retryAfter = Number(response.headers.get("retry-after")) || undefined
-  error.unknown = changes && !problem && [502, 503, 504].includes(response.status)
+  error.unknown = changes && lostAtGateway(response, answer)
   if (response.status === 401 && !keepsPage) disconnected.emit()
   throw error
 }
+
+/** The host's own problem, its refusal: a proxy in between may answer JSON with a code of its own. */
+const hostProblem = (response: Response, answer: unknown) =>
+  (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(answer) && typeof answer.code === "string"
+    ? answer as { code: string; errors?: Partial<Diagnostic>[] } : null
+
+/** A gateway's error in place of the host's answer: what a change did is not known. */
+export const lostAtGateway = (response: Response, answer: unknown) => !hostProblem(response, answer) && [502, 503, 504].includes(response.status)
 
 /** A change after which any failure of the server leaves open that it was made: the record is read again. */
 export const act = <T = void>(...call: Parameters<typeof ask<T>>) => ask<T>(...call).catch((error: EngineError) => {

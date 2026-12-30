@@ -10412,6 +10412,7 @@ async fn an_agent_steps_calls_obey_the_written_rules_and_the_floor() {
     host.personas.close().await;
 }
 
+#[cfg(unix)]
 impl Host {
     /// One turn of the Shopper for an approved agent step listing `tool`.
     async fn agent_step(

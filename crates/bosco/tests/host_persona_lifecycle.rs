@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode, header};
 use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
+#[cfg(unix)]
 use bosco::personas::{BUILTIN, Persona};
 use bosco::profile;
 use bosco::web::{Conversations, HostConfig, HostState, router};
@@ -807,6 +808,7 @@ async fn a_folder_the_owner_chose_is_never_erased() {
 // When the owner deletes it, restarts twice, restores it and restarts
 // Then it does not come back by itself; its restore is refused while its data waits to be erased,
 //   offered after, and brings back the built-in definition; nothing else can be restored
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_built_in_persona_comes_back_only_when_restored() {
     let host = Host::new().await;

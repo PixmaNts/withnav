@@ -826,13 +826,11 @@ export const createReminder = (reminder: NewReminder) => ask("POST", "/api/v1/re
 /** Stops an active reminder; its unread firing stays. 409 `reminder_not_active` once it fired or was stopped. */
 export const cancelReminder = (id: string) => ask("POST", `/api/v1/reminders/${encodeURIComponent(id)}/cancel`).then(reminderOf)
 
-/** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
 /** Marks a firing read; the reminder itself is untouched. */
-/** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
 export const ackFiring = (id: string) => ask("POST", `/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`).then(firingOf)
 
 /**
- * A scheduled task the owner scheduled (crates/bosco/src/web/scheduled tasks.rs): at each deadline, while the host serves, one
+ * A scheduled task the owner scheduled (crates/bosco/src/web/scheduled_tasks.rs): at each deadline, while the host serves, one
  * unattended turn of `persona` on `goal`, recorded as a task. `state` is the schedule's (active, done once a one-shot
  * fired, stopped); how a firing went is its task's state in `last_task`.
  */

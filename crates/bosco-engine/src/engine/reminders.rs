@@ -77,7 +77,7 @@ fn minutes(path: &str, value: u64, errors: &mut Vec<Diagnostic>) -> i64 {
 }
 
 /// When something set `in_minutes` from `now` or `at`, then every `every_minutes`, first
-/// comes due, and its interval in milliseconds: the timing rules reminders and scheduled scheduled tasks
+/// comes due, and its interval in milliseconds: the timing rules reminders and scheduled tasks
 /// share. `every_minutes` alone first comes due one interval from now. A refused field adds its
 /// diagnostic to `errors`.
 pub(super) fn schedule(

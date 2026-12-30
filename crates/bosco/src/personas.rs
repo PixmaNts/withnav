@@ -265,7 +265,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: false,
         bosco_only: true,
     },
-    // Drafts of the owner's scheduled scheduled tasks and their list; nothing schedules: granted by
+    // Drafts of the owner's scheduled tasks and their list; nothing schedules: granted by
     // name only.
     ToolGroup {
         id: "scheduled_tasks",

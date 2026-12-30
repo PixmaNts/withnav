@@ -24,10 +24,6 @@
     @apply text-muted-foreground text-sm text-balance md:text-pretty [&_p:not(:last-child)]:mb-4;
   }
 
-  .cn-alert-action {
-    @apply absolute top-2 right-2;
-  }
-
   /* MARK: Avatar */
   .cn-avatar {
     @apply size-8 rounded-full after:rounded-full data-[size=lg]:size-10 data-[size=sm]:size-6;
@@ -35,18 +31,6 @@
 
   .cn-avatar-fallback {
     @apply bg-muted text-muted-foreground rounded-full;
-  }
-
-  .cn-avatar-image {
-    @apply rounded-full;
-  }
-
-  .cn-avatar-badge {
-    @apply bg-primary text-primary-foreground ring-background;
-  }
-
-  .cn-avatar-group-count {
-    @apply bg-muted text-muted-foreground size-8 rounded-full text-sm group-has-data-[size=lg]/avatar-group:size-10 group-has-data-[size=sm]/avatar-group:size-6 [&>svg]:size-4 group-has-data-[size=lg]/avatar-group:[&>svg]:size-5 group-has-data-[size=sm]/avatar-group:[&>svg]:size-3;
   }
 
   /* MARK: Badge */
@@ -190,10 +174,6 @@
     @apply mb-2;
   }
 
-  .cn-empty-media-default {
-    @apply bg-transparent;
-  }
-
   .cn-empty-media-icon {
     @apply bg-muted text-foreground flex size-8 shrink-0 items-center justify-center rounded-lg [&_svg:not([class*='size-'])]:size-4;
   }
@@ -206,49 +186,18 @@
     @apply text-sm/relaxed;
   }
 
-  .cn-empty-content {
-    @apply gap-2.5 text-sm;
-  }
-
   /* MARK: Field */
-  .cn-field-set {
-    @apply gap-4 has-[>[data-slot=checkbox-group]]:gap-3 has-[>[data-slot=radio-group]]:gap-3;
-  }
-
-  .cn-field-legend {
-    @apply mb-1.5 font-medium data-[variant=label]:text-sm data-[variant=legend]:text-base;
-  }
-
-  .cn-field-group {
-    @apply gap-5 data-[slot=checkbox-group]:gap-3 *:data-[slot=field-group]:gap-4;
-  }
 
   .cn-field {
     @apply data-[invalid=true]:text-destructive gap-2;
-  }
-
-  .cn-field-content {
-    @apply gap-0.5;
   }
 
   .cn-field-label {
     @apply has-data-checked:bg-primary/5 has-data-checked:border-primary/30 dark:has-data-checked:border-primary/20 dark:has-data-checked:bg-primary/10 gap-2 leading-snug group-data-[disabled=true]/field:opacity-50 has-[>[data-slot=field]]:rounded-lg has-[>[data-slot=field]]:border has-[>[data-slot=field]]:not-has-[:disabled,[data-disabled]]:hover:bg-muted/50 has-[>[data-slot=field]]:has-[:focus-visible]:border-ring has-[>[data-slot=field]]:has-[:focus-visible]:ring-ring/50 has-[>[data-slot=field]]:has-[:focus-visible]:ring-3 *:data-[slot=field]:p-2.5;
   }
 
-  .cn-field-title {
-    @apply gap-2 leading-snug text-sm font-medium group-data-[disabled=true]/field:opacity-50;
-  }
-
   .cn-field-description {
     @apply text-muted-foreground text-left text-sm [[data-variant=legend]+&]:-mt-1.5;
-  }
-
-  .cn-field-separator {
-    @apply -my-2 h-5 text-sm group-data-[variant=outline]/field-group:-mb-2;
-  }
-
-  .cn-field-separator-content {
-    @apply text-muted-foreground px-2;
   }
 
   .cn-field-error {
@@ -279,16 +228,8 @@
     @apply bg-popover text-popover-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 ring-foreground/10 flex flex-col gap-2.5 rounded-lg p-2.5 text-sm shadow-md ring-1 duration-100;
   }
 
-  .cn-popover-header {
-    @apply flex flex-col gap-0.5 text-sm;
-  }
-
   .cn-popover-title {
     @apply font-medium;
-  }
-
-  .cn-popover-description {
-    @apply text-muted-foreground;
   }
 
   /* MARK: Sheet */
@@ -308,16 +249,8 @@
     @apply gap-0.5 p-4;
   }
 
-  .cn-sheet-footer {
-    @apply gap-2 p-4;
-  }
-
   .cn-sheet-title {
     @apply text-foreground text-base font-medium;
-  }
-
-  .cn-sheet-description {
-    @apply text-muted-foreground text-sm;
   }
 
   /* MARK: Skeleton */

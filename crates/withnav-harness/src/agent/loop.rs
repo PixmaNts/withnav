@@ -2059,8 +2059,19 @@ async fn execute_call_observed(
     // The host's last word, after every decision and under yolo too: a refusal replaces the
     // run, and the call settles below with one `PostCall` like any other result.
     let mut recorded = false;
-    let dispatched = match actor.gate_refusal(GatePoint::Dispatch, call, destination) {
+    let refusal = actor.gate_refusal(GatePoint::Dispatch, call, destination);
+    // An outside call that may act is written down before it leaves: after a stop of the host
+    // between the two, nothing would say it was made.
+    let unwritten = refusal.is_none()
+        && call.name.starts_with("mcp__")
+        && !actor.only_reads(&call.name)
+        && match &actor.events {
+            Some(events) => !events.flushed().await,
+            None => false,
+        };
+    let dispatched = match refusal {
         Some(message) => Ok(ToolResult::error("tool_error", message)),
+        None if unwritten => Ok(ToolResult::not_started()),
         None => {
             if let Some(observer) = observer {
                 let only_reads = actor.only_reads(&call.name);

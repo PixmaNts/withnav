@@ -326,6 +326,9 @@ pub fn event_to_ui(envelope: &EventEnvelope) -> Option<UiEvent> {
                 envelope.payload["data"]["message"].as_str()?
             )))
         }
+        EventKind::CommandResult if envelope.payload["name"] == "save" => Some(
+            UiEvent::AssistantText(format!("\n{}\n", envelope.payload["error"].as_str()?)),
+        ),
         EventKind::LlmDelta => {
             let payload: LlmDelta = serde_json::from_value(envelope.payload.clone()).ok()?;
             match payload.delta {

@@ -391,7 +391,8 @@ Decisions taken while implementing this ADR that refine it:
   child is created and refreshed when the parent steers it. The delegated prompt and the steering
   text are supplied separately as `conversation.delegation`, with attachments removed and a 16 KiB
   whole-message budget. The ordinary permission flow may treat delegation as a request; the
-  protected check never reads delegation.
+  protected check never reads delegation. A written `deny` or `ask` that binds the agent which
+  started the child binds the child too (2026-12-30): a child never has more rights than its caller.
 - **`allow` rules and the flow.** A call other than `bash` that an `allow` rule covers runs without
   the permission flow, recorded as `approved_by: rule` (or `validation` for a validated skill no
   rule covers). The Captain's rule is the answer to the same question the flow would put, and a

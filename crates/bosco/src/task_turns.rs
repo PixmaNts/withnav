@@ -3,7 +3,7 @@
 //! journals those that leave, keeps what was refused to it or got no answer, and says what it
 //! comes to for its task. The gate ([`crate::grants`]) says what may run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -492,8 +492,8 @@ struct Journal {
     engine: Engine,
     task: String,
     generation: u64,
-    /// The calls gone, by call id: whether each starts a background subagent.
-    pending: Mutex<BTreeMap<String, bool>>,
+    /// The calls gone and not yet back, by call id.
+    pending: Mutex<BTreeSet<String>>,
     failed: AtomicBool,
 }
 
@@ -518,19 +518,17 @@ impl Journal {
         }
         let recorded = matches!(recorded, Some(Ok(true)));
         if recorded {
-            pending.insert(call_id.to_owned(), query.tool == "task");
+            pending.insert(call_id.to_owned());
         }
         recorded
     }
 
     fn finished(&self, call_id: &str, result: &ToolResult) {
         let mut pending = lock(&self.pending);
-        let Some(background) = pending.remove(call_id) else {
+        if !pending.remove(call_id) {
             return;
-        };
+        }
         let outcome = match result.status {
-            // TaskTool returns a running child ID, not the result of its outside work.
-            ToolStatus::Ok if background => AttemptCallOutcome::Interrupted,
             ToolStatus::Ok => AttemptCallOutcome::Ok,
             ToolStatus::Error if result.unanswered => AttemptCallOutcome::Interrupted,
             ToolStatus::Error

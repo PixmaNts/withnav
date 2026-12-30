@@ -202,6 +202,7 @@ fn input<'a>(
         cx,
         store,
         agent,
+        caller: None,
         repeats: 1,
         validated: false,
         bound: None,

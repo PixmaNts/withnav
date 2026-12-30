@@ -909,13 +909,13 @@ async fn a_turn_that_cannot_be_saved_says_so() {
              BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
         )
         .unwrap();
-    host.turn("bosco", &id, "Hello").await;
-    let frames = host
-        .frames_of("bosco", &id, Some(0), |f| {
-            f.kind() == Some("command.result")
-        })
-        .await;
-    let said = &frames.last().unwrap().data.as_ref().unwrap()["payload"];
+    // Said before the turn ends: a client that stops reading there has read it.
+    let frames = host.turn("bosco", &id, "Hello").await;
+    let said = frames
+        .iter()
+        .find(|f| f.kind() == Some("command.result"))
+        .expect("said before the turn ends");
+    let said = &said.data.as_ref().unwrap()["payload"];
     assert_eq!(said["ok"], false, "{said}");
     assert_eq!(said["name"], "save", "{said}");
     host.personas.close().await;

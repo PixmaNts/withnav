@@ -43,6 +43,22 @@ async fn typed_watchdog_pause_exits_yielded_and_notice_renders() {
     );
 }
 
+// Given a turn that could not be saved
+// When `nav run` renders what the session says of it
+// Then the Captain reads it
+#[test]
+fn run_shows_that_a_turn_could_not_be_saved() {
+    let notice = EventEnvelope::new(
+        Ulid::generate(),
+        1,
+        EventKind::CommandResult,
+        serde_json::json!({"name": "save", "ok": false, "error": "this turn could not be saved"}),
+    );
+    assert!(
+        matches!(event_to_ui(&notice), Some(UiEvent::AssistantText(text)) if text.contains("could not be saved"))
+    );
+}
+
 #[tokio::test]
 async fn stream_ordering_requires_connected_event_before_delivery() {
     use withnav_client::stream::StreamEvent;

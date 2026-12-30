@@ -2337,6 +2337,10 @@ async fn runtime_loop(
             break;
         }
 
+        // Every terminal outcome saves the transcript, a cancelled turn too, and before it is
+        // announced: a save that fails is said while every client still listens.
+        snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
+
         match outcome {
             Ok(RunOutcome::Done(message)) => {
                 if let Some(done) = &completion {
@@ -2533,9 +2537,6 @@ async fn runtime_loop(
                 emit_agent_state(&mut turn, "idle");
             }
         }
-
-        // Every terminal outcome saves the transcript, a cancelled turn too.
-        snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
 
         if turn_cancelled && !session_cancel.is_cancelled() {
             actor.cancel = session_cancel.child_token();
@@ -2824,13 +2825,8 @@ async fn snapshot_transcript(
         future.await;
     }
     let (queued_hook, owned) = (Arc::clone(hook), transcript.to_vec());
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-    let queued = sequencer.after_events(Box::new(move || {
-        let _ = done_tx.send(());
-    }));
-    if queued.is_ok() {
-        let _ = done_rx.await; // after_events reached: turn events are stored+emitted
-    }
+    // The turn's events are stored and emitted first, unless the session is closed.
+    sequencer.flushed().await;
     run(queued_hook, owned).await;
 }
 

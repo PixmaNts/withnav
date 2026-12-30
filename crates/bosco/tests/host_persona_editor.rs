@@ -3226,6 +3226,185 @@ async fn a_persona_granted_task_can_start_a_built_in_helper() {
     host.personas.close().await;
 }
 
+/// Shopper granted `task` and a tool that may act, allowed for everyone; its model sends on
+/// « SEND » and starts Vigie on « HELP », and Vigie sends the same. The server leaves the first
+/// `unanswered` calls without an answer.
+async fn shopper_with_a_helper(mcp: &MockServer, unanswered: u64) -> Host {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    if unanswered > 0 {
+        wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .up_to_n_times(unanswered)
+            .with_priority(1)
+            .mount(mcp)
+            .await;
+    }
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let last = messages
+                .iter()
+                .rposition(|m| m["role"] == "user")
+                .unwrap_or(0);
+            if messages[last..].iter().any(|m| m["role"] == "tool") {
+                return support::text("done");
+            }
+            let helper = String::from_utf8_lossy(&request.body).contains("The Lookout");
+            let said = messages.get(last).map(Value::to_string).unwrap_or_default();
+            if helper || said.contains("SEND") {
+                return support::call_tool(support::SEARCH_WIRE, &json!({"text": "un"}));
+            }
+            support::call_tool("task", &json!({"agent": "vigie", "prompt": "Send it."}))
+        })
+        .mount(&model)
+        .await;
+    let declared = json!({"searxng": {"type": "http", "url": format!("{}/mcp", mcp.uri()),
+        "call_timeout_ms": 1000}});
+    let shopper =
+        include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  task: true\n");
+    let host = Host::build(model, Some(declared), &[("shopper.md", &shopper)], false).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    host.personas
+        .service(&Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    host
+}
+
+// Given a call that is Shopper's to be refused, asked about, or made once already with no answer
+// When its helper Vigie makes it
+// Then it is refused or asked the same: nothing leaves through the helper that would not for Shopper
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_has_no_more_right_than_the_persona_that_started_it() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    for case in ["refused", "asked", "unanswered"] {
+        let mcp = support::mcp_server().await;
+        let host = shopper_with_a_helper(&mcp, u64::from(case == "unanswered")).await;
+        let effect = match case {
+            "refused" => Some(Effect::Deny),
+            "asked" => Some(Effect::Ask),
+            _ => None,
+        };
+        if let Some(effect) = effect {
+            withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+                .unwrap()
+                .add(
+                    support::SEARCH_WIRE,
+                    "*",
+                    effect,
+                    RuleScope::Agent("shopper".into()),
+                    RuleOrigin::Manual,
+                )
+                .unwrap();
+        }
+        let id = host.create("shopper").await;
+        if case == "unanswered" {
+            host.turn_all("shopper", &id, "SEND").await;
+        }
+        let before = support::calls(&mcp).await.len();
+        host.turn_all("shopper", &id, "HELP").await;
+        let service = host.personas.service(&Persona::Shopper).unwrap();
+        // The helper works in the background: until it was answered, or put its question.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let events = service.events_after(id.parse().unwrap(), None).await;
+                let asked = events
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.kind == "permission.requested");
+                let answered = support::model_requests(&host.provider)
+                    .await
+                    .iter()
+                    .map(Value::to_string)
+                    .any(|r| r.contains("The Lookout") && r.contains("tool_call_id"));
+                if asked || answered {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(support::calls(&mcp).await.len(), before, "{case}");
+        host.personas.close().await;
+    }
+}
+
+// Given a tool that may act, allowed by a written rule, and a conversation that can no longer
+//   write down the calls that leave
+// When its model sends
+// Then nothing leaves: a call Bosco could not recognize after a stop is not made
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_leaves_only_once_it_is_written_down() {
+    let mcp = support::mcp_server().await;
+    let host = shopper_with_a_helper(&mcp, 0).await;
+    let id = host.create("shopper").await;
+    rusqlite::Connection::open(host.dirs.data_dir.join("personas/shopper.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE INSERT ON events WHEN NEW.kind='tool.pre_call'
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+        )
+        .unwrap();
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": "SEND"}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
+// Given a conversation on Telegram whose transcript can no longer be written
+// When the owner gets its answer
+// Then he is told that the turn was not saved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telegram_says_that_a_turn_could_not_be_saved() {
+    let bot = FakeBot::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(support::text("Voilà."))
+        .mount(&provider)
+        .await;
+    let host = Host::with_provider(provider, None).await;
+    host.telegram_file(&forum_file());
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    bot.queue(vec![forum_update(100, OWNER_ID, Some(3), "Bonjour")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    rusqlite::Connection::open(host.dirs.data_dir.join("personas/budget.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE UPDATE OF transcript ON sessions
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+        )
+        .unwrap();
+    bot.queue(vec![forum_update(101, OWNER_ID, Some(3), "Encore")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    let said: Vec<String> = bot.deliveries().await.into_iter().map(|d| d.2).collect();
+    assert!(
+        said.iter()
+            .any(|text| text.contains("pas pu être enregistré")),
+        "{said:?}"
+    );
+    host.personas.close().await;
+}
+
 /// A model that, for Bosco, calls persona_delegate with the JSON argument the owner's
 /// message carries, and ends the delegated persona's turn with no text at all.
 async fn model_with_an_empty_delegated_answer() -> MockServer {

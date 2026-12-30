@@ -3517,6 +3517,7 @@ impl Service {
             None
         };
         let sequencer = Sequencer::spawn(session_id, emitter, next_seq);
+        actor.events = Some(sequencer.clone());
         let progress_sequencer = sequencer.clone();
         actor.compaction_progress = Some(Arc::new(move |pass, total| {
             let _ = progress_sequencer.publish(Candidate::new(
@@ -3684,7 +3685,13 @@ impl Service {
         let mut runtime_status =
             runtime::RuntimeStatus::with_selection(AgentSelection::new(agents, role));
         runtime_status.permissions_unavailable = actor.permissions_unavailable.clone();
-        if let Some(parent) = child_parent.and_then(|parent| self.handle(parent)) {
+        if let Some((parent_id, parent)) =
+            child_parent.and_then(|id| self.handle(id).map(|parent| (id, parent)))
+        {
+            actor.caller = Some(crate::agent::actor::Caller {
+                agent: parent.selected().role.id.as_str().to_owned(),
+                session: parent_id.to_string(),
+            });
             let captain = parent
                 .status
                 .captain_messages

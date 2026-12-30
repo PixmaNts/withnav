@@ -521,13 +521,15 @@ pub(super) async fn authorize_bound(
     let control = control(actor, &call.name);
     // The rules, the floor and the paths are read on the blocking pool: a
     // locked database waits there, never on a runtime thread.
+    let caller = actor.caller.as_ref().map(|caller| caller.agent.clone());
     let lookup = {
-        let (store, call, commands, cx, agent, bound) = (
+        let (store, call, commands, cx, agent, caller, bound) = (
             actor.permission_store.clone(),
             call.clone(),
             commands.clone(),
             cx.clone(),
             agent.clone(),
+            caller.clone(),
             target.map(std::path::Path::to_path_buf),
         );
         let read = tokio::task::spawn_blocking(move || {
@@ -538,6 +540,7 @@ pub(super) async fn authorize_bound(
                 cx: &cx,
                 store: store.as_deref(),
                 agent: &agent,
+                caller: caller.as_deref(),
                 repeats,
                 validated,
                 bound: bound.as_deref(),
@@ -558,6 +561,7 @@ pub(super) async fn authorize_bound(
         cx: &cx,
         store: actor.permission_store.as_deref(),
         agent: &agent,
+        caller: caller.as_deref(),
         repeats,
         validated,
         bound: target,
@@ -587,12 +591,10 @@ pub(super) async fn authorize_bound(
     let doubt = match decision.verdict {
         Verdict::Deny { .. } => None,
         _ => actor.host.gate.as_ref().and_then(|gate| {
-            gate.doubt(
-                &actor.permission_session,
-                &call.name,
-                actor.only_reads(&call.name),
-                &call.args,
-            )
+            let only_reads = actor.only_reads(&call.name);
+            let doubt = |session| gate.doubt(session, &call.name, only_reads, &call.args);
+            doubt(&actor.permission_session)
+                .or_else(|| actor.caller.as_ref().and_then(|c| doubt(&c.session)))
         }),
     };
     if let Some(reason) = &doubt {
@@ -765,6 +767,7 @@ async fn lookup_again(
     } else {
         Vec::new()
     };
+    let caller = actor.caller.as_ref().map(|caller| caller.agent.clone());
     let (store, call, cx, agent, control) = (
         actor.permission_store.clone(),
         call.clone(),
@@ -780,6 +783,7 @@ async fn lookup_again(
             cx: &cx,
             store: store.as_deref(),
             agent: &agent,
+            caller: caller.as_deref(),
             repeats,
             validated: false,
             bound: bound.as_deref(),

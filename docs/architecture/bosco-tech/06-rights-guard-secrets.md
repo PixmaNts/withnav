@@ -50,7 +50,8 @@ read, before a question to a human, before an « Always » rule is saved, and im
 - **It is not a wrapper around each tool.** A refresh of an MCP server's tools would install unwrapped ones,
   and loading a skill or asking a question is not a tool call.
 - A session with a gate refuses the harness's two modes that skip permissions (yolo and bypass).
-- A subagent shares its parent's gate.
+- A subagent shares its parent's gate, and the written « deny » and « ask » rules of the persona that
+  started it.
 
 In the owner's conversation, the owner answers a permission question in the web app or on Telegram. In a turn
 the owner is not part of, the call is refused to the persona, which goes on; the task ends `blocked` when it

@@ -41,14 +41,18 @@ requests land in `develop`.
   starts again by itself once reopened. Like a failed task, it offers « Relancer », which asks for your
   confirmation, and no « Rouvrir ». Automatic tasks never start such a task, even after a second
   stop or a blocked relaunch, or once you took it over and gave it back to a persona: you launch it, warned.
-- nav and Bosco: a turn whose conversation could not be saved says so instead of passing for kept.
+- nav and Bosco: a turn whose conversation could not be saved says so instead of passing for kept,
+  in `nav run` and on Telegram too.
+- nav and Bosco: a `deny` or `ask` rule written for an agent or a persona now binds the subagents it
+  starts too.
 - **Bosco**: an answer sent on Telegram no longer asks for a preview of its links, which made
   Telegram open them.
 - **Bosco**: a persona granted `task` can start the helpers Vigie and Lux, in your own
   conversations; it failed with « unknown agent ».
 - **Bosco**: stopped in the middle of a call that may act (a power cut, a crash), Bosco no longer lets
   the same call leave again without you once your conversation is resumed: it asks, even under
-  « Toujours autoriser ». The persona still does not remember the turn that was cut.
+  « Toujours autoriser ». The persona still does not remember the turn that was cut. A call that may
+  act now leaves only once it is written down.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
   An app's call that got no answer says so too.

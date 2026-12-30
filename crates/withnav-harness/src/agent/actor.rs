@@ -54,6 +54,13 @@ pub struct BypassState {
     pub seq: u64,
 }
 
+/// The agent and conversation that started a helper: the helper never has more right than them.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub agent: String,
+    pub session: String,
+}
+
 pub struct AgentActor {
     pub compaction_writer: Option<super::compaction::SummaryWriter>,
     pub compaction_catalog: Option<crate::provider::catalog::ModelCatalog>,
@@ -70,6 +77,10 @@ pub struct AgentActor {
     pub permission_dirs: PermissionDirs,
     /// The session the decision table files this actor's decisions under.
     pub permission_session: String,
+    /// Who started this actor, when it is a helper.
+    pub caller: Option<Caller>,
+    /// The session's event stream, to wait until a call is written down before it leaves.
+    pub events: Option<crate::bus::sequencer::Sequencer>,
     /// The turn the decision table files decisions under; renewed with each run.
     pub permission_turn: String,
     /// Identical consecutive calls in this turn.
@@ -333,6 +344,8 @@ impl AgentActor {
             permissions_unavailable: None,
             permission_dirs: PermissionDirs::machine(),
             permission_session: String::new(),
+            caller: None,
+            events: None,
             permission_turn: String::new(),
             doom: Default::default(),
             parent_captain: Arc::default(),

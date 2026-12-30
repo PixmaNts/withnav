@@ -212,7 +212,8 @@ On a skill-validation question, **Always** stores a validation of that exact con
 not a rule.
 
 Change or remove a saved rule with `nav permissions`. A subagent's requests are answered in its
-parent's conversation.
+parent's conversation. A `deny` or `ask` rule written for the agent that started a subagent binds
+the subagent too: it never has more rights than that agent.
 
 A subagent receives your genuine messages and, separately, the task and guidance its parent agent
 gave it. Delegation may request ordinary actions; only your own words can request changes to

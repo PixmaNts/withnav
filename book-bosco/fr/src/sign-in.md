@@ -332,7 +332,7 @@ systemctl --user restart bosco
 
 **Les réponses arrivent d’un seul coup.** Un proxy garde la réponse jusqu’à la fin. Vérifiez que votre configuration n’ignore pas `X-Accel-Buffering` et ne met pas les réponses en mémoire.
 
-**`install-service` répond « cannot be kept for certain ».** Le fichier du service a été modifié à la main d’une façon que la commande ne sait pas lire. Elle n’a rien changé et affiche la ligne : relancez-la avec les options demandées.
+**`install-service` répond « is left as it is ».** Le fichier du service contient des lignes ajoutées ou modifiées à la main. La commande n’a rien changé et les affiche : déplacez le fichier, puis relancez-la avec les options à garder. Vos ajouts vont dans un complément (`systemctl --user edit bosco`).
 
 ## Désactiver l’authentification (dangereux)
 

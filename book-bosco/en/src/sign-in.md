@@ -332,7 +332,7 @@ systemctl --user restart bosco
 
 **Answers arrive all at once.** A proxy keeps the answer until its end. Check that your configuration does not ignore `X-Accel-Buffering` and does not keep answers in memory.
 
-**`install-service` answers « cannot be kept for certain ».** The service file was edited by hand in a way the command cannot read. It changed nothing and shows the line: run it again with the options it asks for.
+**`install-service` answers « is left as it is ».** The service file holds lines added or changed by hand. The command changed nothing and shows them: move the file aside, then run it again with the options to keep. Your additions belong in a drop-in (`systemctl --user edit bosco`).
 
 ## Turn authentication off (dangerous)
 

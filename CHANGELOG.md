@@ -13,8 +13,10 @@ requests land in `develop`.
   replaces or rolls back itself. NixOS updates the module; elsewhere, unpack the release into
   `<home>/bin/<version>/`, point `<home>/bin/current` at it and restart the service. The installed
   version is at the foot of Administration, and `version` in the health facts now names it (`release`
-  is gone). A service unit that starts a fixed program path instead of `bin/current` needs
-  `bosco install-service --force` once.
+  is gone). A service unit that starts a fixed program path instead of `bin/current` must be
+  moved aside and written again with `bosco install-service`, giving its options.
+- Bosco: `install-service --force` no longer overwrites a line changed or added by hand: it shows
+  those lines and leaves the unit as it is.
 
 ### After updating
 

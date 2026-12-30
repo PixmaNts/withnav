@@ -5,7 +5,8 @@
 //! folder `$XDG_CONFIG_HOME/bosco/credentials` and, when absent, the environment file
 //! `$XDG_CONFIG_HOME/bosco/env` with commented variable names and no values. Every
 //! sealed `.cred` file already in the credentials folder is wired into the unit with
-//! `LoadCredentialEncrypted=`; nothing is sealed here.
+//! `LoadCredentialEncrypted=`; nothing is sealed here. A unit is replaced only when every line
+//! in it is one this command writes, and its `serve` options are kept.
 //!
 //! The unit starts the binary through the home's stable launch pointer `<home>/bin/current`, a
 //! symlink to the folder of the release to run: a release unpacked beside the others is put in
@@ -22,9 +23,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Serialize;
 
-use crate::backup::{set_dir_mode, set_file_mode};
+use crate::backup::set_dir_mode;
 use crate::dirs::{BoscoDirs, create_private};
-use crate::public_access::{PublicAccess, parse_origin};
+use crate::public_access::{Network, PublicAccess, parse_origin};
 use crate::telegram;
 
 /// The systemd user unit `install-service` writes.
@@ -67,95 +68,57 @@ pub fn install(
     access: Option<PublicAccess>,
     force: bool,
 ) -> anyhow::Result<InstallReport> {
-    let (config_home, canonical_home) = ensure_config_home()?;
-    let unit_relative = Path::new("systemd").join("user");
-    let env_relative = Path::new(ENV_DIR);
-    let credentials_relative = Path::new(ENV_DIR).join(CREDENTIALS_DIR);
-    for relative in [&unit_relative, env_relative, &credentials_relative] {
-        ensure_contained_dir(&config_home, &canonical_home, relative, false)?;
-    }
-
-    let unit_path = config_home.join(&unit_relative).join(UNIT_NAME);
-    let env_dir = config_home.join(env_relative);
+    let config_home = directories::BaseDirs::new()
+        .context("cannot resolve the home directory; set XDG_CONFIG_HOME or HOME")?
+        .config_dir()
+        .to_path_buf();
+    let unit_dir = config_home.join("systemd").join("user");
+    let unit_path = unit_dir.join(UNIT_NAME);
+    let env_dir = config_home.join(ENV_DIR);
     let env_path = env_dir.join(ENV_FILE);
-    let credentials_dir = config_home.join(&credentials_relative);
-
-    match fs::symlink_metadata(&unit_path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                bail!(
-                    "unit {} exists and is not a regular file",
-                    unit_path.display()
-                );
-            }
-            if !force {
-                bail!(
-                    "unit {} already exists; pass --force to replace it",
-                    unit_path.display()
-                );
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("check unit {}", unit_path.display()));
-        }
-    }
-    let env_existed = match fs::symlink_metadata(&env_path) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                bail!(
-                    "env {} exists and is not a regular file",
-                    env_path.display()
-                );
-            }
-            true
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(error).with_context(|| format!("check env file {}", env_path.display()));
-        }
-    };
-
-    let ServeOptions { listen, access } = with_unit_options(listen, access, &unit_path)?;
-    let listen = listen.unwrap_or(DEFAULT_LISTEN);
-
-    let home = std::path::absolute(home)?;
-    ensure_launch_pointer(&home)?;
+    let credentials_dir = env_dir.join(CREDENTIALS_DIR);
+    // Without a trailing `/`, so that the same home always writes the same unit.
+    let home: PathBuf = std::path::absolute(home)?.components().collect();
     let credential_names = credential_names(&dirs.config_dir);
-    let unit = render_unit(
-        &pointer_binary(&home),
-        &home,
-        &env_path,
-        listen,
-        &access,
-        &credentials_dir,
-        &credential_names,
-    );
-
-    ensure_contained_dir(&config_home, &canonical_home, &unit_relative, true)?;
-    write_unit(&unit_path, unit.as_bytes())?;
-
-    let env_created = if env_existed {
-        false
-    } else {
-        let env_dir = ensure_contained_dir(&config_home, &canonical_home, env_relative, true)?;
-        set_dir_mode(&env_dir, 0o700)?;
-        write_new_private(&env_path, env_template(&dirs.config_dir).as_bytes())?;
-        true
+    let render = |listen: Option<SocketAddr>, access: &PublicAccess| {
+        render_unit(
+            &pointer_binary(&home),
+            &home,
+            &env_path,
+            listen.unwrap_or(DEFAULT_LISTEN),
+            access,
+            &credentials_dir,
+            &credential_names,
+        )
     };
-    let credentials_dir =
-        ensure_contained_dir(&config_home, &canonical_home, &credentials_relative, true)?;
+
+    let (kept_listen, kept) = replaced_options(&unit_path, force, &credentials_dir, render)?;
+    let access = access.map_or_else(PublicAccess::default, |given| PublicAccess {
+        public_origin: given.public_origin.or(kept.public_origin),
+        trusted_proxies: if given.trusted_proxies.is_empty() {
+            kept.trusted_proxies
+        } else {
+            given.trusted_proxies
+        },
+    });
+
+    ensure_launch_pointer(&home)?;
+    let unit = render(listen.or(kept_listen), &access);
+    create_private(&unit_dir)?;
+    fs::write(&unit_path, unit).with_context(|| format!("write unit {}", unit_path.display()))?;
+
+    create_private(&credentials_dir)?;
+    set_dir_mode(&env_dir, 0o700)?;
     set_dir_mode(&credentials_dir, 0o700)?;
-    let missing: Vec<&String> = credential_names
+    let env_created = !env_path.exists();
+    if env_created {
+        write_new_private(&env_path, env_template(&dirs.config_dir).as_bytes())?;
+    }
+    let vault_key = env_dir.join(crate::vault::DEFAULT_KEY_FILE);
+    let seal_commands = credential_names
         .iter()
-        .filter(|name| !is_regular_file(&credentials_dir.join(format!("{name}.cred"))))
-        .collect();
-    let vault_key = config_home
-        .join(ENV_DIR)
-        .join(crate::vault::DEFAULT_KEY_FILE);
-    let seal_commands = missing
-        .iter()
-        .flat_map(|name| seal_commands(name.as_str(), &credentials_dir, &vault_key))
+        .filter(|name| !credentials_dir.join(format!("{name}.cred")).is_file())
+        .flat_map(|name| seal_commands(name, &credentials_dir, &vault_key))
         .collect();
     let uncommented_env_names = uncommented_env_names(&env_path);
     Ok(InstallReport {
@@ -184,32 +147,14 @@ fn pointer_binary(home: &Path) -> PathBuf {
 /// the service back to whatever binary ran `install-service`.
 fn ensure_launch_pointer(home: &Path) -> anyhow::Result<()> {
     let pointer = launch_pointer(home);
-    match fs::symlink_metadata(&pointer) {
-        Ok(metadata) if metadata.file_type().is_symlink() => return Ok(()),
-        Ok(_) => bail!(
-            "{} exists and is not a symlink; move it aside so the launch pointer can be created",
-            pointer.display()
-        ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("check {}", pointer.display()));
-        }
+    if pointer.is_symlink() {
+        return Ok(());
     }
-    let binary =
-        fs::canonicalize(std::env::current_exe().context("resolve the bosco binary path")?)
-            .context("resolve the bosco binary path")?;
+    let binary = std::env::current_exe().context("resolve the bosco binary path")?;
     let folder = binary
         .parent()
         .ok_or_else(|| anyhow::anyhow!("{} has no folder", binary.display()))?;
-    let bin = home.join("bin");
-    match fs::symlink_metadata(&bin) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            bail!("{} exists and is not a directory", bin.display());
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => create_private(&bin)?,
-        Err(error) => return Err(error).with_context(|| format!("check {}", bin.display())),
-    }
+    create_private(&home.join("bin"))?;
     link_pointer(folder, &pointer)
         .with_context(|| format!("create the launch pointer {}", pointer.display()))
 }
@@ -228,324 +173,85 @@ fn link_pointer(_folder: &Path, _pointer: &Path) -> io::Result<()> {
 
 /// Every credential the service reads, in unit order.
 fn credential_names(config_dir: &Path) -> Vec<String> {
+    // A provider's variable name has no `-`, so it never repeats one of these three.
     let mut names = vec![
         crate::vault::CREDENTIAL_NAME.to_owned(),
         crate::credentials::HOST_TOKEN_CREDENTIAL.to_owned(),
     ];
-    for name in provider_env_names(config_dir) {
-        if name != crate::credentials::HOST_TOKEN_CREDENTIAL
-            && name != crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL
-            && !names.contains(&name)
-        {
-            names.push(name);
-        }
-    }
+    names.extend(provider_env_names(config_dir));
     names.push(crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL.to_owned());
     names
 }
 
-/// What the unit gives to `serve`.
-#[derive(Debug, Default)]
-struct ServeOptions {
-    listen: Option<SocketAddr>,
-    access: PublicAccess,
-}
-
-/// `listen` and `access` as given, each setting left out taken from the `serve` command of the
-/// unit at `path`; without `access`, both of its settings are left empty. The unit is replaced, so
-/// what it holds must be known for certain: a public address dropped or altered locks the owner out.
-fn with_unit_options(
-    listen: Option<SocketAddr>,
-    access: Option<PublicAccess>,
-    path: &Path,
-) -> anyhow::Result<ServeOptions> {
-    let from_settings = access.is_none();
-    let mut options = ServeOptions {
-        listen,
-        access: access.unwrap_or_default(),
+/// What the unit being replaced gives to `serve`, nothing when there is none. A unit holding a line
+/// this command would not write is refused, forced or not: that line would be lost.
+fn replaced_options(
+    unit_path: &Path,
+    force: bool,
+    credentials_dir: &Path,
+    render: impl Fn(Option<SocketAddr>, &PublicAccess) -> String,
+) -> anyhow::Result<(Option<SocketAddr>, PublicAccess)> {
+    let old = match fs::read_to_string(unit_path) {
+        Ok(old) => old,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("read {}", unit_path.display()));
+        }
     };
-    let missing_origin = !from_settings && options.access.public_origin.is_none();
-    let missing_proxies = !from_settings && options.access.trusted_proxies.is_empty();
-    if options.listen.is_some() && !missing_origin && !missing_proxies {
-        return Ok(options);
-    }
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(options),
-        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let commands = exec_starts(&text);
-    let keep = || -> Result<ServeOptions, String> {
-        let command = match commands.as_slice() {
-            [] => return Ok(ServeOptions::default()),
-            [command] => command,
-            _ => return Err("it has several ExecStart= lines".to_owned()),
-        };
-        let given = serve_words(&exec_words(command)?)?;
-        let once = |option: &str| match given.values(option).as_slice() {
-            [] => Ok(None),
-            [value] => known(option, value).map(Some),
-            _ => Err(format!("{option} is given more than once")),
-        };
-        let mut kept = ServeOptions::default();
-        if options.listen.is_none() {
-            kept.listen = once(LISTEN)?
-                .map(|text| text.parse().map_err(|error| format!("{LISTEN}: {error}")))
-                .transpose()?;
-        }
-        if missing_origin {
-            kept.access.public_origin = once(PUBLIC_ORIGIN)?
-                .map(|text| {
-                    parse_origin(&text).map_err(|error| format!("{PUBLIC_ORIGIN}: {error}"))
-                })
-                .transpose()?;
-        }
-        if missing_proxies {
-            for value in given.values(TRUSTED_PROXY) {
-                let proxy = known(TRUSTED_PROXY, value)?
-                    .parse()
-                    .map_err(|error| format!("{TRUSTED_PROXY}: {error}"))?;
-                kept.access.trusted_proxies.push(proxy);
-            }
-        }
-        Ok(kept)
-    };
-    let kept = keep().map_err(|reason| {
-        anyhow::anyhow!(
-            "{} is left as it is: what it gives to serve cannot be kept for certain ({reason}). \
-             Its command is:\n  {}\nRun this again with the options it must keep: {LISTEN} \
-             <address>, {PUBLIC_ORIGIN} <address> and {TRUSTED_PROXY} <address or CIDR>, or \
-             --from-settings in place of the last two; or move that file aside first",
-            path.display(),
-            commands.join("\n  ")
-        )
-    })?;
-    options.listen = options.listen.or(kept.listen);
-    if missing_origin {
-        options.access.public_origin = kept.access.public_origin;
-    }
-    if missing_proxies {
-        options.access.trusted_proxies = kept.access.trusted_proxies;
-    }
-    Ok(options)
-}
-
-/// The values of the `ExecStart=` settings in force, as systemd.syntax(7) reads the file: a line
-/// ending in one backslash goes on, comments aside, and an empty value forgets the ones before.
-fn exec_starts(unit: &str) -> Vec<String> {
-    let unit = unit
-        .trim_start_matches('\u{feff}')
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    let mut settings = Vec::new();
-    let mut unfinished = String::new();
-    for line in unit.lines() {
-        let line = line.trim_start();
-        if line.starts_with(['#', ';']) {
-            continue;
-        }
-        unfinished.push_str(line);
-        let backslashes = unfinished.bytes().rev().take_while(|b| *b == b'\\').count();
-        if backslashes % 2 == 1 {
-            unfinished.pop();
-            unfinished.push(' ');
-        } else {
-            settings.push(std::mem::take(&mut unfinished));
-        }
-    }
-    settings.push(unfinished);
-    let mut in_service = false;
-    let mut commands = Vec::new();
-    for setting in settings {
-        let setting = setting.trim();
-        if setting.starts_with('[') {
-            in_service = setting == "[Service]";
-        } else if in_service
-            && let Some((key, value)) = setting.split_once('=')
-            && key.trim_end() == "ExecStart"
-        {
-            match value.trim_start() {
-                "" => commands.clear(),
-                command => commands.push(command.to_owned()),
-            }
-        }
-    }
-    commands
-}
-
-/// One word of a command line; `None` when what systemd makes of it depends on something else than
-/// the unit: a specifier (`%h`) or a variable of the environment (`${NAME}`).
-type Word = Option<String>;
-
-/// The words of an `ExecStart=` value, unquoted and unescaped as systemd does, without the name
-/// `@` gives to the program. An error says why they cannot be known.
-fn exec_words(command: &str) -> Result<Vec<Word>, String> {
-    let program = command.trim_start_matches(['-', '@', ':', '+', '!', '|']);
-    let prefixes = &command[..command.len() - program.len()];
-    if prefixes.contains('|') {
-        return Err("a shell runs it".to_owned());
-    }
-    let mut words = Vec::new();
-    let mut rest = program.chars();
-    while let Some(raw) = next_word(&mut rest)? {
-        if raw == ";" {
-            return Err("it runs several commands".to_owned());
-        }
-        // `$NAME` alone becomes as many words as the variable holds, options included.
-        if raw
-            .strip_prefix('$')
-            .is_some_and(|name| !name.starts_with(['$', '{']))
-        {
-            return Err(format!("{raw} depends on the environment"));
-        }
-        let literal = raw.replace("%%", "").replace("$$", "");
-        words.push(
-            (!literal.contains('%') && !literal.contains("${"))
-                .then(|| raw.replace("%%", "%").replace("$$", "$")),
+    if !force {
+        bail!(
+            "unit {} already exists; pass --force to replace it",
+            unit_path.display()
         );
     }
-    if prefixes.contains('@') && words.len() > 1 {
-        words.remove(1);
+    let (listen, access) = serve_options(&old);
+    let lost = lines_not_in(&old, &render(listen, &access), credentials_dir);
+    if !lost.is_empty() {
+        bail!(
+            "{} is left as it is: replacing it would lose these lines, which this command does \
+             not write:\n  {}\nMove that file aside and run this again with the {LISTEN}, \
+             {PUBLIC_ORIGIN} and {TRUSTED_PROXY} it must keep. What you add to the service \
+             belongs in a drop-in (systemctl --user edit bosco)",
+            unit_path.display(),
+            lost.join("\n  ")
+        );
     }
-    Ok(words)
+    Ok((listen, access))
 }
 
-/// The next word of `rest`, without its quotes and with its escapes read.
-fn next_word(rest: &mut std::str::Chars<'_>) -> Result<Option<String>, String> {
-    // Bytes, because `\xHH` and `\NNN` name one byte, which may be a part of a character.
-    let mut word: Option<Vec<u8>> = None;
-    let mut quote = None;
-    while let Some(character) = rest.next() {
-        match character {
-            '\\' => {
-                let escaped = unescape(rest)?;
-                word.get_or_insert_default().extend(escaped);
-            }
-            '"' | '\'' if quote.is_none() => {
-                quote = Some(character);
-                word.get_or_insert_default();
-            }
-            _ if quote == Some(character) => quote = None,
-            _ if quote.is_none() && character.is_ascii_whitespace() => {
-                if word.is_some() {
-                    break;
-                }
-            }
-            _ => {
-                let mut buffer = [0; 4];
-                word.get_or_insert_default()
-                    .extend(character.encode_utf8(&mut buffer).bytes());
-            }
+/// The `serve` options of the `ExecStart=` line of `unit`, as far as they are in the form written
+/// here. What is not read is missing from the unit written from them, so the caller refuses it.
+fn serve_options(unit: &str) -> (Option<SocketAddr>, PublicAccess) {
+    let (mut listen, mut access) = (None, PublicAccess::default());
+    let serve = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart=")?.rsplit_once(" serve "));
+    let mut words = serve
+        .map_or("", |(_, options)| options)
+        .split_ascii_whitespace();
+    while let (Some(option), Some(value)) = (words.next(), words.next()) {
+        match option {
+            LISTEN => listen = value.parse().ok(),
+            PUBLIC_ORIGIN => access.public_origin = parse_origin(value).ok(),
+            TRUSTED_PROXY => access.trusted_proxies.extend(value.parse::<Network>().ok()),
+            _ => {}
         }
     }
-    if quote.is_some() {
-        return Err("a quote is not closed".to_owned());
-    }
-    word.map(String::from_utf8)
-        .transpose()
-        .map_err(|_| "a word is not UTF-8".to_owned())
+    (listen, access)
 }
 
-/// What the escape after a backslash stands for: those of systemd.syntax(7).
-fn unescape(rest: &mut std::str::Chars<'_>) -> Result<Vec<u8>, String> {
-    let kind = rest.next().ok_or("it ends with a backslash")?;
-    let wrong = || format!("the escape \\{kind} is not one of systemd's");
-    let mut number = |digits: String, count: usize, radix| {
-        let digits: String = digits.chars().chain(rest.by_ref().take(count)).collect();
-        u32::from_str_radix(&digits, radix)
-            .ok()
-            .filter(|value| *value != 0 && !digits.starts_with('+'))
-            .ok_or_else(wrong)
-    };
-    let byte = |value| {
-        u8::try_from(value)
-            .map(|byte| vec![byte])
-            .map_err(|_| wrong())
-    };
-    let character = |value| {
-        char::from_u32(value)
-            .map(|character| character.to_string().into_bytes())
-            .ok_or_else(wrong)
-    };
-    match kind {
-        'a' => Ok(vec![0x07]),
-        'b' => Ok(vec![0x08]),
-        'f' => Ok(vec![0x0c]),
-        'n' => Ok(vec![b'\n']),
-        'r' => Ok(vec![b'\r']),
-        't' => Ok(vec![b'\t']),
-        'v' => Ok(vec![0x0b]),
-        's' => Ok(vec![b' ']),
-        '\\' | '"' | '\'' => Ok(vec![kind as u8]),
-        'x' => byte(number(String::new(), 2, 16)?),
-        'u' => character(number(String::new(), 4, 16)?),
-        'U' => character(number(String::new(), 8, 16)?),
-        '0'..='7' => byte(number(kind.to_string(), 2, 8)?),
-        _ => Err(wrong()),
-    }
-}
-
-/// The options of a `serve` command, in order.
-struct Given(Vec<(&'static str, Word)>);
-
-impl Given {
-    fn values(&self, option: &str) -> Vec<&Word> {
-        self.0
-            .iter()
-            .filter(|(name, _)| *name == option)
-            .map(|(_, value)| value)
-            .collect()
-    }
-}
-
-/// The options `words` give to `serve`. Any word that is not one of those known here is an error:
-/// it would be lost in the new unit.
-fn serve_words(words: &[Word]) -> Result<Given, String> {
-    let mut words = words.iter().skip(1);
-    let mut serve = false;
-    let mut given = Vec::new();
-    while let Some(word) = words.next() {
-        let word = word
-            .as_deref()
-            .ok_or("an option depends on the environment or the machine")?;
-        if word == "serve" && !serve {
-            serve = true;
-            continue;
-        }
-        let (name, value) = match word.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
-            None => (word, None),
-        };
-        let option = ["--home", LISTEN, PUBLIC_ORIGIN, TRUSTED_PROXY]
-            .into_iter()
-            .find(|option| *option == name && (serve || name == "--home"))
-            .ok_or_else(|| format!("{word:?} is not known here"))?;
-        let value = match value {
-            Some(value) => Some(value.to_owned()),
-            None => words
-                .next()
-                .ok_or_else(|| format!("{option} has no value"))?
-                .clone(),
-        };
-        given.push((option, value));
-    }
-    if !serve {
-        return Err("it does not run serve".to_owned());
-    }
-    Ok(Given(given))
-}
-
-fn known(option: &str, value: &Word) -> Result<String, String> {
-    value
-        .clone()
-        .ok_or_else(|| format!("{option} depends on the environment or the machine"))
-}
-
-fn is_regular_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
-        .unwrap_or(false)
+/// The lines of `unit` that `written` does not have. A credential of `credentials_dir` is this
+/// command's own, whether its file is still there or not.
+fn lines_not_in<'a>(unit: &'a str, written: &str, credentials_dir: &Path) -> Vec<&'a str> {
+    let credentials_dir = credentials_dir.to_string_lossy();
+    unit.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !written.lines().any(|kept| kept == *line))
+        .filter(|line| {
+            !(line.starts_with("LoadCredentialEncrypted=")
+                && line.contains(credentials_dir.as_ref()))
+        })
+        .collect()
 }
 
 /// The commands that seal one missing credential, naming the credential and its output file
@@ -601,93 +307,6 @@ fn uncommented_env_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn ensure_config_home() -> anyhow::Result<(PathBuf, PathBuf)> {
-    let config_home = config_home()?;
-    match fs::symlink_metadata(&config_home) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                bail!("XDG_CONFIG_HOME {} is a symlink", config_home.display());
-            }
-            if !metadata.is_dir() {
-                bail!(
-                    "XDG_CONFIG_HOME {} is not a directory",
-                    config_home.display()
-                );
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            create_private(&config_home)?;
-        }
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("check XDG_CONFIG_HOME {}", config_home.display()));
-        }
-    }
-    let canonical = fs::canonicalize(&config_home)
-        .with_context(|| format!("canonicalize {}", config_home.display()))?;
-    Ok((config_home, canonical))
-}
-
-/// `base` joined with `relative`, every folder on the way made private when `create` is set and
-/// refused when it is a symlink or not a folder: nothing of the unit may land outside the
-/// configuration home. Without `create`, a missing folder ends the check.
-fn ensure_contained_dir(
-    base: &Path,
-    canonical_base: &Path,
-    relative: &Path,
-    create: bool,
-) -> anyhow::Result<PathBuf> {
-    let mut current = base.to_path_buf();
-    for component in relative.components() {
-        let std::path::Component::Normal(name) = component else {
-            bail!("unsafe config path component in {}", relative.display());
-        };
-        current.push(name);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    bail!(
-                        "{} is a symlink; refusing to write outside {}",
-                        current.display(),
-                        base.display()
-                    );
-                }
-                if !metadata.is_dir() {
-                    bail!("{} exists and is not a directory", current.display());
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if !create {
-                    break;
-                }
-                create_private(&current)?;
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("check {}", current.display()));
-            }
-        }
-        let canonical = fs::canonicalize(&current)
-            .with_context(|| format!("canonicalize {}", current.display()))?;
-        if !canonical.starts_with(canonical_base) {
-            bail!("{} resolves outside {}", current.display(), base.display());
-        }
-    }
-    Ok(current)
-}
-
-fn config_home() -> anyhow::Result<PathBuf> {
-    if let Some(value) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
-        let path = PathBuf::from(value);
-        if path.is_absolute() {
-            return Ok(path);
-        }
-    }
-    let base = directories::BaseDirs::new().ok_or_else(|| {
-        anyhow::anyhow!("cannot resolve the home directory; set XDG_CONFIG_HOME or HOME")
-    })?;
-    Ok(base.home_dir().join(".config"))
-}
-
 fn render_unit(
     binary: &Path,
     home: &Path,
@@ -723,7 +342,7 @@ fn render_unit(
     let _ = writeln!(unit, "EnvironmentFile={env_setting}");
     for name in credential_names {
         let file = credentials_dir.join(format!("{name}.cred"));
-        if !is_regular_file(&file) {
+        if !file.is_file() {
             continue;
         }
         let argument = systemd_argument(&format!("{name}:{}", file.to_string_lossy()), false);
@@ -762,18 +381,14 @@ fn systemd_argument(value: &str, escape_dollars: bool) -> String {
 }
 
 fn env_template(config_dir: &Path) -> String {
-    let mut names = vec![BEARER_ENV.to_owned()];
-    for name in provider_env_names(config_dir) {
-        if name != BEARER_ENV && name != telegram::TOKEN_ENV && !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names.push(telegram::TOKEN_ENV.to_owned());
-    let mut env = String::new();
-    for name in names {
-        let _ = writeln!(env, "# {name}=");
-    }
-    env
+    let mut providers = provider_env_names(config_dir);
+    providers.remove(BEARER_ENV);
+    providers.remove(telegram::TOKEN_ENV);
+    std::iter::once(BEARER_ENV)
+        .chain(providers.iter().map(String::as_str))
+        .chain([telegram::TOKEN_ENV])
+        .map(|name| format!("# {name}=\n"))
+        .collect()
 }
 
 /// The environment variable names the configured providers read their keys from.
@@ -805,23 +420,6 @@ pub(crate) fn valid_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn write_unit(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o644);
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("write unit {}", path.display()))?;
-    file.write_all(bytes)
-        .with_context(|| format!("write unit {}", path.display()))?;
-    file.sync_all()?;
-    Ok(())
-}
-
 fn write_new_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -836,6 +434,5 @@ fn write_new_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     file.write_all(bytes)
         .with_context(|| format!("write env file {}", path.display()))?;
     file.sync_all()?;
-    set_file_mode(path, 0o600)?;
     Ok(())
 }

@@ -45,6 +45,7 @@ export function useSessionStream(
   viewRef.current = view;
   const pending = useRef<Envelope[]>([]);
   const frame = useRef<number | null>(null);
+  const connection = useRef<AbortController | null>(null);
   const onEnvelope = useRef(options.onEnvelope);
   onEnvelope.current = options.onEnvelope;
   const sessionRef = useRef(sessionId);
@@ -80,6 +81,7 @@ export function useSessionStream(
     const opener = clientRef.current;
     if (!sessionId || !ready || !opener) return;
     const abort = new AbortController();
+    connection.current = abort;
     const cursor = viewRef.current.lastSeq;
     setStatus("connecting");
     const onSignal = (signal: StreamSignal) => {
@@ -123,6 +125,9 @@ export function useSessionStream(
 
   const reconnect = useCallback(() => setGeneration((g) => g + 1), []);
   const reload = useCallback(() => {
+    // The connection lives until the next render: an event it delivered until then would land in the
+    // emptied view, and the new stream would start after it, without the history.
+    connection.current?.abort();
     pending.current = [];
     viewRef.current = seed();
     setView(viewRef.current);

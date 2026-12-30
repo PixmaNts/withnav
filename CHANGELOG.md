@@ -56,6 +56,8 @@ requests land in `develop`.
   act now leaves only once it is written down.
 - **Bosco**: a « Décision » model added or removed now reaches the tasks run without you at once, as
   the page says, not at the next restart.
+- **Bosco**: a question of a helper (Vigie, Lux) now reaches Telegram, where it can be answered; the
+  helper waited for it unseen.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
   An app's call that got no answer says so too.

@@ -492,7 +492,9 @@ impl Inner {
                     Line::Text(text)
                 })
             }
-            "permission.requested" if payload["child_session_id"].is_null() => {
+            // A helper's question (`child_session_id`) too: it is answered through this
+            // conversation, and nothing else would show it here.
+            "permission.requested" => {
                 // Answered since: there is nothing left to press.
                 let resolved = later.iter().any(|event| {
                     event.kind == "permission.resolved" && event.payload["request_id"] == *request

@@ -1127,3 +1127,51 @@ async fn an_old_state_with_an_open_permission_is_refused_instead_of_leaving_its_
     assert!(!ran.exists());
     host.personas.close().await;
 }
+
+// Given Shopper's topic, and a tool its helper Vigie must ask the owner about
+// When a message there makes Vigie call it
+// Then the question reaches the topic, and one press lets the call leave
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helpers_question_reaches_telegram_and_is_answered_there() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    let host = shopper_with_a_helper(&mcp, 0).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Ask,
+            RuleScope::Agent("shopper".into()),
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let bot = FakeBot::start().await;
+    host.telegram_file(&forum_file());
+    let channel = host.channel(&bot);
+    channel.poll_once().await.unwrap();
+    say(&bot, &channel, forum_update(10, OWNER_ID, Some(7), "HELP")).await;
+    // The helper asks in the background, after the turn that started it.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while questions(&bot).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            channel.poll_once().await.unwrap();
+        }
+    })
+    .await
+    .expect("the helper's question reaches Telegram");
+    let asked = question(&bot).await;
+    assert_eq!(asked.body["message_thread_id"], json!(7));
+    assert!(support::calls(&mcp).await.is_empty());
+
+    say(&bot, &channel, asked.press(11, "o")).await;
+    assert_eq!(toasts(&bot).await, ["✅ Autorisé une fois."]);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while support::calls(&mcp).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the allowed call leaves");
+    host.personas.close().await;
+}

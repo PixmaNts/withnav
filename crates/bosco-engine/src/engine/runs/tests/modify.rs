@@ -18,18 +18,11 @@ fn note_workflow(title: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinned_version() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     propose(&engine, &note_workflow("'v1'"), true).await;
     // A note admitted while version 1 is active, before any drain pins its run to version 1.
-    let bytes =
-        crate::notes::event("change", "queued", "note", None, "2026-12-09T09:00:00Z").unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "change".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("change", "queued", "note", None)
         .await
         .unwrap();
 
@@ -92,18 +85,11 @@ async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinn
 //   numbers with version 3 active
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rollback_activates_the_old_content_while_a_queued_run_keeps_its_pinned_version() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     propose(&engine, &note_workflow("'v1'"), true).await;
     propose(&engine, &note_workflow("'v2'"), true).await;
-    let bytes =
-        crate::notes::event("change", "queued", "note", None, "2026-12-09T09:00:00Z").unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "change".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("change", "queued", "note", None)
         .await
         .unwrap();
 

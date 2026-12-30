@@ -185,30 +185,10 @@ fn loop_tool_workflow(id: &str, max: u64) -> Value {
 }
 
 /// Admit an owner's note with `items` for `workflow` without driving its run.
-async fn admit_items(
-    engine: &Engine,
-    clock: &ControlledClock,
-    workflow: &str,
-    reference: &str,
-    items: &[&str],
-) {
-    engine.install_owner_note().await.unwrap();
+async fn admit_items(engine: &Engine, workflow: &str, reference: &str, items: &[&str]) {
     let items: Vec<String> = items.iter().map(|item| (*item).to_owned()).collect();
-    let bytes = crate::notes::event(
-        workflow,
-        reference,
-        "note",
-        Some(&items),
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            workflow.to_owned(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note(workflow, reference, "note", Some(items))
         .await
         .unwrap();
 }
@@ -340,7 +320,6 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_the_persona_cannot_call_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
-    engine.install_owner_note().await.unwrap();
     let codes = |proposal: Proposal| match proposal {
         Proposal::Invalid(errors) => errors.into_iter().map(|e| e.code).collect::<Vec<_>>(),
         other => panic!("accepted: {other:?}"),
@@ -532,20 +511,9 @@ async fn a_tool_result_bound_measures_the_projection_before_storing() {
 }
 
 /// Admit an owner's note with `text` for `workflow` without driving its run.
-async fn admit(
-    engine: &Engine,
-    clock: &ControlledClock,
-    workflow: &str,
-    reference: &str,
-    text: &str,
-) {
-    engine.install_owner_note().await.unwrap();
-    let bytes =
-        crate::notes::event(workflow, reference, text, None, "2026-12-09T09:00:00Z").unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
+async fn admit(engine: &Engine, workflow: &str, reference: &str, text: &str) {
     engine
-        .store
-        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .admit_note(workflow, reference, text, None)
         .await
         .unwrap();
 }
@@ -568,7 +536,7 @@ async fn an_uncertain_call_is_never_sent_again() {
     );
     assert_eq!(run.state.as_deref(), Some("stopped"));
 
-    admit(&engine, &clock, "stock", "U-2", "lampe").await;
+    admit(&engine, "stock", "U-2", "lampe").await;
     let stop = |_: &str, step: &str| step != "stock";
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     // What the first commit of the stopped process left: the call recorded as dispatching.
@@ -700,18 +668,11 @@ async fn withheld_or_unreachable_calls_never_invalidate_the_workflow() {
 //  's active version is 2
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modification() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     let tools = with_tools(&engine);
     propose(&engine, &stock_workflow("stock"), true).await;
-    let bytes =
-        crate::notes::event("stock", "before", "lampe", None, "2026-12-09T09:00:00Z").unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "stock".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("stock", "before", "lampe", None)
         .await
         .unwrap();
     let mut modified = stock_workflow("stock");
@@ -884,7 +845,6 @@ async fn a_right_revoked_between_loop_iterations_refuses_the_next_call_before_an
     propose(&engine, &loop_tool_workflow("loop-tool-revoked", 3), true).await;
     admit_items(
         &engine,
-        &clock,
         "loop-tool-revoked",
         "r1",
         &["lampe", "table", "lampe"],
@@ -1176,7 +1136,7 @@ async fn a_restart_at_any_point_of_a_tool_loop_never_resends_a_call() {
                 _ => json!([s]),
             };
             propose(&e, &w, true).await;
-            admit_items(&e, &clock, "probe", "one", &items).await;
+            admit_items(&e, "probe", "one", &items).await;
             let n = AtomicUsize::new(0);
             e.drain_stopping(&move |_, _| n.fetch_add(1, Ordering::SeqCst) < cut)
                 .await
@@ -1348,7 +1308,7 @@ async fn a_restart_at_every_step_of_a_tool_list_loop_never_resends_or_duplicates
         let (dir, clock, e) = fresh();
         let tools = with_tools(&e);
         propose(&e, &search_direct_loop_workflow("offers-restart", 3), true).await;
-        admit(&e, &clock, "offers-restart", "restart", "recherche").await;
+        admit(&e, "offers-restart", "restart", "recherche").await;
         let n = AtomicUsize::new(0);
         e.drain_stopping(&move |_, _| n.fetch_add(1, Ordering::SeqCst) < cut)
             .await

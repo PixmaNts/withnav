@@ -2,19 +2,13 @@
 //! under an id no occurrence can have, so the schedule neither counts it nor moves.
 #![allow(clippy::disallowed_macros)]
 
-use std::sync::{Arc, Mutex};
-
 use bosco_core::definitions::validator;
-use bosco_core::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
-use super::admission::{Policy, SourceProof};
-use super::pause;
-use super::{Store, StoreError};
-use crate::admission::ParsedEvent;
+use super::admission::{self, Event};
+use super::{Store, StoreError, pause};
 use crate::engine::HandStart;
-use crate::ports::clock::Clock;
 
 /// A second press within this time of a start by hand is the same request.
 const SAME_PRESS_MS: i64 = 10_000;
@@ -112,109 +106,38 @@ fn held(
     })
 }
 
-/// Admits one start, unless [`held`] says otherwise in the same transaction.
-struct HandPolicy {
-    workflow: String,
-    version: i64,
-    source: &'static str,
-    held: Arc<Mutex<Option<HandStart>>>,
-}
-
-impl Policy for HandPolicy {
-    fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.is_internal(self.source))
-    }
-
-    fn accepts_new(
-        &self,
-        tx: &Transaction<'_>,
-        _: &str,
-        _: &ParsedEvent,
-        now: i64,
-    ) -> rusqlite::Result<Vec<String>> {
-        // The version may have changed since it was read.
-        let why = match scheduled(tx, &self.workflow)? {
-            Ok(found) if found.version == self.version => {
-                held(tx, &self.workflow, self.version, now)?
-            }
-            Ok(_) => Some(HandStart::Refused("not_in_service")),
-            Err(why) => Some(why),
-        };
-        let refused = why.is_some();
-        *self.held.lock().expect("not poisoned") = why;
-        Ok(refused
-            .then(|| "not started".to_owned())
-            .into_iter()
-            .collect())
-    }
-
-    fn routes(&self, workflow: &str) -> bool {
-        workflow == self.workflow
-    }
-}
-
 impl Store {
-    /// Admits one run of `workflow` asked for by hand at `now_ms`; with what started it, the
-    /// source whose driver must be woken.
+    /// Admits one run of `workflow` asked for by hand at `now`, written `occurred`.
     pub(crate) async fn admit_by_hand(
         &self,
         workflow: String,
         occurred: String,
-        now_ms: i64,
-        clock: Arc<dyn Clock>,
-    ) -> Result<(HandStart, Option<&'static str>), StoreError> {
-        let id = workflow.clone();
-        let found = self.read(move |tx| scheduled(tx, &id))?;
-        let Scheduled { version, recurring } = match found {
-            Ok(found) => found,
-            Err(why) => return Ok((why, None)),
-        };
-        let source = crate::clock::SOURCE;
-        let kind = if recurring {
-            format!("{}@{}", crate::clock::CRON_KIND, crate::clock::KIND_VERSION)
-        } else {
-            format!("{}@{}", crate::clock::ONCE_KIND, crate::clock::KIND_VERSION)
-        };
-        let envelope = json!({
-            "id": crate::ids::hand_event(recurring, &workflow, version, now_ms),
-            "kind": kind,
-            "occurred": occurred,
-            "payload": {}
-        });
-        let bytes = envelope.to_string().into_bytes();
-        let event = ParsedEvent::parse(&bytes)
-            .map_err(|_| StoreError::Input("a start by hand did not parse"))?;
-        let held = Arc::new(Mutex::new(None));
-        let proof = SourceProof::internal(source);
-        let policy = HandPolicy {
-            workflow: workflow.clone(),
-            version,
-            source,
-            held: held.clone(),
-        };
-        let outcome = self
-            .admit_one(proof, event, clock, Arc::new(policy))
-            .await?;
-        if let Some(why) = held.lock().expect("not poisoned").take() {
-            return Ok((why, None));
-        }
-        // The same millisecond makes the same id: the second press is a duplicate.
-        let (admission_id, again) = match outcome {
-            Admission::Admitted { admission_id } => (admission_id, false),
-            Admission::Duplicate { admission_id } => (admission_id, true),
-            _ => return Err(StoreError::Input("a start by hand was not admitted")),
-        };
-        let run = self.read(move |tx| {
-            tx.query_row(
-                "SELECT id FROM run WHERE event_admission_id=?1",
-                [admission_id],
-                |r| r.get(0),
-            )
-        })?;
-        Ok(if again {
-            (HandStart::Already(run), None)
-        } else {
-            (HandStart::Started(run), Some(source))
+        now: i64,
+    ) -> Result<HandStart, StoreError> {
+        self.write(move |tx| {
+            let Scheduled { version, recurring } = match scheduled(tx, &workflow)? {
+                Ok(found) => found,
+                Err(why) => return Ok(why),
+            };
+            if let Some(why) = held(tx, &workflow, version, now)? {
+                return Ok(why);
+            }
+            let kind = if recurring {
+                crate::clock::CRON_KIND
+            } else {
+                crate::clock::ONCE_KIND
+            };
+            let event = Event {
+                source: crate::clock::SOURCE.into(),
+                id: crate::ids::hand_event(recurring, &workflow, version, now),
+                kind: kind.into(),
+                kind_version: crate::clock::KIND_VERSION,
+                occurred,
+                payload: json!({}),
+            };
+            let id = admission::store_for(tx, &event, now, &[(workflow.clone(), version)])?;
+            Ok(HandStart::Started(crate::ids::event_run(id, &workflow)))
         })
+        .await
     }
 }

@@ -250,21 +250,8 @@ async fn resumed_loop_uses_checkpointed_items_and_does_not_duplicate_tasks() {
             .push(second);
         propose(&engine, &flow, true).await;
         let items = vec!["one".to_owned(), "two".to_owned()];
-        let bytes = crate::notes::event(
-            "loop-notes",
-            "resume",
-            "note",
-            Some(&items),
-            "2026-12-09T09:00:00Z",
-        )
-        .unwrap();
         engine
-            .store
-            .admit_owner_note(
-                ParsedEvent::parse(&bytes).unwrap(),
-                "loop-notes".into(),
-                Arc::new(clock.clone()),
-            )
+            .admit_note("loop-notes", "resume", "note", Some(items.clone()))
             .await
             .unwrap();
         let visits = AtomicUsize::new(0);
@@ -306,21 +293,8 @@ async fn loop_renews_lease_at_iteration_boundary() {
     flow["limits"]["allowance_s"] = json!(180);
     propose(&engine, &flow, true).await;
     let items = vec!["one".into(), "two".into()];
-    let bytes = crate::notes::event(
-        "loop-notes",
-        "lease",
-        "note",
-        Some(&items),
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "loop-notes".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("loop-notes", "lease", "note", Some(items))
         .await
         .unwrap();
     let task_clock = clock.clone();
@@ -343,21 +317,8 @@ async fn an_expired_claim_stops_the_loop_before_any_further_task() {
     flow["limits"]["allowance_s"] = json!(180);
     propose(&engine, &flow, true).await;
     let items = vec!["one".into(), "two".into()];
-    let bytes = crate::notes::event(
-        "loop-notes",
-        "lost",
-        "note",
-        Some(&items),
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "loop-notes".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("loop-notes", "lost", "note", Some(items))
         .await
         .unwrap();
     let step_clock = clock.clone();
@@ -377,28 +338,9 @@ async fn an_expired_claim_stops_the_loop_before_any_further_task() {
     );
 }
 
-async fn admit_items(
-    engine: &Engine,
-    clock: &ControlledClock,
-    workflow: &str,
-    reference: &str,
-    items: Vec<String>,
-) {
-    let bytes = crate::notes::event(
-        workflow,
-        reference,
-        "note",
-        Some(&items),
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
+async fn admit_items(engine: &Engine, workflow: &str, reference: &str, items: Vec<String>) {
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            workflow.to_owned(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note(workflow, reference, "note", Some(items))
         .await
         .unwrap();
 }
@@ -800,7 +742,6 @@ async fn a_loop_body_resumes_mid_iteration_without_repeating_committed_steps() {
     propose(&engine, &flow, true).await;
     admit_items(
         &engine,
-        &clock,
         "loop-resume",
         "r1",
         vec!["one".into(), "two".into(), "three".into()],
@@ -927,7 +868,7 @@ async fn the_claim_is_renewed_before_a_later_step_of_a_loop_body() {
         ]
     });
     propose(&engine, &flow, true).await;
-    admit_items(&engine, &clock, "loop-lease", "r1", vec!["one".into()]).await;
+    admit_items(&engine, "loop-lease", "r1", vec!["one".into()]).await;
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
     assert_eq!(run.state, "succeeded");

@@ -8,19 +8,13 @@ use crate::test_support::ports::{ScriptedModels, ScriptedTransforms};
 /// Admit an owner's note for `workflow` with optional items without driving its run.
 async fn admit_note(
     engine: &Engine,
-    clock: &ControlledClock,
     workflow: &str,
     reference: &str,
     text: &str,
     items: Option<&[String]>,
 ) {
-    engine.install_owner_note().await.unwrap();
-    let bytes =
-        crate::notes::event(workflow, reference, text, items, "2026-12-09T09:00:00Z").unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
     engine
-        .store
-        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .admit_note(workflow, reference, text, items.map(<[_]>::to_vec))
         .await
         .unwrap();
 }
@@ -174,7 +168,7 @@ async fn a_resumed_run_reads_the_committed_added_result_and_does_not_add_again()
         ]
     });
     propose(&engine, &flow, true).await;
-    admit_note(&engine, &clock, "seen-restart", "R-1", "https://a", None).await;
+    admit_note(&engine, "seen-restart", "R-1", "https://a", None).await;
     let stop = |_: &str, node: &str| node != "out";
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     let runs = engine.runs(&RunQuery::default()).unwrap().items;
@@ -223,7 +217,7 @@ async fn a_resumed_run_reads_the_committed_added_result_and_does_not_add_again()
 // Then both succeed and exactly one reports added true
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_queued_runs_adding_the_same_key_get_added_true_once() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     let flow = json!({
         "lang": 1, "kind": "workflow", "id": "seen-parallel", "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
@@ -235,8 +229,8 @@ async fn two_queued_runs_adding_the_same_key_get_added_true_once() {
         ]
     });
     propose(&engine, &flow, true).await;
-    admit_note(&engine, &clock, "seen-parallel", "P-1", "first", None).await;
-    admit_note(&engine, &clock, "seen-parallel", "P-2", "second", None).await;
+    admit_note(&engine, "seen-parallel", "P-1", "first", None).await;
+    admit_note(&engine, "seen-parallel", "P-2", "second", None).await;
     assert_eq!(engine.drain_runs().await.unwrap(), 2);
     let mut added = Vec::new();
     for run in engine.runs(&RunQuery::default()).unwrap().items {

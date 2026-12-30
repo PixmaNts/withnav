@@ -284,12 +284,8 @@ async fn a_transform_step_is_not_run_again_after_its_checkpoint() {
     transforms.push_reply(TransformReply::Result(json!({"n": 2})));
     propose(&engine, &transform_workflow(), true).await;
 
-    let bytes =
-        crate::notes::event("count", "resume", "two words", None, "2026-12-09T09:00:00Z").unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
     engine
-        .store
-        .admit_owner_note(event, "count".into(), Arc::new(clock.clone()))
+        .admit_note("count", "resume", "two words", None)
         .await
         .unwrap();
     let stop = |_: &str, step: &str| step != "out";

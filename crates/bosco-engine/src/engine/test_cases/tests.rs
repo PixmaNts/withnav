@@ -96,9 +96,7 @@ impl Home {
         self.accept(&made).unwrap();
     }
 
-    fn install_note(&self) {
-        self.rt.block_on(self.engine.install_owner_note()).unwrap();
-    }
+    fn install_note(&self) {}
 
     fn count(&self, sql: &'static str) -> i64 {
         self.engine

@@ -208,7 +208,8 @@ impl Store {
         // writer's transactions (a seeding command beside a running server, two servers),
         // so every opener first takes an exclusive lock that lives as long as the writer.
         let lock = lock_writer(&path)?;
-        let connection = open_writer(&path)?;
+        let mut connection = open_writer(&path)?;
+        admission::install_own_sources(&mut connection)?;
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 

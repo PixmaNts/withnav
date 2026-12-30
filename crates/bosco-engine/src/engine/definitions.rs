@@ -183,7 +183,6 @@ impl Engine {
                 format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
             )]));
         }
-        self.install_approved_kinds().await?;
         let id = fresh_id("proposal", self.clock.now());
         let (clock, host) = (self.clock.clone(), self.host());
         let proposed = if source {
@@ -322,14 +321,6 @@ impl Engine {
         Ok(self.store.http_sources()?)
     }
 
-    /// The owner's notes, the clock and the owner's completion of a task are approved kinds in
-    /// every home, before any proposal reads them.
-    async fn install_approved_kinds(&self) -> Result<(), EngineError> {
-        self.install_owner_note().await?;
-        self.install_clock().await?;
-        self.install_owner_done().await
-    }
-
     /// Propose version `version` of workflow `id` again, as a new version based on the active
     /// one: the stored canonical definition goes through the same validation, proposal and
     /// acceptance as any modification. Nothing activates before the owner accepts, and no version
@@ -344,7 +335,6 @@ impl Engine {
         id: &str,
         version: u64,
     ) -> Result<Proposal, EngineError> {
-        self.install_approved_kinds().await?;
         let proposal_id = fresh_id("proposal", self.clock.now());
         let refused = |code: &str, path: &str, message: &str| {
             Ok(Proposal::Invalid(vec![Diagnostic::new(

@@ -128,16 +128,9 @@ async fn note(engine: &Engine, workflow: &str, words: &str) -> String {
 }
 
 /// Admits a note without driving its run, which stays queued.
-async fn admit(engine: &Engine, clock: &ControlledClock, workflow: &str, words: &str) -> String {
-    engine.install_owner_note().await.unwrap();
-    let bytes = crate::notes::event(workflow, words, words, None, "2026-12-09T09:00:00Z").unwrap();
+async fn admit(engine: &Engine, workflow: &str, words: &str) -> String {
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            workflow.to_owned(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note(workflow, words, words, None)
         .await
         .unwrap();
     only(engine, workflow).id
@@ -421,9 +414,9 @@ async fn a_running_run_ends_after_its_step_and_an_unknown_outcome_keeps_its_inci
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_racing_with_the_last_step_wins() {
     for at_end in [false, true] {
-        let (_dir, clock, engine) = fresh();
+        let (_dir, _clock, engine) = fresh();
         approved(&engine, &simple("tri")).await;
-        let run = admit(&engine, &clock, "tri", "R-1").await;
+        let run = admit(&engine, "tri", "R-1").await;
         let owner = engine.clone();
         if at_end {
             let cancel = move |run: &str| cancel_now(&owner, run);
@@ -443,9 +436,9 @@ async fn a_request_racing_with_the_last_step_wins() {
 // Then no question appears and the run ends cancelled instead of waiting for an answer
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_asked_to_stop_never_parks_on_a_question() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     approved(&engine, &asking()).await;
-    let run = admit(&engine, &clock, "choix", "R-1").await;
+    let run = admit(&engine, "choix", "R-1").await;
     let owner = engine.clone();
     let cancel = move |id: &str, step: &str| step != "which" || cancel_now(&owner, id);
     engine.drain_stopping(&cancel).await.unwrap();
@@ -458,9 +451,9 @@ async fn a_run_asked_to_stop_never_parks_on_a_question() {
 // Then the page may offer it, and it ends at once with its question withdrawn
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_parked_after_an_earlier_stop_is_ended_by_the_owner() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     approved(&engine, &asking()).await;
-    let run = admit(&engine, &clock, "choix", "R-1").await;
+    let run = admit(&engine, "choix", "R-1").await;
     engine.drain_runs().await.unwrap();
     assert_eq!(state(&engine, &run), "waiting");
     sql(&engine, "UPDATE run SET cancel_requested=1;").await;
@@ -482,9 +475,9 @@ async fn a_run_parked_after_an_earlier_stop_is_ended_by_the_owner() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_racing_with_the_claim_always_cancels() {
     for _ in 0..8 {
-        let (_dir, clock, engine) = fresh();
+        let (_dir, _clock, engine) = fresh();
         approved(&engine, &simple("tri")).await;
-        let run = admit(&engine, &clock, "tri", "R-1").await;
+        let run = admit(&engine, "tri", "R-1").await;
         let (cancelled, drained) = tokio::join!(engine.cancel_run(&run), engine.drain_runs());
         drained.unwrap();
         let state = state(&engine, &run);
@@ -519,7 +512,7 @@ async fn nothing_that_holds_a_workflow_keeps_a_cancelled_run_pending() {
         for running in [false, true] {
             let (dir, clock, engine) = fresh();
             approved(&engine, &simple("tri")).await;
-            let run = admit(&engine, &clock, "tri", "R-1").await;
+            let run = admit(&engine, "tri", "R-1").await;
             if running {
                 engine.drain_stopping(&|_, _| false).await.unwrap();
                 assert_eq!(state(&engine, &run), "running");
@@ -551,7 +544,7 @@ async fn a_run_nobody_advances_any_more_can_be_cancelled() {
         let (_dir, clock, engine) = fresh();
         engine.set_tools(Arc::new(Interrupted(Mutex::new(Some(engine.clone())))));
         approved(&engine, &stock()).await;
-        let run = admit(&engine, &clock, "stock", "lampe").await;
+        let run = admit(&engine, "stock", "lampe").await;
         engine.drain_stopping(&|_, _| false).await.unwrap();
         sql(
             &engine,
@@ -658,9 +651,9 @@ async fn a_queued_run_with_a_persona_call_in_doubt_is_never_cleanly_cancelled() 
 // Then it ends cancelled and never starts
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_run_is_cancelled_at_once() {
-    let (_dir, clock, engine) = fresh();
+    let (_dir, _clock, engine) = fresh();
     approved(&engine, &simple("tri")).await;
-    let run = admit(&engine, &clock, "tri", "R-1").await;
+    let run = admit(&engine, "tri", "R-1").await;
     sql(
         &engine,
         "UPDATE run SET state='held', definition_version=NULL, remaining_allowance_ms=NULL;",
@@ -681,7 +674,7 @@ async fn a_held_run_is_cancelled_at_once() {
 async fn the_purge_erases_a_cancelled_run_and_keeps_who_cancelled_it() {
     let (_dir, clock, engine) = fresh();
     approved(&engine, &simple("tri")).await;
-    let run = admit(&engine, &clock, "tri", "R-1").await;
+    let run = admit(&engine, "tri", "R-1").await;
     engine.cancel_run(&run).await.unwrap();
     let mut erased = 0;
     for _ in 0..31 {
@@ -709,15 +702,8 @@ async fn a_restored_home_stops_nested_runs_and_settles_their_calls() {
     let (parent, child) = parent_waiting_for_an_asking_child(&engine).await;
     approved(&engine, &simple("simple")).await;
     for reference in ["agent", "read"] {
-        let bytes =
-            crate::notes::event("simple", reference, "x", None, "2026-12-09T09:00:00Z").unwrap();
         engine
-            .store
-            .admit_owner_note(
-                ParsedEvent::parse(&bytes).unwrap(),
-                "simple".into(),
-                Arc::new(clock.clone()),
-            )
+            .admit_note("simple", reference, "x", None)
             .await
             .unwrap();
     }

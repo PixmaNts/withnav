@@ -1,61 +1,20 @@
-//! The owner finishing an ordinary task as an event: the `kanban` source and the
-//! `kanban.owner_done@1` kind, and the admission of one transition inside the task write that
-//! makes it, for the workflows whose approved version names that task at the revision it left.
+//! The admission of the owner finishing an ordinary task, inside the task write that finishes it,
+//! for the workflows whose approved version names that task at the revision it left.
 //!
-//! The owner's change of a task (the finish request or an edit to `done`) calls
-//! [`wake_on_owner_done`] in its own transaction, after its update applied. With no
-//! eligible workflow it writes nothing and the write is exactly what it was. With one or more,
-//! one event and one run per eligible workflow are stored with the task's new revision, or the
-//! whole write is rolled back: a task is never left done without the wakes it owed.
+//! With no eligible workflow it writes nothing and the write is exactly what it was. With one or
+//! more, one event and one run per eligible workflow are stored with the task's new revision, or
+//! the whole write is rolled back: a task is never left done without the wakes it owed.
 #![allow(clippy::disallowed_macros)]
 
-use bosco_core::time::instant;
-use std::sync::Arc;
-
-use bosco_core::input::Admission;
+use bosco_core::api::web::TaskItem;
 use bosco_core::kanban::TaskState;
 use rusqlite::{Transaction, params};
 
-use super::admission::{Policy, SourceProof, admit_within};
-use super::definitions::StoredDefinition;
-use super::{Store, StoreError, abort};
-use crate::admission::ParsedEvent;
-use crate::owner_done::{KIND, KIND_VERSION, SOURCE};
-use crate::ports::clock::Clock;
+use super::admission::store_for;
+use super::views::occurred_text;
+use crate::owner_done::{KIND, KIND_VERSION};
 
-/// What an owner's task write needs to admit its transition: the engine's clock, read inside the
-/// write's transaction.
-#[derive(Clone)]
-pub(crate) struct OwnerDoneTrigger {
-    clock: Arc<dyn Clock>,
-}
-
-/// Starts a run of exactly the workflows found eligible in the write's own transaction.
-struct OwnerDonePolicy {
-    workflows: Vec<String>,
-}
-
-impl Policy for OwnerDonePolicy {
-    fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
-        Ok(proof.is_internal(SOURCE))
-    }
-
-    fn accepts_new(
-        &self,
-        _: &Transaction<'_>,
-        _: &str,
-        _: &ParsedEvent,
-        _: i64,
-    ) -> rusqlite::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    fn routes(&self, workflow: &str) -> bool {
-        self.workflows.iter().any(|w| w == workflow)
-    }
-}
-
-/// The workflows the owner's finishing of `task`, to do at `before`, wakes now: enabled at an
+/// The workflows, each with its active version, the owner's finishing of `task`, to do at `before`, wakes now: enabled at an
 /// active version whose one subscription is `kanban.owner_done@1` naming that task at that
 /// revision, with their persona not paused and the workflow not paused by the owner. A disabled
 /// workflow, a paused persona or a paused workflow is not woken and gets no held run: the
@@ -67,9 +26,9 @@ fn eligible(
     task: &str,
     before: i64,
     now: i64,
-) -> rusqlite::Result<Vec<String>> {
+) -> rusqlite::Result<Vec<(String, i64)>> {
     let mut statement = tx.prepare(
-        "SELECT w.id FROM workflow w
+        "SELECT w.id, w.active_version FROM workflow w
            JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
            JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
            LEFT JOIN persona p ON p.id=w.persona_id
@@ -83,92 +42,43 @@ fn eligible(
                END
          ORDER BY w.id",
     )?;
-    let candidates: Vec<String> = statement
-        .query_map(params![KIND, KIND_VERSION, task, before], |r| r.get(0))?
+    let candidates: Vec<(String, i64)> = statement
+        .query_map(params![KIND, KIND_VERSION, task, before], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     drop(statement);
     let mut eligible = Vec::with_capacity(candidates.len());
-    for workflow in candidates {
+    for (workflow, version) in candidates {
         if super::pause::paused(tx, &workflow)? {
             continue;
         }
         if super::limits::stopped_by_cap(tx, &workflow, now)? {
             continue;
         }
-        eligible.push(workflow);
+        eligible.push((workflow, version));
     }
     Ok(eligible)
 }
 
-/// Admits the owner's move of ordinary task `task` from to do to done, from revision `before`
-/// to `after`, in `tx`, the task write's own transaction, for every workflow it is owed to; any
-/// other move (another kind, another state, another target) admits nothing. Returns whether a
-/// workflow was woken. An admission that does not store exactly one new event aborts `tx`.
-#[allow(clippy::too_many_arguments)]
+/// Admits the owner's move of ordinary task `task` from to do to done at `now`, from revision
+/// it holds to the next, in `tx`, the task write's own transaction, for every workflow it is owed
+/// to; any other move (another kind, another state, another target) admits nothing.
 pub(super) fn wake_on_owner_done(
     tx: &Transaction<'_>,
-    wake: &OwnerDoneTrigger,
-    task: &str,
-    kind: &str,
-    from: &str,
+    now: i64,
+    task: &TaskItem,
     target: TaskState,
-    before: u64,
-    after: u64,
-) -> rusqlite::Result<bool> {
-    if kind != "task" || from != "todo" || target != TaskState::Done {
-        return Ok(false);
+) -> rusqlite::Result<()> {
+    if task.kind != "task" || task.state != "todo" || target != TaskState::Done {
+        return Ok(());
     }
-    let before_stored =
-        i64::try_from(before).map_err(|_| abort("a task revision is out of range"))?;
-    let now = crate::run::clock_ms(wake.clock.as_ref())
-        .map_err(|error| abort(format!("the clock is out of range: {error:?}")))?;
-    let workflows = eligible(tx, task, before_stored, now)?;
+    let before = i64::try_from(task.revision).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let workflows = eligible(tx, &task.id, before, now)?;
     if workflows.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
-    let occurred = instant::text(now).ok_or_else(|| abort("the clock is out of range"))?;
-    let bytes = crate::owner_done::event(task, after, &occurred);
-    let event =
-        ParsedEvent::parse(&bytes).map_err(|_| abort("an owner completion did not parse"))?;
-    tx.execute(
-        "INSERT INTO source(id,kind) VALUES (?1,'kanban') ON CONFLICT(id) DO NOTHING",
-        [SOURCE],
-    )?;
-    let proof = SourceProof::internal(SOURCE);
-    let policy = OwnerDonePolicy { workflows };
-    let outcomes = admit_within(tx, &proof, &[event], now, &policy)?;
-    if matches!(outcomes[..], [Admission::Admitted { .. }]) {
-        Ok(true)
-    } else {
-        Err(abort(format!(
-            "an owner completion was not admitted: {outcomes:?}"
-        )))
-    }
-}
-
-impl Store {
-    /// Installs the `kanban` source and the `kanban.owner_done@1` kind when they are not there.
-    pub(crate) async fn install_owner_done(
-        &self,
-        kind: StoredDefinition,
-    ) -> Result<(), StoreError> {
-        self.write(move |tx| {
-            tx.execute(
-                "INSERT INTO source(id,kind) VALUES (?1,'kanban') ON CONFLICT(id) DO NOTHING",
-                [SOURCE],
-            )?;
-            tx.execute(
-                "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
-                 VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-                params![kind.id, KIND_VERSION, kind.hash, kind.text],
-            )?;
-            Ok(())
-        })
-        .await
-    }
-
-    /// What the owner's task writes admit their transition with, at `clock`'s time.
-    pub(crate) fn owner_done_wake(&self, clock: Arc<dyn Clock>) -> OwnerDoneTrigger {
-        OwnerDoneTrigger { clock }
-    }
+    let event = crate::owner_done::event(&task.id, task.revision + 1, occurred_text(now)?);
+    store_for(tx, &event, now, &workflows)?;
+    Ok(())
 }

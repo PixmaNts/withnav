@@ -10,24 +10,14 @@
 //! enabled at the version that names them, its persona is paused, or the owner paused it, nothing
 //! is admitted and nothing is forgotten.
 
-use bosco_core::input::Admission;
-
 use super::{Engine, EngineError};
-use crate::store::clock::Pending;
+use crate::store::clock::{Occurrence, Pending};
 use crate::workers::drive;
 
 impl Engine {
-    /// Installs the clock source and the `clock.once@1` and `clock.cron@1` kinds if absent: a
-    /// proposal reads both before it is checked.
-    pub(crate) async fn install_clock(&self) -> Result<(), EngineError> {
-        let kinds = crate::clock::kind_definitions().map_err(EngineError::Store)?;
-        Ok(self.store.install_clock(kinds).await?)
-    }
-
     /// Admits every occurrence due at `cutoff` for the workflows that take them now; returns
     /// whether a run was admitted.
     pub(crate) async fn admit_due_clocks(&self, cutoff: i64) -> Result<bool, EngineError> {
-        self.install_clock().await?;
         let mut admitted = false;
         for pending in self.store.pending_clock()? {
             admitted |= self.admit_pending(&pending, cutoff).await?;
@@ -55,22 +45,10 @@ impl Engine {
         }
         let mut admitted = false;
         for occurrence in due.runs {
-            let clock = self.clock.clone();
-            match self.store.admit_clock(pending, occurrence, clock).await {
-                Ok(Admission::Admitted { .. }) => admitted = true,
-                Ok(Admission::Duplicate { .. }) => {}
-                // The daily cap skipped it, recorded by the admission transaction: the next
-                // one is judged alone.
-                Ok(Admission::Invalid { errors })
-                    if errors
-                        .iter()
-                        .any(|error| error == crate::store::limits::RUNS_PER_DAY_REACHED) => {}
-                // Not enabled at that version, or paused: the rest waits.
-                Ok(Admission::Invalid { .. }) => break,
-                Ok(outcome) => {
-                    tracing::warn!(%workflow, ?outcome, "a clock occurrence was not admitted");
-                    break;
-                }
+            match self.store.admit_clock(pending, occurrence, cutoff).await {
+                Ok(Occurrence::Admitted) => admitted = true,
+                Ok(Occurrence::Passed) => {}
+                Ok(Occurrence::Waits) => break,
                 Err(error) => {
                     tracing::error!(%workflow, %error, "admitting a clock occurrence failed");
                     break;

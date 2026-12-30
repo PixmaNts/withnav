@@ -16,13 +16,11 @@ use bosco_core::n0::{schema, value};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::admission::next_admission_sequence;
-use super::admission::pinned_allowance_ms;
+use super::admission::{self, Event};
 use super::definitions::callable;
 use super::run_questions::WaitReason;
 use super::views::occurred_text;
 use super::{Store, StoreError};
-use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
 use crate::refusal::Refusal;
 
@@ -192,9 +190,10 @@ fn admit_call(
     } else {
         None
     };
+    // Read back as well: an integer beyond 2^53 would be hashed as another one.
     let canonical = match canonical::encode(arguments) {
-        Ok(canonical) => canonical,
-        Err(_) => {
+        Ok(canonical) if canonical::parse(&canonical.bytes).is_ok() => canonical,
+        _ => {
             return Ok(CallOutcome::Refused(Refusal::InvalidInput(
                 "arguments".into(),
             )));
@@ -309,66 +308,20 @@ fn admit_call(
     if super::limits::stopped_by_cap(tx, workflow, now)? {
         return Ok(CallOutcome::Refused(Refusal::RunsPerDayReached));
     }
-    let allowance = pinned_allowance_ms(tx, workflow)?;
     let identity = serde_json::json!({"caller": caller, "request_id": request_id});
     let identity_hash = canonical::encode(&identity)
         .map(|canonical| hex::encode(canonical.sha256))
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let event_id = format!("call:{identity_hash}");
-    let occurred = occurred_text(now)?;
-    let envelope = serde_json::json!({
-        "id": event_id,
-        "kind": format!("{KIND}@{KIND_VERSION}"),
-        "occurred": occurred,
-        "payload": arguments,
-    });
-    let bytes = serde_json::to_vec(&envelope)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    let event = match ParsedEvent::parse(&bytes) {
-        Ok(event) => event,
-        Err(_) => {
-            return Ok(CallOutcome::Refused(Refusal::InvalidInput(
-                "arguments".into(),
-            )));
-        }
+    let event = Event {
+        source: SOURCE.into(),
+        id: format!("call:{identity_hash}"),
+        kind: KIND.into(),
+        kind_version: KIND_VERSION,
+        occurred: occurred_text(now)?,
+        payload: arguments.clone(),
     };
-    let payload = serde_json::to_string(&event.envelope().payload)
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-    tx.execute(
-        "INSERT INTO source(id,kind) VALUES (?1,'workflow_call') ON CONFLICT(id) DO NOTHING",
-        [SOURCE],
-    )?;
-    let sequence = next_admission_sequence(tx)?;
-    tx.execute(
-        "INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,
-            received,admission_sequence,content_hash,payload)
-         VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9)",
-        params![
-            sequence,
-            SOURCE,
-            event_id,
-            KIND,
-            KIND_VERSION,
-            occurred,
-            now,
-            event.digest(),
-            payload
-        ],
-    )?;
-    let run_id = crate::ids::event_run(sequence, workflow);
-    tx.execute(
-        "INSERT INTO run (id,event_admission_id,workflow_id,definition_version,state,
-            admission_sequence,remaining_allowance_ms)
-         VALUES (?1,?2,?3,?4,'queued',?5,?6)",
-        params![
-            run_id,
-            sequence,
-            workflow,
-            active_version,
-            sequence,
-            allowance
-        ],
-    )?;
+    let called = [(workflow.to_owned(), active_version)];
+    let run_id = crate::ids::event_run(admission::store_for(tx, &event, now, &called)?, workflow);
     tx.execute(
         "INSERT INTO workflow_call (caller_persona,request_id,run_id,arguments_hash,created_at)
          VALUES (?1,?2,?3,?4,?5)",

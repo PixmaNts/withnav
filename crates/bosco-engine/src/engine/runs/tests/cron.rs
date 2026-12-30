@@ -976,7 +976,6 @@ async fn a_start_by_hand_is_one_run_under_the_same_limits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pause_says_what_becomes_of_each_triggers_events() {
     let (_dir, _clock, engine) = engine_at("2026-12-09T09:00:00Z");
-    engine.install_owner_note().await.unwrap();
     let woken_by = |id: &str, subscription: Value| {
         let mut definition = cron_workflow(id, "*/5 * * * *", "UTC", None);
         definition["subscribe"] = json!([subscription]);

@@ -655,24 +655,11 @@ async fn a_second_closing_note_finds_nothing_and_leaves_the_closed_task_alone() 
 // Then it fails under task_revision_changed and the task keeps the concurrent change
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stale_revision_between_find_and_update_is_refused() {
-    let (_dir, clock, engine, path) = note_home().await;
+    let (_dir, _clock, engine, path) = note_home().await;
     let opened = open_wait(&engine, "open-stale", "Facture S").await;
     let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
-    let bytes = crate::notes::event(
-        "close-wait",
-        "close-stale",
-        "Facture S",
-        None,
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "close-wait".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("close-wait", "close-stale", "Facture S", None)
         .await
         .unwrap();
     let task_id = id.clone();
@@ -957,21 +944,8 @@ async fn a_find_tasks_result_survives_a_restart_before_the_one_block_runs() {
     let (_dir, clock, engine, path) = routed_home().await;
     let opened = open_wait(&engine, "open-routed-restart", "Facture R2").await;
     let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
-    let bytes = crate::notes::event(
-        ROUTED_CLOSE_ID,
-        "close-routed-restart",
-        "Facture R2",
-        None,
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            ROUTED_CLOSE_ID.into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note(ROUTED_CLOSE_ID, "close-routed-restart", "Facture R2", None)
         .await
         .unwrap();
     let stop = |_: &str, node: &str| node != "closed";
@@ -1312,22 +1286,8 @@ async fn a_committed_find_tasks_none_resumes_into_none_after_the_board_changes()
         true,
     )
     .await;
-    engine.install_owner_note().await.unwrap();
-    let bytes = crate::notes::event(
-        "route-resume-none",
-        "resume-none",
-        "Facture R",
-        None,
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "route-resume-none".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("route-resume-none", "resume-none", "Facture R", None)
         .await
         .unwrap();
     let stop = |_: &str, node: &str| node != "none_out";
@@ -1405,22 +1365,8 @@ async fn a_committed_find_tasks_several_resumes_into_several_after_a_wait_closes
     let second = open_wait(&engine, "open-resume-sev-b", "Facture S").await;
     let [id_a] = <[_; 1]>::try_from(first.task_ids).unwrap();
     let [id_b] = <[_; 1]>::try_from(second.task_ids).unwrap();
-    engine.install_owner_note().await.unwrap();
-    let bytes = crate::notes::event(
-        "route-resume-several",
-        "resume-several",
-        "Facture S",
-        None,
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "route-resume-several".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("route-resume-several", "resume-several", "Facture S", None)
         .await
         .unwrap();
     let stop = |_: &str, node: &str| node != "several_out";

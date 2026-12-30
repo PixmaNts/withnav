@@ -219,20 +219,9 @@ async fn a_condition_that_fails_at_run_time_fails_the_run_instead_of_reading_fal
 }
 
 /// Admit an owner's note for `workflow` without driving its run.
-async fn admit(engine: &Engine, clock: &ControlledClock, workflow: &str, reference: &str) {
-    engine.install_owner_note().await.unwrap();
-    let bytes = crate::notes::event(
-        workflow,
-        reference,
-        "Urgent : rappeler",
-        None,
-        "2026-12-09T09:00:00Z",
-    )
-    .unwrap();
-    let event = ParsedEvent::parse(&bytes).unwrap();
+async fn admit(engine: &Engine, workflow: &str, reference: &str) {
     engine
-        .store
-        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .admit_note(workflow, reference, "Urgent : rappeler", None)
         .await
         .unwrap();
 }
@@ -262,7 +251,7 @@ pub(super) async fn reopen(path: &Path, clock: &ControlledClock) -> Engine {
 async fn a_run_stopped_in_a_branch_resumes_there(stop_at: &'static str, committed: &[&str]) {
     let (dir, clock, engine) = fresh();
     propose(&engine, &triage_workflow("tri", URGENT), true).await;
-    admit(&engine, &clock, "tri", "C-1").await;
+    admit(&engine, "tri", "C-1").await;
     let stop = move |_: &str, step: &str| step != stop_at;
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
@@ -320,7 +309,6 @@ async fn an_unsupported_branch_is_refused_before_any_proposal() {
                 .into(),
         )
         .await;
-    engine.install_owner_note().await.unwrap();
     // A task that reads nothing of the event runs on a trigger without a payload schema; the
     // same shape reading `event.payload` is still refused by the validator.
     let mut nested_task = triage_workflow("a", "True");
@@ -427,7 +415,7 @@ async fn later_steps_read_the_committed_task_id() {
 async fn a_resumed_run_reads_the_task_id_its_committed_step_recorded() {
     let (dir, clock, engine) = fresh();
     propose(&engine, &reuse_workflow("suivi"), true).await;
-    admit(&engine, &clock, "suivi", "S-2").await;
+    admit(&engine, "suivi", "S-2").await;
     let stop = |_: &str, step: &str| step != "check";
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
@@ -456,7 +444,6 @@ async fn a_resumed_run_reads_the_task_id_its_committed_step_recorded() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_read_out_of_scope_or_with_a_wrong_field_is_refused() {
     let (_dir, _clock, engine) = fresh();
-    engine.install_owner_note().await.unwrap();
     let edit = |pointer: &str, value: Value| {
         let mut workflow = reuse_workflow("w");
         *workflow.pointer_mut(pointer).unwrap() = value;
@@ -539,7 +526,7 @@ async fn a_committed_large_float_is_read_by_the_next_step() {
     assert_eq!(output(&outputs, "confirmed"), json!(true));
     assert_eq!(output(&outputs, "copy"), json!(1e20));
 
-    admit(&engine, &clock, "grand", "G-2").await;
+    admit(&engine, "grand", "G-2").await;
     let stop = |_: &str, step: &str| step != "confirm";
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     let resumed = engine

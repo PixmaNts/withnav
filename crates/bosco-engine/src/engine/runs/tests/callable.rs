@@ -993,7 +993,6 @@ async fn callable_daily_cap_counts_new_calls_once_and_refuses_more() {
 async fn callable_call_leaves_event_only_workflows_and_their_events_unchanged() {
     let home = call_home();
     let engine = &home.engine;
-    engine.install_owner_note().await.unwrap();
     let notes = json!({
         "lang": 1, "kind": "workflow", "id": "veille", "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
@@ -1070,7 +1069,6 @@ async fn callable_call_leaves_event_only_workflows_and_their_events_unchanged() 
 async fn callable_mixed_workflow_reuses_typed_event_payload_for_call_and_event() {
     let home = call_home();
     let engine = &home.engine;
-    engine.install_owner_note().await.unwrap();
     propose(engine, &mixed_definition(mixed_input()), true).await;
     let call = engine
         .call_workflow(

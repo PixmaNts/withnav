@@ -118,6 +118,7 @@ pub(crate) async fn run_source_once(
     let Some(event_id) = payload
         .get(id_field)
         .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
         .map(str::to_owned)
     else {
         return unhealthy(engine, source_id, active.generation, "payload_invalid").await;

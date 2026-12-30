@@ -10,6 +10,7 @@
 use bosco_core::api::web::Diagnostic;
 use serde_json::{Value, json};
 
+use crate::store::admission::Event;
 use crate::store::definitions::StoredDefinition;
 
 /// The kind's name and version, as an approved workflow subscribes to it: `owner.note@1`.
@@ -67,20 +68,15 @@ fn bounded(text: &str, max: usize) -> Option<String> {
         .then(|| text.to_owned())
 }
 
-/// The id of the event a note for `workflow` with `reference` becomes.
-pub(crate) fn event_id(workflow: &str, reference: &str) -> String {
-    format!("owner-note:{workflow}:{}", reference.trim())
-}
-
-/// The event a note becomes for `workflow`, occurring at `occurred` (RFC 3339), as envelope
-/// JSON bytes, or one diagnostic per refused field.
+/// The event a note becomes for `workflow`, occurring at `occurred` (RFC 3339), or one diagnostic
+/// per refused field.
 pub(crate) fn event(
     workflow: &str,
     reference: &str,
     text: &str,
     items: Option<&[String]>,
-    occurred: &str,
-) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    occurred: String,
+) -> Result<Event, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let reference_ok = bounded(reference, MAX_REFERENCE);
     if reference_ok.is_none() {
@@ -122,14 +118,14 @@ pub(crate) fn event(
     if let Some(items) = items {
         payload["items"] = json!(items);
     }
-    Ok(json!({
-        "id": event_id(workflow, &reference),
-        "kind": format!("{KIND}@{KIND_VERSION}"),
-        "occurred": occurred,
-        "payload": payload
+    Ok(Event {
+        source: SOURCE.into(),
+        id: format!("owner-note:{workflow}:{reference}"),
+        kind: KIND.into(),
+        kind_version: KIND_VERSION,
+        occurred,
+        payload,
     })
-    .to_string()
-    .into_bytes())
 }
 
 #[cfg(test)]
@@ -138,44 +134,32 @@ mod tests {
 
     #[test]
     fn a_note_becomes_an_event_whose_payload_fits_its_kind() {
-        let bytes = event(
-            "wf-a",
-            " R-1 ",
-            " Rappeler le plombier ",
-            None,
-            "2026-12-09T09:00:00Z",
-        )
-        .unwrap();
-        let event: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(event["id"], "owner-note:wf-a:R-1");
-        assert_eq!(event["kind"], "owner.note@1");
-        assert_eq!(event["payload"]["text"], "Rappeler le plombier");
-        assert!(event["payload"].get("items").is_none());
+        let time = || "2026-12-09T09:00:00Z".to_owned();
+        let event = event("wf-a", " R-1 ", " Rappeler le plombier ", None, time()).unwrap();
+        assert_eq!(event.id, "owner-note:wf-a:R-1");
+        assert_eq!(event.payload["text"], "Rappeler le plombier");
+        assert!(event.payload.get("items").is_none());
         let schema = bosco_core::n0::schema::from_schema(&payload_schema()).unwrap();
-        bosco_core::n0::value::Value::from_json(&event["payload"], &schema).unwrap();
-        let errors = super::event("wf", "", "a\nb", None, "2026-12-09T09:00:00Z").unwrap_err();
+        bosco_core::n0::value::Value::from_json(&event.payload, &schema).unwrap();
+        let errors = super::event("wf", "", "a\nb", None, time()).unwrap_err();
         let paths: Vec<&str> = errors.iter().map(|d| d.path.as_str()).collect();
         assert_eq!(paths, ["reference", "text"]);
-        assert!(super::event("wf", "r", &"x".repeat(MAX_TEXT + 1), None, "t").is_err());
+        assert!(super::event("wf", "r", &"x".repeat(MAX_TEXT + 1), None, time()).is_err());
     }
 
     #[test]
     fn items_are_bounded_and_optional() {
-        let time = "2026-12-09T09:00:00Z";
+        let time = || "2026-12-09T09:00:00Z".to_owned();
         for items in [vec![], vec!["x".repeat(200); 20]] {
-            let bytes = event("wf", "r", "note", Some(&items), time).unwrap();
-            let value: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(
-                value["payload"]["items"].as_array().unwrap().len(),
-                items.len()
-            );
+            let event = event("wf", "r", "note", Some(&items), time()).unwrap();
+            assert_eq!(event.payload["items"], json!(items));
         }
         for items in [
             vec![String::new()],
             vec!["x".repeat(201)],
             vec!["x".into(); 21],
         ] {
-            assert!(event("wf", "r", "note", Some(&items), time).is_err());
+            assert!(event("wf", "r", "note", Some(&items), time()).is_err());
         }
     }
 }

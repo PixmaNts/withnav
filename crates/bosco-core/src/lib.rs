@@ -8,7 +8,6 @@ pub mod confinement;
 pub mod definitions;
 pub mod display;
 pub mod execution;
-pub mod input;
 pub mod kanban;
 pub mod n0;
 pub mod time;

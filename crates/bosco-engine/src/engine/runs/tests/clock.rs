@@ -52,21 +52,20 @@ async fn approved(engine: &Engine, workflow: &Value) {
 }
 
 /// Admits `pending`'s instant now, without driving its run.
-async fn admit(engine: &Engine, clock: &ControlledClock, pending: crate::store::clock::Pending) {
+async fn admit(engine: &Engine, pending: crate::store::clock::Pending) {
     let crate::clock::Timing::Once { at_ms, .. } = &pending.timing else {
         panic!("expected a one-shot clock");
     };
     let due = bosco_core::time::instant::from_ms(*at_ms).unwrap();
     engine
         .store
-        .admit_clock(&pending, due, Arc::new(clock.clone()))
+        .admit_clock(&pending, due, engine.now_ms())
         .await
         .unwrap();
 }
 
 /// The instant of `workflow` waiting, once the clock kind is there.
 async fn pending_of(engine: &Engine, workflow: &str) -> crate::store::clock::Pending {
-    engine.install_clock().await.unwrap();
     engine
         .store
         .pending_clock()
@@ -171,15 +170,8 @@ async fn the_clock_wakes_only_the_workflows_whose_instant_came() {
         "steps": [{"id": "seen", "output": {"seen": "True"}}]
     });
     approved(&engine, &note).await;
-    let bytes =
-        crate::notes::event("note", "N-1", "Bonjour", None, "2026-12-09T09:00:00Z").unwrap();
     engine
-        .store
-        .admit_owner_note(
-            ParsedEvent::parse(&bytes).unwrap(),
-            "note".into(),
-            Arc::new(clock.clone()),
-        )
+        .admit_note("note", "N-1", "Bonjour", None)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(2 * 3600));
@@ -458,7 +450,7 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
     approved(&engine, &stock_at("stock-b", &paris(11, 0))).await;
     clock.advance(Duration::from_secs(2 * 3600));
     let pending = pending_of(&engine, "stock-b").await;
-    admit(&engine, &clock, pending).await;
+    admit(&engine, pending).await;
     engine
         .store
         .execute_batch_for_test(
@@ -517,7 +509,7 @@ async fn a_cancelled_clock_run_writes_no_output() {
     approved(&engine, &clock_workflow("matin", &paris(11, 0))).await;
     clock.advance(Duration::from_secs(2 * 3600));
     let pending = pending_of(&engine, "matin").await;
-    admit(&engine, &clock, pending).await;
+    admit(&engine, pending).await;
     engine
         .store
         .execute_batch_for_test(
@@ -597,7 +589,7 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
         approved(&engine, &stock_at("stock-a", &paris(11, 0))).await;
         clock.advance(Duration::from_secs(2 * 3600));
         let pending = pending_of(&engine, "stock-a").await;
-        admit(&engine, &clock, pending).await;
+        admit(&engine, pending).await;
         let path = dir.path().join("engine.db");
         // Runs as the driver is about to run the step, after its look at the run.
         let race = move |_: &str, step: &str| {

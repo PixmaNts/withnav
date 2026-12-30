@@ -2,7 +2,7 @@
 //! Each reads, decides and writes in one transaction.
 #![allow(clippy::disallowed_macros)]
 
-use super::owner_done::{OwnerDoneTrigger, wake_on_owner_done};
+use super::owner_done::wake_on_owner_done;
 use super::{Store, StoreError};
 use crate::kanban::{
     OwnerChange, OwnerOutcome, TaskFields, TaskFind, TaskStepUpdate, TaskUpdateRefusal,
@@ -136,7 +136,7 @@ impl Store {
         id: String,
         expected_revision: u64,
         change: OwnerChange,
-        wake: OwnerDoneTrigger,
+        now: i64,
     ) -> Result<OwnerOutcome, StoreError> {
         self.write(move |tx| {
             let Some(task) = super::views::task_by_id(tx, &id)? else {
@@ -154,7 +154,7 @@ impl Store {
             {
                 return Ok(OwnerOutcome::Dependency(refusal));
             }
-            write_owner_change(tx, &task, &fields, &wake)?;
+            write_owner_change(tx, &task, &fields, now)?;
             Ok(OwnerOutcome::Applied)
         })
         .await
@@ -165,7 +165,7 @@ fn write_owner_change(
     tx: &Transaction<'_>,
     task: &TaskItem,
     fields: &TaskFields,
-    wake: &OwnerDoneTrigger,
+    now: i64,
 ) -> rusqlite::Result<()> {
     let state = match fields.state {
         Some(target) => target.name(),
@@ -218,16 +218,7 @@ fn write_owner_change(
         dependency::replace_dependencies(tx, &task.id, after)?;
     }
     if let Some(target) = fields.state {
-        wake_on_owner_done(
-            tx,
-            wake,
-            &task.id,
-            &task.kind,
-            &task.state,
-            target,
-            task.revision,
-            task.revision + 1,
-        )?;
+        wake_on_owner_done(tx, now, task, target)?;
     }
     Ok(())
 }

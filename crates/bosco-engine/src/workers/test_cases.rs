@@ -373,7 +373,7 @@ fn plan(
         Some(text) => text.clone(),
         None => instant::text(now_ms).ok_or_else(|| "the host clock is out of range".to_owned())?,
     };
-    let at = bosco_core::input::event_time(&occurred)
+    let at = instant::parse(&occurred)
         .ok_or_else(|| "event.occurred is not an RFC 3339 instant".to_owned())?;
     // The simulated clock counts from 1970: an earlier instant is a case the owner can fix, not
     // a host fault that should fail the whole batch.

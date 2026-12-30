@@ -99,8 +99,7 @@ fn invoice_runs(engine: &Engine) -> Vec<(String, String)> {
 //   another amount
 // Then each new invoice gives one succeeded run and one owner task, titled from the invoice,
 //   holding its reference and the synthetic label, recorded as created by the workflow's persona
-//   and shown as outside text; the resubmission is a duplicate and the changed one a conflict,
-//   and neither adds a run or a task
+//   and shown as outside text; the resubmission is a duplicate and adds no run nor task
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_sample_invoice_gives_one_run_and_one_owner_task() {
     let home = sample_home(invoice_workflow("event.payload.subject")).await;
@@ -154,11 +153,6 @@ async fn each_sample_invoice_gives_one_run_and_one_owner_task() {
         .await
         .unwrap();
     assert!(matches!(again, Submitted::Duplicate { .. }), "{again:?}");
-    let changed = engine
-        .submit_sample_invoice(&invoice("F-2026-001", "EDF", 9900))
-        .await
-        .unwrap();
-    assert_eq!(changed, Submitted::Conflict);
     assert_eq!(invoice_runs(engine).len(), 2);
     assert_eq!(invoice_tasks(engine).len(), 2);
 }
@@ -199,12 +193,11 @@ async fn instruction_like_invoice_text_stays_quoted_data() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_overlong_evaluated_title_is_refused() {
     let home = sample_home(invoice_workflow("event.payload.subject")).await;
-    let mut bytes: Value = serde_json::from_slice(&invoice("F-LONG", "EDF", 100).event()).unwrap();
-    bytes["payload"]["subject"] = json!("x".repeat(bosco_core::kanban::MAX_TITLE + 1));
-    let event = ParsedEvent::parse(bytes.to_string().as_bytes()).unwrap();
+    let mut event = invoice("F-LONG", "EDF", 100).event();
+    event.payload["subject"] = json!("x".repeat(bosco_core::kanban::MAX_TITLE + 1));
     home.engine
         .store
-        .admit_sample(event, Arc::new(home.clock.clone()))
+        .admit_sample(event, home.engine.now_ms())
         .await
         .unwrap();
     assert_eq!(home.engine.drain_runs().await.unwrap(), 1);
@@ -232,10 +225,10 @@ async fn a_run_stopped_after_its_task_resumes_without_a_second_task() {
                 .into(),
         )
         .await;
-    let event = ParsedEvent::parse(&invoice("F-CRASH", "EDF", 100).event()).unwrap();
+    let event = invoice("F-CRASH", "EDF", 100).event();
     home.engine
         .store
-        .admit_sample(event, Arc::new(home.clock.clone()))
+        .admit_sample(event, home.engine.now_ms())
         .await
         .unwrap();
     let stop = |_: &str| false;
@@ -343,10 +336,10 @@ async fn a_task_workflow_needs_a_known_persona_and_reads_only_typed_events() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resubmitted_invoice_drives_the_run_left_queued() {
     let home = sample_home(invoice_workflow("event.payload.subject")).await;
-    let event = ParsedEvent::parse(&invoice("F-Q", "EDF", 100).event()).unwrap();
+    let event = invoice("F-Q", "EDF", 100).event();
     home.engine
         .store
-        .admit_sample(event, Arc::new(home.clock.clone()))
+        .admit_sample(event, home.engine.now_ms())
         .await
         .unwrap();
     assert!(invoice_tasks(&home.engine).is_empty());
@@ -375,10 +368,10 @@ async fn a_resubmitted_invoice_drives_the_run_left_queued() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_reclaim_does_not_stop_the_drain() {
     let home = sample_home(invoice_workflow("event.payload.subject")).await;
-    let event = ParsedEvent::parse(&invoice("F-R", "EDF", 100).event()).unwrap();
+    let event = invoice("F-R", "EDF", 100).event();
     home.engine
         .store
-        .admit_sample(event, Arc::new(home.clock.clone()))
+        .admit_sample(event, home.engine.now_ms())
         .await
         .unwrap();
     home.engine

@@ -3,7 +3,7 @@
 //!
 //! Two neighbours round differently. A workflow's clock trigger and its `schedule` step are
 //! rounded up ([`to_ms_up`]), so they are never reached early, and so is the machine date the
-//! owner confirms before a purge (the trigger and that date are read by `input::instant_ms`). The
+//! owner confirms before a purge (the trigger and that date are read by [`parse_ms`]). The
 //! others drop the rest ([`to_ms`]), reminders, scheduled tasks and task deadlines read from text included:
 //! those can be due less than a millisecond early.
 
@@ -14,6 +14,31 @@ use time::format_description::well_known::Rfc3339;
 /// The instant `ms` milliseconds after 1970, in UTC.
 pub fn from_ms(ms: i64) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+}
+
+/// The most fractional-second digits a written instant may carry: nanoseconds, the finest the
+/// parser keeps. A longer fraction would be cut short and the instant read earlier than written.
+const MAX_FRACTION_DIGITS: usize = 9;
+
+/// `text` as an instant: RFC 3339 with `T` (or `t`) between date and time, where the parser would
+/// also take other separators, `Z` or an explicit offset, and at most nanosecond precision, so the
+/// instant waited for is the one written.
+pub fn parse(text: &str) -> Option<OffsetDateTime> {
+    let bytes = text.as_bytes();
+    let fraction = bytes.get(20..).filter(|_| bytes[19] == b'.');
+    let digits = fraction.map_or(0, |rest| {
+        rest.iter().take_while(|b| b.is_ascii_digit()).count()
+    });
+    if !matches!(bytes.get(10), Some(b'T' | b't')) || digits > MAX_FRACTION_DIGITS {
+        return None;
+    }
+    OffsetDateTime::parse(text, &Rfc3339).ok()
+}
+
+/// `text` (see [`parse`]) in Unix milliseconds, rounded up: an instant between two milliseconds
+/// is due at the later one, so nothing compared in milliseconds runs before it.
+pub fn parse_ms(text: &str) -> Option<i64> {
+    to_ms_up(parse(text)?)
 }
 
 /// [`from_ms`] as RFC 3339 writes it, in UTC.
@@ -81,5 +106,23 @@ mod tests {
             (text_or_empty(0).len(), text_or_empty(i64::MAX).len()),
             (20, 0)
         );
+    }
+
+    #[test]
+    fn a_written_instant_reads_one_way_and_never_early() {
+        assert_eq!(parse_ms("1970-01-01T00:00:01Z"), Some(1_000));
+        assert_eq!(parse_ms("1970-01-01T01:00:01+01:00"), Some(1_000));
+        // A fraction under a millisecond is due at the next one, never the one before.
+        assert_eq!(parse_ms("1970-01-01T00:00:01.000000001Z"), Some(1_001));
+        assert_eq!(parse_ms("1970-01-01T00:00:01.0009Z"), Some(1_001));
+        assert_eq!(parse_ms("1969-12-31T23:59:59.9995Z"), Some(0));
+        for refused in [
+            "1970-01-01 00:00:01Z",
+            "1970-01-01_00:00:01Z",
+            "1970-01-01T00:00:01",
+            "1970-01-01T00:00:01.0000000001Z",
+        ] {
+            assert_eq!(parse_ms(refused), None, "{refused}");
+        }
     }
 }

@@ -7,7 +7,6 @@ use bosco_core::time::instant;
 use std::sync::Arc;
 
 use bosco_core::api::web::{Diagnostic, SourceItem, SourceOutage};
-use bosco_core::input::Admission;
 use bosco_core::time::cron::occurrence_text;
 use bosco_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -15,11 +14,9 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::admission::{Policy, SourceProof, admit_within};
-use super::limits::stopped_by_cap;
+use super::admission::{self, Event};
 use super::views::occurred_text;
 use super::{Store, StoreError};
-use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;
 use crate::source::{
     self, ActiveSource, Configuration, SourceAdmission, SourceClaim, SourceState, SourceStop,
@@ -110,45 +107,6 @@ pub(crate) fn active_source(
         generation: configuration.generation,
         definition,
     }))
-}
-
-/// One source admission's policy: the source must still be active at the claimed generation, and
-/// subscribers get their pinned allowance, except those at their daily cap, which get no run.
-struct SourcePolicy {
-    source_id: String,
-    generation: i64,
-}
-
-impl Policy for SourcePolicy {
-    fn recheck(
-        &self,
-        tx: &Transaction<'_>,
-        proof: &SourceProof,
-        _now_ms: i64,
-    ) -> rusqlite::Result<bool> {
-        Ok(proof.source_id == self.source_id
-            && proof.credential_version == self.generation
-            && configuration(tx, &self.source_id)?.is_some_and(|configuration| {
-                configuration.state == SourceState::Active
-                    && configuration.generation == self.generation
-            }))
-    }
-
-    fn accepts_new(
-        &self,
-        _: &Transaction<'_>,
-        _: &str,
-        _: &ParsedEvent,
-        _: i64,
-    ) -> rusqlite::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    /// A subscriber at its daily cap misses the event, whose id is admitted all the same: a later
-    /// read of it is a duplicate, so nothing is replayed after midnight.
-    fn withholds(&self, tx: &Transaction<'_>, workflow: &str, now: i64) -> rusqlite::Result<bool> {
-        stopped_by_cap(tx, workflow, now)
-    }
 }
 
 fn mark_checked(tx: &Transaction<'_>, source_id: &str, now: i64) -> rusqlite::Result<()> {
@@ -492,8 +450,8 @@ impl Store {
 
     /// Admit one event of source `source_id` at `generation` in one writer transaction: refuse
     /// when the source is stopped or another approval moved the generation; skip an id already
-    /// admitted for this source (first seen wins, no conflict record); otherwise admit through
-    /// `admit_within` and record health checked with the time in the same transaction.
+    /// admitted for this source, whatever its payload; and record health checked with the time in
+    /// the same transaction.
     pub(crate) async fn admit_source_event(
         &self,
         source_id: String,
@@ -514,53 +472,20 @@ impl Store {
             if current.state != SourceState::Active {
                 return Ok(SourceAdmission::Stopped);
             }
-            let existing: Option<i64> = tx
-                .query_row(
-                    "SELECT admission_id FROM event WHERE source_id=?1 AND event_id=?2",
-                    params![source_id, event_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(admission_id) = existing {
-                mark_checked(tx, &source_id, now)?;
+            let event = Event {
+                kind: source_id.clone(),
+                kind_version: source::EVENT_KIND_VERSION,
+                id: event_id,
+                occurred: occurred_text(now)?,
+                payload,
+                source: source_id,
+            };
+            mark_checked(tx, &event.source, now)?;
+            if let Some((admission_id, _)) = admission::already_stored(tx, &event)? {
                 return Ok(SourceAdmission::Duplicate { admission_id });
             }
-            let envelope = serde_json::json!({
-                "id": event_id,
-                "kind": format!("{source_id}@{}", source::EVENT_KIND_VERSION),
-                "occurred": occurred_text(now)?,
-                "payload": payload,
-            });
-            let bytes = serde_json::to_vec(&envelope)
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-            let event = ParsedEvent::parse(&bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let proof = SourceProof {
-                source_id: source_id.clone(),
-                credential_id: source_id.clone(),
-                credential_version: generation,
-            };
-            let policy = SourcePolicy {
-                source_id: source_id.clone(),
-                generation,
-            };
-            let outcomes = admit_within(tx, &proof, std::slice::from_ref(&event), now, &policy)?;
-            match outcomes.into_iter().next() {
-                Some(Admission::Admitted { admission_id }) => {
-                    mark_checked(tx, &source_id, now)?;
-                    Ok(SourceAdmission::Admitted { admission_id })
-                }
-                Some(Admission::Duplicate { admission_id }) => {
-                    mark_checked(tx, &source_id, now)?;
-                    Ok(SourceAdmission::Duplicate { admission_id })
-                }
-                Some(Admission::Unauthorized) => Ok(match configuration(tx, &source_id)? {
-                    Some(current) if current.generation != generation => {
-                        SourceAdmission::Superseded
-                    }
-                    _ => SourceAdmission::Stopped,
-                }),
-                _ => Err(rusqlite::Error::InvalidQuery),
-            }
+            let admission_id = admission::store_for_subscribers(tx, &event, now)?;
+            Ok(SourceAdmission::Admitted { admission_id })
         })
         .await
     }

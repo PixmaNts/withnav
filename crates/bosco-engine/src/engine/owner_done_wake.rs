@@ -10,12 +10,6 @@ use super::{Engine, EngineError};
 use crate::workers::drive;
 
 impl Engine {
-    /// Installs the `kanban` source and the `kanban.owner_done@1` kind if absent.
-    pub(crate) async fn install_owner_done(&self) -> Result<(), EngineError> {
-        let kind = crate::owner_done::kind_definition().map_err(EngineError::Store)?;
-        Ok(self.store.install_owner_done(kind).await?)
-    }
-
     /// Drives the runs owner completions started, those left queued or claimed by a stopped
     /// process included; returns how many finished.
     pub async fn drive_owner_done(&self) -> Result<u64, EngineError> {

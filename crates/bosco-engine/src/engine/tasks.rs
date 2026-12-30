@@ -361,7 +361,7 @@ impl Engine {
                 id.to_owned(),
                 expected_revision,
                 change,
-                self.store.owner_done_wake(self.clock.clone()),
+                self.clock_now_ms()?,
             )
             .await?;
         Ok(match outcome {

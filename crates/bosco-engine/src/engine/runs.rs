@@ -2,12 +2,10 @@
 //! run it, and resume the runs that waited. And the runs as the web API reads them.
 
 use bosco_core::api::web::{Page, PathStep, RunDetail, RunItem, RunQuery};
-use bosco_core::input::Admission;
 use bosco_core::time::instant;
 
 use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError};
-use crate::admission::ParsedEvent;
 use crate::history::projection;
 use crate::refusal::Refusal;
 use crate::store::notes::NoteAdmission;
@@ -307,25 +305,14 @@ pub enum NoteSubmitted {
     Started(NoteRun),
     /// The same note (same workflow, reference and text) was already admitted: no new run.
     Duplicate(NoteRun),
-    /// The reference was already used for this workflow with another text: refused, recorded
-    /// as a conflict.
+    /// The reference was already used for this workflow with another text: refused.
     Conflict,
     /// The workflow takes no note now, for the reason the [`Refusal`] gives. Nothing was
     /// written.
     Refused(Refusal),
 }
 
-/// Notes are admitted one at a time: a retry reads the first admission's time before it builds
-/// the same event.
-static NOTES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 impl Engine {
-    /// Installs the owner source and the `owner.note@1` kind if absent.
-    pub(crate) async fn install_owner_note(&self) -> Result<(), EngineError> {
-        let kind = crate::notes::kind_definition().map_err(EngineError::Store)?;
-        Ok(self.store.install_owner_note(kind).await?)
-    }
-
     /// Admits the owner's note (`reference`, `text`) for `workflow` alone, as an
     /// `owner.note@1` event from the owner source, then drains. A workflow that takes no note
     /// now is [`NoteSubmitted::Refused`] before anything is written; a field out of bounds is
@@ -337,50 +324,43 @@ impl Engine {
         text: &str,
         items: Option<Vec<String>>,
     ) -> Result<NoteSubmitted, EngineError> {
-        self.install_owner_note().await?;
-        if let Some(reason) = self.store.note_refusal(workflow.to_owned())? {
-            return Ok(NoteSubmitted::Refused(reason));
-        }
-        let _one = NOTES.lock().await;
-        let id = crate::notes::event_id(workflow, reference);
-        let occurred = match self.store.note_occurred(id)? {
-            Some(first) => first,
-            None => time::OffsetDateTime::from(self.clock.now())
-                .replace_nanosecond(0)
-                .ok()
-                .and_then(|t| {
-                    t.format(&time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .ok_or_else(|| EngineError::Store("the clock is out of range".into()))?,
-        };
-        let bytes = crate::notes::event(workflow, reference, text, items.as_deref(), &occurred)
-            .map_err(EngineError::Invalid)?;
-        let event = ParsedEvent::parse(&bytes)
-            .map_err(|_| EngineError::Store("a note did not parse".into()))?;
-        let admitted = self
-            .store
-            .admit_owner_note(event, workflow.to_owned(), self.clock.clone())
-            .await?;
+        let admitted = self.admit_note(workflow, reference, text, items).await?;
         match admitted {
             NoteAdmission::Refused(refusal) => Ok(NoteSubmitted::Refused(refusal)),
-            NoteAdmission::Answered(Admission::Admitted { admission_id }) => {
+            NoteAdmission::Admitted(admission_id) => {
                 self.drain_logged().await;
                 Ok(NoteSubmitted::Started(
                     self.note_run(admission_id, workflow)?,
                 ))
             }
-            NoteAdmission::Answered(Admission::Duplicate { admission_id }) => {
+            NoteAdmission::Duplicate(admission_id) => {
                 self.drain_logged().await;
                 Ok(NoteSubmitted::Duplicate(
                     self.note_run(admission_id, workflow)?,
                 ))
             }
-            NoteAdmission::Answered(Admission::Conflict) => Ok(NoteSubmitted::Conflict),
-            NoteAdmission::Answered(other) => Err(EngineError::Store(format!(
-                "a note was not admitted: {other:?}"
-            ))),
+            NoteAdmission::Conflict => Ok(NoteSubmitted::Conflict),
         }
+    }
+
+    /// Admits a note, leaving its run queued.
+    async fn admit_note(
+        &self,
+        workflow: &str,
+        reference: &str,
+        text: &str,
+        items: Option<Vec<String>>,
+    ) -> Result<NoteAdmission, EngineError> {
+        let now = self.clock_now_ms()?;
+        // Dated to the second.
+        let occurred = instant::text(now - now.rem_euclid(1_000))
+            .ok_or_else(|| EngineError::Store("the clock is out of range".into()))?;
+        let event = crate::notes::event(workflow, reference, text, items.as_deref(), occurred)
+            .map_err(EngineError::Invalid)?;
+        Ok(self
+            .store
+            .admit_owner_note(event, workflow.to_owned(), now)
+            .await?)
     }
 
     /// The run of note admission `admission_id` for `workflow`, with the tasks it created.
@@ -417,24 +397,21 @@ impl Engine {
         &self,
         invoice: &crate::test_support::sample::SampleInvoice,
     ) -> Result<crate::test_support::sample::Submitted, EngineError> {
-        use crate::test_support::sample::{self, Submitted};
+        use crate::test_support::sample::Submitted;
         let admitted = self
             .store
-            .admit_sample(sample::parsed(&invoice.event())?, self.clock.clone())
+            .admit_sample(invoice.event(), self.clock_now_ms()?)
             .await?;
-        match admitted {
-            Admission::Admitted { admission_id } => Ok(Submitted::Admitted {
+        let runs_finished = self.drain_logged().await;
+        Ok(match admitted {
+            (admission_id, false) => Submitted::Admitted {
                 admission_id,
-                runs_finished: self.drain_logged().await,
-            }),
-            Admission::Duplicate { admission_id } => Ok(Submitted::Duplicate {
+                runs_finished,
+            },
+            (admission_id, true) => Submitted::Duplicate {
                 admission_id,
-                runs_finished: self.drain_logged().await,
-            }),
-            Admission::Conflict => Ok(Submitted::Conflict),
-            other => Err(EngineError::Store(format!(
-                "a sample invoice was not admitted: {other:?}"
-            ))),
-        }
+                runs_finished,
+            },
+        })
     }
 }

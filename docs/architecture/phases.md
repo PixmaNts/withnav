@@ -96,7 +96,7 @@ The store checks the lock and its generation before closing, so a stale session 
 
 ## A workflow run
 
-Sources: `store/admission/`, `store/claim/`, `store/effects/`, `store/cards/`,
+Sources: `store/admission.rs`, `store/claim/`, `store/effects.rs`, `store/run_questions/`,
 `workers/drive/`.
 
 ```mermaid

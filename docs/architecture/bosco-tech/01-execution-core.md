@@ -33,11 +33,12 @@ saved yet is asked again.
 
 One database transaction:
 
-1. checks that the source may still send;
-2. looks up the event's identity, (source, id). Same content: the first admission is returned. Other
-   content: it is refused as a conflict;
+1. checks that the workflow, or the HTTP source, is in service;
+2. looks up the event's identity, (source, id): an event already stored starts nothing again. A note
+   with the same reference and another content is refused as a conflict;
 3. stores a new event with an **admission sequence number**, which fixes the order;
-4. creates one run per subscribed workflow, pinned to its active version.
+4. creates one run, pinned to the active version, of the workflow the trigger names. An HTTP source's
+   event names none: every workflow subscribed to it gets one, as below.
 
 | The workflow | What its run becomes |
 | --- | --- |
@@ -51,8 +52,9 @@ covers calls.
 
 ## 4. Workers, claims and order
 
-- Each kind of trigger has its own loop: clock, cron, finished task, each HTTP source, and one for
-  notes and persona calls. A loop drives its runs **one after the other**.
+- One loop drives the runs of every trigger, each source in its own task and several runs at once, so
+  a slow run holds back neither another source nor another workflow. A note, a source's reading and a
+  start of Bosco also drive their own runs.
 - A worker **claims** the oldest eligible run for 60 seconds, and can renew the claim while a step runs. A
   worker whose claim expired cannot write any more; the run is queued again.
 - Two runs of one workflow never execute at the same time. Each workflow declares a **mode**:

@@ -595,6 +595,24 @@ async fn callable_admits_two_personas_with_typed_arguments_and_returns_declared_
         ),
         "{invalid:?}"
     );
+    // The number as the caller wrote it is what counts: this float is accepted whatever its size,
+    // an integer beyond 2^53 is not.
+    let mut sized = callable_definition("sized", &["budget"], &[]);
+    sized["callable"]["input"]["properties"]["size"] = json!({"type": "number"});
+    propose(engine, &sized, true).await;
+    for (size, taken) in [
+        (json!(10_000_000_000_000_000.0), true),
+        (json!(10_000_000_000_000_000_i64), false),
+    ] {
+        let request = format!("size-{size}");
+        let arguments = json!({"reference": "S-1", "size": size});
+        let call = engine
+            .call_workflow("budget", &request, "sized", arguments)
+            .await
+            .unwrap();
+        let refused = WorkflowCall::Refused(crate::Refusal::InvalidInput("arguments".into()));
+        assert_eq!(call != refused, taken, "{size}: {call:?}");
+    }
     let extra = engine
         .call_workflow(
             "budget",

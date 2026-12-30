@@ -190,14 +190,13 @@ fn admit_call(
     } else {
         None
     };
-    // Read back as well: an integer beyond 2^53 would be hashed as another one.
-    let canonical = match canonical::encode(arguments) {
-        Ok(canonical) if canonical::parse(&canonical.bytes).is_ok() => canonical,
-        _ => {
-            return Ok(CallOutcome::Refused(Refusal::InvalidInput(
-                "arguments".into(),
-            )));
-        }
+    // An integer beyond 2^53 would be hashed as another one. Read as the caller wrote it: the
+    // canonical form writes a large float as an integer.
+    let exact = canonical::parse(arguments.to_string().as_bytes());
+    let Ok(canonical) = exact.and_then(|_| canonical::encode(arguments)) else {
+        return Ok(CallOutcome::Refused(Refusal::InvalidInput(
+            "arguments".into(),
+        )));
     };
     if canonical.bytes.len() > MAX_ARGUMENTS_BYTES {
         return Ok(CallOutcome::Refused(Refusal::InvalidInput(

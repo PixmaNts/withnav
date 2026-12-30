@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use bosco_core::api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
-use bosco_engine::{AutoTaskLimits, DelegatedTask, DelegationEnd, Engine};
+use bosco_engine::{AutoTaskLimits, DelegatedTask, DelegationEnd};
 
 use super::HostState;
 use super::problem::Refusal;
@@ -135,9 +135,9 @@ impl HostState {
         let engine = self.engine.clone();
         let join = tokio::spawn(async move {
             let id = started.task.item.assignee.id.as_deref();
+            let claim = Claim::new(&started.task.item.id, &lock, started.generation);
             match id.and_then(|id| running(&host, id)) {
                 Some(target) => {
-                    let claim = Claim::new(&started.task.item.id, &lock, started.generation);
                     let job = Job::Started {
                         claim,
                         task: Box::new(started.task),
@@ -146,7 +146,12 @@ impl HostState {
                     let _ = task_run::launch(&host, &engine, &target, &handle.cancel, job).await;
                 }
                 None => {
-                    fail_unserved(engine, &started.task.item.id, &lock, started.generation).await
+                    let end = DelegationEnd::Failed {
+                        reason: "the persona assigned to the task is no longer served by this host"
+                            .into(),
+                        evidence: vec![],
+                    };
+                    task_run::close(&engine, &claim, end).await;
                 }
             }
             drop(handle);
@@ -158,23 +163,5 @@ impl HostState {
         turns.retain(|turn| !turn.is_finished());
         turns.push(join);
         true
-    }
-}
-
-/// The persona of a claimed task stopped being served before its turn began.
-async fn fail_unserved(engine: Engine, task_id: &str, lock: &str, generation: u64) {
-    let end = DelegationEnd::Failed {
-        reason: "the persona assigned to the task is no longer served by this host".into(),
-        evidence: vec![],
-    };
-    match engine
-        .close_delegated_task(task_id, lock, generation, end)
-        .await
-    {
-        Ok(Some(_)) => {}
-        Ok(None) => tracing::warn!(task_id, "automatic task no longer held its turn fence"),
-        Err(error) => {
-            tracing::error!(%error, task_id, "recording an automatic task's failure failed");
-        }
     }
 }

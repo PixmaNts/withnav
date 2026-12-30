@@ -5,16 +5,11 @@
 use super::owner_done::{OwnerDoneTrigger, wake_on_owner_done};
 use super::{Store, StoreError};
 use crate::kanban::{
-    ASK_AGAIN, OwnerChange, OwnerOutcome, TaskFields, TaskFind, TaskStepUpdate, TaskUpdateRefusal,
+    OwnerChange, OwnerOutcome, TaskFields, TaskFind, TaskStepUpdate, TaskUpdateRefusal,
 };
 use bosco_core::api::web::TaskItem;
 use bosco_core::kanban::{Assignee, TaskState, workflow_may_move};
 use rusqlite::{OptionalExtension, Transaction, params};
-
-/// What the owner reads when a failed persona task is put back to todo instead of being
-/// relaunched: it may already have called an outside tool.
-const RELAUNCH_NOT_REOPEN: &str = "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
-const BUSY: &str = "a running or waiting task belongs to its session or to the event it waits on";
 
 /// A task the engine opens on its own to report what needs attention.
 pub(super) struct Incident<'a> {
@@ -150,25 +145,9 @@ impl Store {
             if task.revision != expected_revision {
                 return Ok(OwnerOutcome::Changed);
             }
-            let fields = match change {
-                OwnerChange::Finish => {
-                    if !is_waiting_on_owner(&task)
-                        && !matches!(task.state.as_str(), "todo" | "blocked")
-                    {
-                        return Ok(OwnerOutcome::Refused("the task cannot be finished".into()));
-                    }
-                    TaskFields {
-                        state: Some(TaskState::Done),
-                        ..TaskFields::default()
-                    }
-                }
-                OwnerChange::Edit(Err(errors)) => return Ok(OwnerOutcome::Invalid(errors)),
-                OwnerChange::Edit(Ok(fields)) => {
-                    if let Some(refusal) = refused_edit(&task, &fields) {
-                        return Ok(OwnerOutcome::Refused(refusal));
-                    }
-                    fields
-                }
+            let fields = match change.fields_for(&task) {
+                Ok(fields) => fields,
+                Err(why) => return Ok(OwnerOutcome::Refused(why)),
             };
             if let Some(after) = &fields.after
                 && let Some(refusal) = dependency::check_dependencies(tx, &id, after)?
@@ -180,66 +159,6 @@ impl Store {
         })
         .await
     }
-}
-
-/// Whether the task waits on the owner's say: his own manual wait, or a workflow's wait he may
-/// end himself.
-fn is_waiting_on_owner(task: &TaskItem) -> bool {
-    task.wait_reason.is_some()
-        || task
-            .waiting_pairs
-            .as_ref()
-            .is_some_and(|pairs| !pairs.is_empty())
-}
-
-/// Why the owner may not make this edit of `task` now.
-fn refused_edit(task: &TaskItem, fields: &TaskFields) -> Option<String> {
-    if task.kind != "task" {
-        return Some("only an ordinary task is edited here, not an incident".into());
-    }
-    let waiting = task.state == "waiting";
-    if task.state == "running" || (waiting && !is_waiting_on_owner(task)) {
-        return Some(BUSY.into());
-    }
-    // A workflow's wait only moves to done, cancelled or todo, its other fields untouched.
-    if waiting && task.wait_reason.is_none() {
-        let only_state = fields.title.is_none()
-            && fields.description.is_none()
-            && fields.category.is_none()
-            && fields.due_at_ms.is_none()
-            && fields.assignee.is_none()
-            && fields.after.is_none();
-        let leaves = matches!(
-            fields.state,
-            Some(TaskState::Done | TaskState::Cancelled | TaskState::Todo)
-        );
-        if !only_state || !leaves {
-            return Some(BUSY.into());
-        }
-    }
-    let target = fields
-        .state
-        .filter(|target| target.name() != task.state)
-        .filter(|target| matches!(target, TaskState::Todo | TaskState::Waiting))?;
-    if task.agent.is_some() {
-        return Some(ASK_AGAIN.into());
-    }
-    // To do, automatic tasks would start a failed persona task again without a word.
-    let to_persona = match &fields.assignee {
-        Some(assignee) => matches!(assignee, Assignee::Persona(_)),
-        None => task.assignee.kind == "persona",
-    };
-    if target == TaskState::Todo && task.state == "failure" && to_persona {
-        return Some(RELAUNCH_NOT_REOPEN.into());
-    }
-    if target == TaskState::Waiting && task.state != "todo" {
-        return Some(format!(
-            "a task cannot go from {} to {}",
-            task.state,
-            target.name()
-        ));
-    }
-    None
 }
 
 fn write_owner_change(

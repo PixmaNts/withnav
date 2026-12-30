@@ -52,8 +52,8 @@ pub use definitions::{
 };
 pub use delegation::{
     AgentEnd, AgentStart, AgentTask, AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits,
-    AutoTaskWaitReason, DelegatedTask, DelegationEnd, PersonaAutoTaskCounts, PersonaAutoTaskLimits,
-    ResolvedAutoTaskLimits,
+    AutoTaskWaitReason, DelegatedTask, DelegationEnd, OwnerClaim, PersonaAutoTaskCounts,
+    PersonaAutoTaskLimits, ResolvedAutoTaskLimits,
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;

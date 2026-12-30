@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bosco_core::api::web::TaskDetail;
 
-use crate::{AutoTaskLimits, DelegatedTask, Engine, EngineError, NewTask, Proposal};
+use crate::{AutoTaskLimits, DelegatedTask, Engine, EngineError, NewTask, OwnerClaim, Proposal};
 
 impl Engine {
     /// Propose a workflow no persona prepared in a conversation.
@@ -37,6 +37,34 @@ impl Engine {
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
         self.create_owner_task_after(task, Vec::new(), now).await
+    }
+
+    /// The owner starts a task to do.
+    pub async fn claim_owner_task(
+        &self,
+        id: &str,
+        revision: u64,
+        persona: &str,
+        attempt: &str,
+        lease: Duration,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let claim = OwnerClaim::Start;
+        self.claim_for_owner(claim, id, revision, persona, attempt, lease)
+            .await
+    }
+
+    /// The owner relaunches a failed task.
+    pub async fn relaunch_owner_task(
+        &self,
+        id: &str,
+        revision: u64,
+        persona: &str,
+        attempt: &str,
+        lease: Duration,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let claim = OwnerClaim::Relaunch;
+        self.claim_for_owner(claim, id, revision, persona, attempt, lease)
+            .await
     }
 
     /// Start at most one automatic task, every persona under the same bounds.

@@ -411,42 +411,6 @@ fn start_from_locked(
     Ok((changed == 1).then_some(generation))
 }
 
-/// Checks the owner's manual claim preconditions in `tx` and takes the task from `from` to
-/// running under `lock`. The revision, state, kind, persona assignment, declared rights,
-/// unfinished predecessors and paused persona are all read in the same transaction that writes
-/// the lock, so a concurrent edit cannot slip between the check and the claim.
-#[allow(clippy::too_many_arguments)]
-fn claim_owner_task_from(
-    tx: &Transaction<'_>,
-    id: &str,
-    revision: u64,
-    persona: &str,
-    lock: &str,
-    lease_ms: i64,
-    from: TaskState,
-    now: i64,
-) -> rusqlite::Result<Option<u64>> {
-    let eligible: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
-          AND t.state=?3 AND t.assignee_kind='persona'
-          AND t.assignee_id=?4 AND t.lock_owner IS NULL
-          AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
-                         WHERE d.task_id=t.id AND p.state<>'done')
-          AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?4 AND p.state='paused'))",
-        params![
-            id,
-            i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            from.name(),
-            persona
-        ],
-        |row| row.get(0),
-    )?;
-    if !eligible {
-        return Ok(None);
-    }
-    start_from_locked(tx, id, from, lock, now, lease_ms)
-}
-
 /// A task `t` the automatic loop may start by itself, its persona, its predecessors and the bounds
 /// aside.
 const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
@@ -763,60 +727,39 @@ impl Store {
         .await
     }
 
-    /// Claims the existing ordinary `todo` task `id` at `revision`, assigned to `persona`
-    /// (not paused), with no required rights, whoever created it, under `lock` for `lease_ms`.
-    /// Returns the lock's generation, or `None` when the task is not eligible.
+    /// Takes the ordinary task `id` for the owner, if it is still at `revision`, in state `from`,
+    /// assigned to `persona`, held by nobody and every predecessor done: these and what
+    /// [`start_from_locked`] checks are read in the transaction that writes `lock`. Returns the
+    /// lock's generation, or `None` when the task is not eligible (nothing written).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn claim_owner_task(
         &self,
         id: String,
         revision: u64,
         persona: String,
+        from: TaskState,
         lock: String,
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<Option<u64>, StoreError> {
         self.write(move |tx| {
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            claim_owner_task_from(
-                tx,
-                &id,
-                revision,
-                &persona,
-                &lock,
-                lease_ms,
-                TaskState::Todo,
-                now,
-            )
-        })
-        .await
-    }
-
-    /// Claims the failed ordinary task `id` at `revision` for an owner's confirmed relaunch,
-    /// assigned to `persona` (not paused), with no required rights and every predecessor done,
-    /// under `lock` for `lease_ms`. Identity, failure state, revision, rights, predecessors,
-    /// pause state and the lock write are checked and written in one transaction. Returns the
-    /// lock's generation, or `None` when the task is not eligible (nothing written).
-    pub(crate) async fn claim_owner_relaunch(
-        &self,
-        id: String,
-        revision: u64,
-        persona: String,
-        lock: String,
-        lease_ms: i64,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Option<u64>, StoreError> {
-        self.write(move |tx| {
-            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            claim_owner_task_from(
-                tx,
-                &id,
-                revision,
-                &persona,
-                &lock,
-                lease_ms,
-                TaskState::Failure,
-                now,
-            )
+            let eligible: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2
+                  AND t.assignee_id=?3 AND t.lock_owner IS NULL
+                  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
+                                 WHERE d.task_id=t.id AND p.state<>'done'))",
+                params![
+                    id,
+                    i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    persona
+                ],
+                |row| row.get(0),
+            )?;
+            if !eligible {
+                return Ok(None);
+            }
+            start_from_locked(tx, &id, from, &lock, now, lease_ms)
         })
         .await
     }

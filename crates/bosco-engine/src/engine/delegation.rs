@@ -58,6 +58,26 @@ pub struct DelegatedTask {
     pub generation: u64,
 }
 
+/// What the owner starts by hand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerClaim {
+    /// A task to do.
+    Start,
+    /// A failed task, confirmed by the owner. It goes straight to running: back to do, the board
+    /// could take it before he confirms or after he cancels.
+    Relaunch,
+}
+
+impl OwnerClaim {
+    /// The state a task is in to be taken this way.
+    pub fn from_state(self) -> TaskState {
+        match self {
+            Self::Start => TaskState::Todo,
+            Self::Relaunch => TaskState::Failure,
+        }
+    }
+}
+
 /// One persona's own automatic-start limits. Each unset field inherits the default passed
 /// with the [`AutoTaskLimits`]; a set field overrides that bound for this persona alone.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -311,11 +331,13 @@ impl Engine {
             )
             .await?)
     }
-    /// Claims the existing ordinary `todo` task, whoever created it, under a turn fence. The
-    /// serving host has authenticated the owner and checked the target service before calling
-    /// this.
-    pub async fn claim_owner_task(
+    /// Takes the existing ordinary task `id` at `revision`, whoever created it, for the turn of
+    /// `persona` the owner asks for, under a lock of its own. The serving host has authenticated
+    /// the owner and checked the target service before calling this. A task that is not
+    /// eligible, or changed since `revision`, returns `None` with nothing written.
+    pub async fn claim_for_owner(
         &self,
+        claim: OwnerClaim,
         id: &str,
         revision: u64,
         persona: &str,
@@ -329,6 +351,7 @@ impl Engine {
                 id.into(),
                 revision,
                 persona.into(),
+                claim.from_state(),
                 lock.clone(),
                 i64::try_from(lease.as_millis()).unwrap_or(i64::MAX),
                 self.clock.clone(),
@@ -340,41 +363,6 @@ impl Engine {
         let task = self
             .task(id)?
             .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
-        Ok(Some((lock, DelegatedTask { task, generation })))
-    }
-
-    /// Claims the failed ordinary task `id` at `revision` for the owner's confirmed relaunch,
-    /// under the same manual turn fence as [`Engine::claim_owner_task`], moving it directly from
-    /// failure to running. The store verifies the task identity, failure state, revision, persona
-    /// assignment, required rights, predecessors and pause state in the same transaction that
-    /// takes the lock. A task that is not eligible, or changed since `revision`, returns `None`
-    /// with nothing written; an automatic dispatcher never claims a failed task.
-    pub async fn relaunch_owner_task(
-        &self,
-        id: &str,
-        revision: u64,
-        persona: &str,
-        attempt: &str,
-        lease: Duration,
-    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
-        let lock = format!("{OWNER_TASK_LOCK}{attempt}");
-        let Some(generation) = self
-            .store
-            .claim_owner_relaunch(
-                id.into(),
-                revision,
-                persona.into(),
-                lock.clone(),
-                i64::try_from(lease.as_millis()).unwrap_or(i64::MAX),
-                self.clock.clone(),
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        let task = self
-            .task(id)?
-            .ok_or_else(|| EngineError::Store("a relaunched task could not be read back".into()))?;
         Ok(Some((lock, DelegatedTask { task, generation })))
     }
 

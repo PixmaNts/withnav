@@ -1,7 +1,7 @@
 // The panel: which conversation is on screen, as the host hands it over and saves it.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { vscode } from "./bridge";
 import { Conversation } from "./Conversation";
 
@@ -26,10 +26,17 @@ export function Panel() {
   const open = useCallback((id: string | null) => {
     setPanel((p) => p && { ...p, tabs: { ...p.tabs, sessions: p.tabs.sessions.map((s, i) => (i === p.tabs.active ? id : s)) } });
   }, []);
+  /** The count of the screen mounted now, readable by an answer that comes later. */
+  const onScreen = useRef(0);
   const startNew = useCallback((agent?: string) => {
-    setStarted(({ count }) => ({ count: count + 1, agent }));
+    onScreen.current += 1;
+    setStarted({ count: onScreen.current, agent });
     open(null);
   }, [open]);
+  /** A conversation created by a screen since left is not put back on the new one. */
+  const created = useCallback((id: string) => {
+    if (onScreen.current === started.count) open(id);
+  }, [open, started.count]);
 
   useEffect(() => {
     const onMessage = ({ data }: MessageEvent) => {
@@ -52,5 +59,5 @@ export function Panel() {
 
   if (!panel) return null;
   const session = panel.tabs.sessions[panel.tabs.active] ?? null;
-  return <Conversation key={started.count} agent={started.agent} workspace={panel.workspace} session={session} restarts={restarts} onSession={open} onNew={startNew} />;
+  return <Conversation key={started.count} agent={started.agent} workspace={panel.workspace} session={session} restarts={restarts} onSession={created} onNew={startNew} />;
 }

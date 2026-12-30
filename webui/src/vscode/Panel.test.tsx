@@ -260,3 +260,28 @@ it("/new plan leaves the previous conversation's agent alone and gives the new o
   expect(nav.calls.filter((c) => c.path.endsWith("/commands") && c.method === "POST")).toEqual([]);
   expect(creations().at(-1)).toEqual({ workspace: "/work", editor: true, agent: "plan" });
 });
+
+/** Holds the answer to every creation until the returned function is called. */
+function holdCreations() {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const response = await nav.fetch(input, init);
+    if (String(input) === "/v1/sessions" && init.method === "POST") await held;
+    return response;
+  });
+  return async () => {
+    await act(async () => release());
+    await settle();
+  };
+}
+
+it("a creation that answers after New Conversation does not take the screen back", async () => {
+  const release = holdCreations();
+  await open();
+  await write("first words");
+  await fromHost({ type: "newSession" });
+  await release();
+  expect(posts("tabs").at(-1).tabs).toEqual({ sessions: [null], active: 0 });
+  expect(said("first words")).toBe(0);
+});

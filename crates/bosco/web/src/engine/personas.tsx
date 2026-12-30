@@ -3,7 +3,7 @@ import { RestartNote } from "./restart"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
-import { HttpError, type SessionListEntry } from "@withnav/chat"
+import type { SessionListEntry } from "@withnav/chat"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -70,8 +70,8 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** A refused read, in the owner's words. */
 function readError(e: unknown) {
-  if (e instanceof HttpError && e.reason === "definition_unreadable") return `Le fichier de définition est illisible : ${e.message}. Bosco garde la définition qu’il applique.`
-  if (e instanceof HttpError && e.status === 403) return "Réservé au navigateur appairé du propriétaire."
+  if (e instanceof EngineError && e.code === "definition_unreadable") return `Le fichier de définition est illisible : ${e.fields[0]?.message ?? e.message}. Bosco garde la définition qu’il applique.`
+  if (e instanceof EngineError && e.status === 403) return "Réservé au navigateur appairé du propriétaire."
   return message(e)
 }
 

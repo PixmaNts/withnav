@@ -83,7 +83,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
       setRights(ordinary ? rightsOf(view, reference) : noRights(view))
       setFields((f) => ({ ...f, description: view.description, role: view.role, model: view.model.configured ?? "", access: view.access, root: "" }))
     }
-    read().catch((e: unknown) => { if (live) setReadError(e instanceof Error ? e.message : String(e)) })
+    read().catch((e: unknown) => { if (live) setReadError((e instanceof EngineError && e.fields[0]?.message) || reasonOf(e)) })
     return () => { live = false }
   }, [source, any, ordinary, onUnauthorized])
 

@@ -3256,7 +3256,7 @@ impl Service {
                     },
                 );
                 let refused = actor.restore_question(kept).await;
-                actor.settle_unanswered_calls();
+                actor.settle_unanswered_calls(open.last().map(|(_, call, _)| call.as_str()));
                 // A question the host refused at this resume is settled for good: stored now,
                 // so a later resume never finds it waiting again.
                 if refused {

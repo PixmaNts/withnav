@@ -2746,7 +2746,7 @@ fn close_question(
         crate::agent::question::NO_ANSWER
     } else if request.is_none() && !actor.host.keeps_questions {
         // What nav's model has always read for a question stopped with its turn.
-        crate::agent::question::UNFINISHED
+        crate::agent::question::UNFINISHED_WAITING
     } else {
         crate::agent::run_loop::NOT_RUN
     };
@@ -4224,7 +4224,11 @@ mod tests {
     async fn a_stopped_question_reads_as_not_run_where_questions_are_kept() {
         for (kept, said) in [
             (true, crate::agent::run_loop::NOT_RUN),
-            (false, crate::agent::question::UNFINISHED),
+            // A question never acts: nothing to check before asking it again.
+            (
+                false,
+                "interrupted: the session ended before this call finished; it may not have run",
+            ),
         ] {
             let mut actor = make_actor(String::new(), CancellationToken::new());
             let mut host = (*actor.host).clone();

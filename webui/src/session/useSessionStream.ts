@@ -13,6 +13,8 @@ export interface SessionStream {
   error: string | null;
   /** Opens the stream again from the last applied seq (after a resume). */
   reconnect: () => void;
+  /** Drops the view and reads the whole stream again: a restarted server does not go on from our seq. */
+  reload: () => void;
 }
 
 /**
@@ -120,5 +122,11 @@ export function useSessionStream(
   }, [sessionId, ready, once, generation, flush]);
 
   const reconnect = useCallback(() => setGeneration((g) => g + 1), []);
-  return { view, status, error, reconnect };
+  const reload = useCallback(() => {
+    pending.current = [];
+    viewRef.current = seed();
+    setView(viewRef.current);
+    reconnect();
+  }, [seed, reconnect]);
+  return { view, status, error, reconnect, reload };
 }

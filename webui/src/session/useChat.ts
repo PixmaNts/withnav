@@ -14,9 +14,9 @@ import { useSessionChat } from "./useSessionChat";
 
 export type { Draft, Selection } from "./useSessionChat";
 
-export function useChat(workspace: string | null, sessionId: string | null, onCreated: (id: string) => void) {
+export function useChat(workspace: string | null, sessionId: string | null, onCreated: (id: string) => void, { editor = false }: { editor?: boolean } = {}) {
   const qc = useQueryClient();
-  const client = useMemo(() => navSessionClient(workspace), [workspace]);
+  const client = useMemo(() => navSessionClient(workspace, editor), [workspace, editor]);
   const onEnvelope = useCallback(
     (envelope: Envelope) => {
       // The servers are the service's: the event updates the one shared query.

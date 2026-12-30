@@ -77,7 +77,7 @@ export const api = {
     post<GatewayTest>(`/v1/gateways/${q(name)}/test?workspace=${q(workspace)}`),
   intent: (workspace: string) => get<IntentBody>(`/v1/intent?workspace=${q(workspace)}`),
 
-  create: (body: { workspace: string; agent?: string; model?: string; variant?: string | null; resume?: string }) =>
+  create: (body: { workspace: string; agent?: string; model?: string; variant?: string | null; resume?: string; editor?: boolean }) =>
     post<{ session_id: string; actor_state: string }>("/v1/sessions", body),
   send: (id: string, content: ContentBlock[]) =>
     post<{ command_id: string; accepted: boolean; actor_state: string; notice?: string }>(`/v1/sessions/${q(id)}/messages`, {

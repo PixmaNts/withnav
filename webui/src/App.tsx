@@ -1,10 +1,8 @@
 import { BrandMark, Crew, crewLabel } from "./components/Crew";
 import { Compass, FlowArrow, GearSix, List, SidebarSimple, WifiSlash } from "@phosphor-icons/react";
-import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api/client";
 import { onUnauthorized } from "./api/http";
-import { keys, useCommands, useSessions, useSettings, useWaiting, useWorkspaces } from "./api/queries";
+import { useCommands, useSessions, useSettings, useWaiting, useWorkspaces } from "./api/queries";
 import type { McpAppDescriptor, OpenMcpApp, WaitingEntry } from "./api/types";
 import { useWorkspaceExpansion } from "./lib/workspaceExpansion";
 import { Drawer, DrawerButton, MOBILE, TABLET, useDrawer } from "./lib/drawer";
@@ -21,11 +19,11 @@ import { EmptySession, Transcript } from "./components/Transcript";
 import { SecretsMenu } from "./components/SecretCard";
 import { CardActionsContext } from "./components/PermissionCard";
 import { WaitingBadge, WaitingContext, useWaitingNotifications } from "./components/WaitingBadge";
-import { waitingSecret } from "./session/reducer";
-import { sessionTitle, type ClientCommand } from "./lib/compose";
+import { sessionTitle } from "./lib/compose";
 import { baseName, modKey, shortPath } from "./lib/format";
 import { useRoute, type Route } from "./router";
 import { useChat } from "./session/useChat";
+import { useChatScreen } from "./session/useChatScreen";
 import { SessionClientContext } from "./session/client";
 import { NavMemoryActions } from "./components/SessionPanelLines";
 import { serverTheme } from "./lib/settings";
@@ -117,7 +115,6 @@ interface PageProps {
 }
 
 function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
-  const qc = useQueryClient();
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [tab, setTab] = useState<PanelTab>("intent");
   const [mcpApp, setMcpApp] = useState<OpenMcpApp | null>(null);
@@ -188,7 +185,6 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
   }, []);
 
   const otherAgent = chat.agentId === "plan" ? "build" : "plan";
-  const toggleAgent = useCallback(() => void chat.switchAgent(chat.agentId === "plan" ? "build" : "plan"), [chat]);
   const openChild = useCallback((id: string) => navigate({ subagent: id }), [navigate]);
   const openMcpApp = useCallback(
     (app: McpAppDescriptor) => {
@@ -213,6 +209,15 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
     }),
     [theme],
   );
+
+  const screen = useChatScreen(chat, route.session, {
+    composer,
+    newSession,
+    openModels: () => setOverlay("models"),
+    openPalette: (page) => setOverlay({ palette: page }),
+    openTheme: () => setOverlay({ palette: themePage() }),
+  });
+  const { toggleAgent, runServer, openSkills, clientCommand } = screen;
 
   const skillsPage = useCallback(
     (): PalettePage => ({ title: "Skills", placeholder: "Choose a skill…", items: [], empty: "Loading…" }),
@@ -310,49 +315,6 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bypass, bypassReason, chat.setBypass, route.session, chat.view.children, chat.running, otherAgent, workspace, sessions.data, commands.data, themePage, skillsPage, openSettings, openStudio, openMemory, openProjects, expansion.collapseAll, expandAllWorkspaces, currentWs, sessionRow?.title]);
 
-  const runServer = async (name: string, args: string) => {
-    if (name === "bypass" && ["on", "off"].includes(args.trim())) {
-      if (bypassReason) { chat.setError(bypassReason); return; }
-      await chat.setBypass(args.trim() === "on");
-      return;
-    }
-    if (!route.session) {
-      chat.setError("Send a first message to start the session, then run commands.");
-      return;
-    }
-    await chat.command(name, args);
-  };
-
-  const clientCommand = (name: ClientCommand, args: string) => {
-    if (name === "model") setOverlay("models");
-    else if (name === "theme") setOverlay({ palette: themePage() });
-    else if (name === "skills") openSkills();
-    else if (name === "new") {
-      newSession();
-      if (args) void chat.switchAgent(args);
-    }
-  };
-
-  const openSkills = useCallback(() => {
-    if (!route.session) {
-      chat.setError("Skills are listed once the session has started.");
-      return;
-    }
-    void qc
-      .fetchQuery({ queryKey: keys.skills(route.session), queryFn: () => api.skills(route.session!) })
-      .then((body) =>
-        setOverlay({
-          palette: {
-            title: "Skills",
-            placeholder: "Choose a skill…",
-            empty: body.disabled_reason ?? "No skill is available to this session.",
-            items: body.disabled_reason ? [] : body.skills.map((s) => ({ id: s.name, group: "Skill", label: s.name, description: s.description, run: () => composer.current?.fill(`/skill ${s.name} `) })),
-          },
-        }),
-      )
-      .catch((e) => chat.setError(e instanceof Error ? e.message : String(e)));
-  }, [route.session, qc, chat]);
-
   // The skills sub-page of the palette is filled from the server on demand.
   const paletteWithSkills = useMemo((): PalettePage => {
     return {
@@ -373,16 +335,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [paletteWithSkills]);
 
-  // No variant reads "off" where the model offers some (the word `/variant` takes), else nothing.
-  const offered = chat.variantsOf(chat.selection.model);
-  const variantLabel = chat.selection.variant ?? (offered.length ? "off" : "");
-  const modelLabel = chat.selection.model ? `${chat.selection.model}${variantLabel ? ` · ${variantLabel}` : ""}` : "no model";
-  const connection = chat.stream.status === "reconnecting" ? "Reconnecting…" : chat.stream.status === "error" ? chat.stream.error ?? "Disconnected" : null;
-  // A settled secret in the history needs the server's list for its last characters and state.
-  const storedSecrets = useMemo(() => chat.view.items.reduce((n, item) => n + (item.kind === "turn" ? item.parts.filter((p) => p.type === "question" && p.secretNote?.outcome === "stored").length : 0), 0), [chat.view.items]);
-  const { refreshSecrets } = chat;
-  useEffect(() => { if (storedSecrets) void refreshSecrets(); }, [storedSecrets, refreshSecrets]);
-  const composerDisabled = !workspace ? "Choose a workspace on the left to start." : chat.readOnly ? chat.summary?.resume_disabled_reason ?? "This session is read-only." : undefined;
+  const composerDisabled = !workspace ? "Choose a workspace on the left to start." : screen.readOnlyReason;
 
   const crumbWs = workspace ? baseName(workspace) : "WithNav";
   const crumb = route.subagent ? `${title} / ${childAgent ?? "subagent"}` : workspace ? title : "Choose a workspace";
@@ -403,9 +356,9 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
         <span className="crumb" title={workspace ?? undefined}>
           {crumbWs} / {crumb}
         </span>
-        {connection && (
+        {screen.connection && (
           <span className="conn" role="status">
-            <WifiSlash size={13} aria-hidden /> {connection}
+            <WifiSlash size={13} aria-hidden /> {screen.connection}
           </span>
         )}
         {yolo && <span className="bypass-badge" title="YOLO: no permission control at all; set yolo to false in config.json to turn it off">⚠ YOLO</span>}
@@ -433,7 +386,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
             <span aria-hidden="true">{chat.bypassPending ? "◌" : bypass ? "⚠" : "🛡"}</span> {bypass ? "Bypass active" : "Safe mode"}
           </button>
           {chat.secrets && (
-            <SecretsMenu list={chat.secrets.list} error={chat.secretError} onOpen={refreshSecrets}
+            <SecretsMenu list={chat.secrets.list} error={chat.secretError} onOpen={chat.refreshSecrets}
               onRevoke={(name) => void chat.secrets?.revoke(name).catch((e) => chat.setError(e instanceof Error ? e.message : String(e)))} />
           )}
           <button type="button" className="icon-btn st-gear" onClick={openStudio} disabled={!workspace} aria-label="InstinctFlow Studio" title={workspace ? "InstinctFlow Studio: flows" : "Choose a workspace first"}>
@@ -480,11 +433,11 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
           <Composer
             ref={composer}
             agent={chat.agentId}
-            modelLabel={modelLabel}
+            modelLabel={screen.modelLabel}
             pickerOpen={overlay === "models"}
             running={chat.running}
             disabled={composerDisabled}
-            hint={waitingSecret(chat.view) ? "Nav is waiting for the key above… (or write to answer otherwise)" : undefined}
+            hint={screen.hint}
             context={chat.view.context}
             serverCommands={commands.data ?? []}
             error={chat.error}

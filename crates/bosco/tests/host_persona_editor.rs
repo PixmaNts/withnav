@@ -3782,7 +3782,7 @@ async fn the_owner_schedules_scheduled_tasks_that_run_without_a_browser() {
     host.personas.close().await;
 }
 
-// Given a scheduled scheduled task whose Shopper conversation is parked before publication
+// Given a scheduled task whose Shopper conversation is parked before publication
 // When the bounded opening misses LEASE_MARGIN
 // Then the scheduled task's task fails with a reason saying the conversation could not be opened in
 //   time, keeps only the scheduled task evidence, no model was called, and the session published after

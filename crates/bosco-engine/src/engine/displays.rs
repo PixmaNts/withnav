@@ -1,5 +1,5 @@
 //! The displays the owner keeps from a conversation. The engine stores them, dates them and wakes
-//! the ones he wants asked again, through a scheduled task of its own ([`super::scheduled tasks`]); reading
+//! the ones he wants asked again, through a scheduled task of its own ([`super::scheduled_tasks`]); reading
 //! again and asking the model are the host's.
 
 use crate::ids::fresh_id;

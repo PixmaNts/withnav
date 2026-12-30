@@ -488,7 +488,7 @@ reads (`GET /api/v1/reminder-firings`) and the owner acknowledges. Nothing runs,
 model is called when a reminder fires. A reminder due while the host was off fires once when it starts
 again; a firing not yet read counts the further occurrences instead of adding new firings.
 
-Scheduled scheduled tasks are the owner's alone (`POST /api/v1/scheduled-tasks`, no persona tool): a persona,
+Scheduled tasks are the owner's alone (`POST /api/v1/scheduled-tasks`, no persona tool): a persona,
 a goal, and the reminders' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a reminder, each
 firing spends a model turn. While `bosco serve` runs, browser open or not, each deadline
 claims the firing and creates its task in one `engine.db` transaction, before any model is

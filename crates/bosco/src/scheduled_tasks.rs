@@ -1,4 +1,4 @@
-//! The owner's scheduled scheduled tasks, run by the serving host: at each deadline, one unattended
+//! The owner's scheduled tasks, run by the serving host: at each deadline, one unattended
 //! turn of the scheduled task's persona, the same turn as a delegation ([`crate::delegation`]): its own
 //! service, model, definition, grants read live, memory and folder; but no shell nor fetch, and
 //! its goal is not taken as the owner's request: he has not agreed that one acts outside while he

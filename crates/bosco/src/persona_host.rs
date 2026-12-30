@@ -256,8 +256,8 @@ impl PersonaHost {
         self.core.live.current()
     }
 
-    /// Fires the owner's scheduled scheduled tasks as they come due on `engine`, until the host is
-    /// dropped: the loop `bosco serve` runs ([`crate::scheduled tasks`]).
+    /// Fires the owner's scheduled tasks as they come due on `engine`, until the host is
+    /// dropped: the loop `bosco serve` runs ([`crate::scheduled_tasks`]).
     pub fn run_scheduled_tasks(
         &self,
         engine: Engine,

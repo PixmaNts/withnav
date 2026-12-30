@@ -586,11 +586,14 @@ pub(super) async fn authorize_bound(
     // saved rule nor review answers for him.
     let doubt = match decision.verdict {
         Verdict::Deny { .. } => None,
-        _ => actor
-            .host
-            .gate
-            .as_ref()
-            .and_then(|gate| gate.doubt(&actor.permission_session, &call.name, &call.args)),
+        _ => actor.host.gate.as_ref().and_then(|gate| {
+            gate.doubt(
+                &actor.permission_session,
+                &call.name,
+                actor.only_reads(&call.name),
+                &call.args,
+            )
+        }),
     };
     if let Some(reason) = &doubt {
         decision.verdict = Verdict::AskCaptain {

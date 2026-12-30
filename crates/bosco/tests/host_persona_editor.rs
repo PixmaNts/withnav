@@ -3649,6 +3649,80 @@ async fn a_send_with_no_answer_asks_before_it_leaves_again() {
     host.personas.close().await;
 }
 
+// Given a tool that may act, allowed by a written rule, and Bosco cut between a call and its
+//   answer: the turn is forgotten, what was stored of it is not
+// When, started again, the owner's conversation makes that same call
+// Then it asks him first, and nothing leaves until he allows it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_cut_by_a_stop_of_bosco_asks_before_it_leaves_again() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    let host = reaching_shopper(&mcp, support::scripted_model().await).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    host.personas
+        .service(&Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let id = host.create("shopper").await;
+    let send = format!("call {} un", support::SEARCH_WIRE);
+    host.turn_all("shopper", &id, &send).await;
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    let database = host.dirs.data_dir.join("personas/shopper.db");
+    let host = host.restart().await;
+    // What a cut before the answer leaves: the events up to the call, and no saved turn.
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute_batch(
+        "DELETE FROM events WHERE seq >= (SELECT seq FROM events WHERE kind='tool.post_call');
+         UPDATE sessions SET transcript = NULL,
+             last_seq = (SELECT max(seq) FROM events WHERE session_id = sessions.id);",
+    )
+    .unwrap();
+    drop(db);
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let conversations = "/api/v1/personas/shopper/conversations";
+    let resumed = host
+        .owner("POST", conversations, &json!({"resume": id}))
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+
+    let cursor = service
+        .session_summary(id.parse().unwrap())
+        .await
+        .unwrap()
+        .current_seq;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": send}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let events = host.until_turn_end("shopper", &id, cursor).await;
+    let asked = events
+        .iter()
+        .find(|e| e["kind"] == "permission.requested")
+        .expect("the same call asks the owner");
+    let reason = asked["payload"]["reason"].as_str().unwrap();
+    assert!(reason.contains("peut-être déjà été fait"), "{reason}");
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    host.answer_questions("shopper", &id, events, "allow_once")
+        .await;
+    assert_eq!(support::calls(&mcp).await.len(), 2);
+    host.personas.close().await;
+}
+
 // Given a tool that may act, allowed by a written rule, and a server that refuses the call for its
 //   token, which has expired, before running it
 // When the owner's conversation makes that call, then the same one again

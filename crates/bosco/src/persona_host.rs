@@ -347,7 +347,12 @@ impl HostCore {
         };
         let live_root: LiveRoot =
             Arc::new(RwLock::new(served.files.canonical_root().to_path_buf()));
-        let hooks = Arc::new(SessionTools::of(self, persona, Arc::clone(&live_root)));
+        let hooks = Arc::new(SessionTools::of(
+            self,
+            persona,
+            Arc::clone(&live_root),
+            Arc::clone(&served.tasks),
+        ));
         let config = SessionConfig {
             history_db: self
                 .dirs

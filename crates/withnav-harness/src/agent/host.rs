@@ -216,7 +216,13 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
 
     /// Why this very call is the Captain's to allow whatever allows it, because it may already
     /// have been made: the question's reason. `None`: the decision stands.
-    fn doubt(&self, _session: &str, _tool: &str, _args: &serde_json::Value) -> Option<String> {
+    fn doubt(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _only_reads: bool,
+        _args: &serde_json::Value,
+    ) -> Option<String> {
         None
     }
 

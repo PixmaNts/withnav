@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bosco_engine::{AttemptCallOutcome, DelegationEnd, Engine};
 use withnav_harness::agent::host::{GateQuery, SuppliedRequest};
+use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::error::ToolError;
 use withnav_harness::tools::{ToolResult, ToolStatus};
 
@@ -107,6 +108,43 @@ impl TaskTurns {
     pub(crate) fn finished(&self, session: &str, call_id: &str, result: &ToolResult) {
         if let Some(calls) = lock(&self.owners).get_mut(session) {
             calls.finished(call_id, result);
+        }
+    }
+
+    /// Puts back in doubt, for the owner's conversation `session` as it is resumed, the calls
+    /// its stored events say left and never came back: a Bosco cut in the middle of a turn
+    /// forgets the turn and this doubt with it, not the events.
+    pub(crate) fn recall(&self, session: &str, events: &[EventEnvelope]) {
+        let mut open: Vec<(&str, (String, serde_json::Value))> = Vec::new();
+        for event in events {
+            let payload = &event.payload;
+            let Some(id) = payload["tool_call_id"].as_str() else {
+                continue;
+            };
+            match event.kind.as_str() {
+                "tool.pre_call" => {
+                    if let Some(tool) = payload["name"].as_str()
+                        && may_have_acted(tool, false)
+                    {
+                        open.push((id, (tool.to_owned(), payload["args"].clone())));
+                    }
+                }
+                "tool.post_call" => {
+                    if let Some(at) = open.iter().rposition(|(held, _)| *held == id) {
+                        let (_, call) = open.remove(at);
+                        // As in [`Calls::finished`]: the same call succeeding settles it.
+                        if payload["status"] == "ok" {
+                            open.retain(|(_, held)| *held != call);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !open.is_empty() {
+            let mut owners = lock(&self.owners);
+            let calls = owners.entry(session.to_owned()).or_default();
+            calls.unanswered = open.into_iter().map(|(_, call)| call).collect();
         }
     }
 

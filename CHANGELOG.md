@@ -34,8 +34,8 @@ requests land in `develop`.
 - **Bosco**: a tool call that may have acted and whose answer was lost (a delay, a cut connection, an
   error) is no longer made again without you. The persona reads that it may have been done; if it makes
   the same call again in that conversation, Bosco asks you, even under « Toujours autoriser ». This does
-  not cover a call stopped by « Arrêter » or by a restart of Bosco: asked again, it leaves without a
-  question. A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and
+  not cover a call stopped by « Arrêter », nor, once Bosco has restarted, one whose failure had been
+  recorded: asked again, it leaves without a question. A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and
   counts as not sent.
 - **Bosco**: a persona's task stopped after it may have sent or changed something outside no longer
   starts again by itself once reopened. Like a failed task, it offers « Relancer », which asks for your
@@ -46,6 +46,9 @@ requests land in `develop`.
   Telegram open them.
 - **Bosco**: a persona granted `task` can start the helpers Vigie and Lux, in your own
   conversations; it failed with « unknown agent ».
+- **Bosco**: stopped in the middle of a call that may act (a power cut, a crash), Bosco no longer lets
+  the same call leave again without you once your conversation is resumed: it asks, even under
+  « Toujours autoriser ». The persona still does not remember the turn that was cut.
 - **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
   rejected it: it says that no answer came.
   An app's call that got no answer says so too.

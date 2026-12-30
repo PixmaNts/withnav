@@ -495,8 +495,15 @@ impl ToolGate for GrantGate {
     }
 
     // A task turn has nobody to ask: `check` refuses it the same call.
-    fn doubt(&self, session: &str, tool: &str, args: &serde_json::Value) -> Option<String> {
-        self.turns()?.unanswered(session, tool, args).then(|| {
+    fn doubt(
+        &self,
+        session: &str,
+        tool: &str,
+        only_reads: bool,
+        args: &serde_json::Value,
+    ) -> Option<String> {
+        // A read asks nothing: one cut before its answer is made again.
+        (!only_reads && self.turns()?.unanswered(session, tool, args)).then(|| {
             "Cet appel a peut-être déjà été fait : il est parti une première fois et aucune \
              réponse n’est venue. Vérifiez avant. « Une fois » le refait, « Refuser » l’arrête."
                 .to_owned()

@@ -38,10 +38,16 @@ describe("the owner's pause of a workflow", () => {
     expect(calls).toEqual([`GET ${PATH}/pause`, `POST ${PATH}/pause`, `POST ${PATH}/resume`])
   })
 
+  it("says the code of a refused pause", async () => {
+    await mount(() => json(running), () => new Response(JSON.stringify({ code: "not_in_service" }), { status: 409, headers: { "content-type": "application/problem+json" } }))
+    await press("pause")
+    expect(panel().querySelector("[data-pause-notice]")!.textContent).toBe("Réponse non reçue, appuyez à nouveau : not_in_service.")
+  })
+
   it("keeps the button after a lost answer, so that it can be pressed again", async () => {
     const calls = await mount(() => json(running), () => { throw new TypeError("network") }, () => json(paused))
     await press("pause")
-    expect(panel().querySelector("[data-pause-notice]")!.textContent).toContain("appuyez à nouveau")
+    expect(panel().querySelector("[data-pause-notice]")!.textContent).toContain("c’est peut-être déjà fait")
     await press("pause")
     expect(panel().textContent).toContain("Workflow en pause")
     expect(calls).toHaveLength(3)

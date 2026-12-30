@@ -241,6 +241,28 @@ describe("a kept answer", () => {
     expect(read(card)).toContain("redemandée : tous les jours")
   })
 
+  it("says the field a refused rename names", async () => {
+    const card = await show({})
+    fireEvent.click(within(card).getByRole("button", { name: "Renommer Mes courses" }))
+    vi.stubGlobal("fetch", async (_: string, init: RequestInit = {}) => init.method === "PATCH"
+      ? new Response(JSON.stringify({ code: "invalid", errors: [{ code: "invalid", path: "/name", message: "nom trop long" }] }), { status: 422, headers: { "content-type": "application/problem+json" } })
+      : new Response(JSON.stringify({ displays: [kept()] })))
+    fireEvent.click(within(card).getByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(within(card).getByRole("alert").textContent).toBe("Pas renommée : nom trop long."))
+  })
+
+  it("says a removal whose reply is lost may already be done", async () => {
+    const card = await show({})
+    fireEvent.click(within(card).getByRole("button", { name: /^Retirer/ }))
+    vi.stubGlobal("fetch", async (_: string, init: RequestInit = {}) => {
+      if (init.method === "DELETE") throw new TypeError("network")
+      return new Response(JSON.stringify({ displays: [kept()] }))
+    })
+    fireEvent.click(within(card).getByRole("button", { name: "Oui, retirer" }))
+    await waitFor(() => expect(within(card).getByRole("alert").textContent).toContain("c’est peut-être déjà fait"))
+    expect(within(card).getByRole("alert").textContent).not.toContain("Pas retirée")
+  })
+
   it("is renamed, moved, and removed only once confirmed", async () => {
     const card = await show({})
     fireEvent.click(within(card).getByRole("button", { name: "Renommer Mes courses" }))

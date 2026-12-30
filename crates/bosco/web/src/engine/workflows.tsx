@@ -7,7 +7,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
-import { EngineError, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, listSources, stopSource, recentRuns, stepFailureWords, failureDetail, reasonOf, type EngineSource, type ProposalItem, type RunDetail, type RunItem, type WorkflowDetail, type WorkflowItem } from "./api"
+import { EngineError, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, listSources, stopSource, recentRuns, stepFailureWords, failureDetail, orMaybeDone, reasonOf, type EngineSource, type ProposalItem, type RunDetail, type RunItem, type WorkflowDetail, type WorkflowItem } from "./api"
 import { agentAsk, appInServer, seenStep, toolCall, transformAsk, type Step } from "./definition"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
@@ -140,7 +140,7 @@ function HttpSources({ load, retry, }: { load: Load<EngineSource[]>; retry: () =
       if (error instanceof EngineError && error.code === "generation_changed") {
         setNote(`La source ${source.id} a changé de génération depuis la lecture : liste rechargée, vérifiez avant de réessayer.`)
       } else {
-        setNote(`Arrêt non confirmé : ${reasonOf(error)}. Liste relue avant de réessayer.`)
+        setNote(`${orMaybeDone(error, `Arrêt non confirmé : ${reasonOf(error)}.`)} Liste relue avant de réessayer.`)
       }
       retry()
     } finally { setBusy(null) }

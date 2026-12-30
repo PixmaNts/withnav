@@ -54,8 +54,14 @@ const get = (path: string) => call("GET", path)
 const post = (path: string, body?: object) => call("POST", path, body ?? {})
 const of = (id: string, what = "") => `/api/v1/apps/${encodeURIComponent(id)}${what}`
 
+/** For a POST that changes nothing the owner keeps: its lost reply is no answer, never a change that may be made. */
+const nothingKept = (e: unknown): never => {
+  if (e instanceof EngineError) e.unknown = false
+  throw e
+}
+
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
-  const o = await post(of(id, "/view"), { view, with: given, again }) as unknown as ViewShown
+  const o = await post(of(id, "/view"), { view, with: given, again }).catch(nothingKept) as unknown as ViewShown
   return { ...o, display: displayOf(o.display) }
 }
 
@@ -121,7 +127,7 @@ const sendAsk = (o: SendAsk): SendAsk => ({
 })
 
 export const sendFile = async (file: File) =>
-  (await call("POST", `/api/v1/app-files?name=${encodeURIComponent(file.name)}`, file)).token as string
+  (await call("POST", `/api/v1/app-files?name=${encodeURIComponent(file.name)}`, file).catch(nothingKept)).token as string
 
 export async function readAside(): Promise<Aside[]> {
   const o = await get("/api/v1/apps-aside")

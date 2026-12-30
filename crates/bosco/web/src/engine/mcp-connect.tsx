@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { typo } from "../display/values"
 import { testMcp, type McpTool } from "./admin/mcp-api"
-import { reasonOf, storeProposalSecret, EngineError, type ProposalView } from "./api"
+import { MAYBE_DONE, reasonOf, storeProposalSecret, EngineError, type ProposalView } from "./api"
 import { nameOf, usePersonaIds } from "./persona-names"
 import { SecretField } from "./secret-field"
 
@@ -44,7 +44,10 @@ export function McpConnect({ view, reread, pick }: { view: ProposalView; reread:
     try {
       await storeProposalSecret(view.id, value)
     } catch (e) {
-      said((e instanceof EngineError && e.fields[0]?.message) || reasonOf(e))
+      if (e instanceof EngineError && e.unknown) {
+        setNotice({ bad: true, text: MAYBE_DONE })
+        await reread()
+      } else said((e instanceof EngineError && e.fields[0]?.message) || reasonOf(e))
       return false
     }
     await reread()
@@ -61,7 +64,10 @@ export function McpConnect({ view, reread, pick }: { view: ProposalView; reread:
         setTicked(asked.tools.filter((tool) => result.tools.some((t) => t.name === tool)))
         setNotice({ bad: false, text: result.tools.length > 0 ? "Connexion réussie." : "Connexion réussie, mais le serveur ne propose aucun outil." })
       } else said(result.problem)
-    } catch (e) { said(reasonOf(e)) }
+    } catch (e) {
+      if (e instanceof EngineError && e.unknown) setNotice({ bad: true, text: "Pas de réponse de Bosco : réessayez." })
+      else said(reasonOf(e))
+    }
     setBusy(false)
   }
 

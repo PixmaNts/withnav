@@ -308,6 +308,12 @@ const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un in
 export const reasonOf = (e: unknown): string =>
   e instanceof EngineError ? (e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
 
+/** What the page says of a change whose reply was lost: it may have been made, so nothing may say that it was not. */
+export const MAYBE_DONE = "La réponse de Bosco s’est perdue : c’est peut-être déjà fait. Regardez avant de recommencer."
+
+/** `refusal`, which says a change was not made, unless its reply was lost. */
+export const orMaybeDone = (e: unknown, refusal: string) => (e instanceof EngineError && e.unknown ? MAYBE_DONE : refusal)
+
 /** How long each request the first screen waits for may take, before the page goes on without its answer. */
 const FIRST_SCREEN_MS = 8000
 

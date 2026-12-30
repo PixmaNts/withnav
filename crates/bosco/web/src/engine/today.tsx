@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { H2, Observed, Pill, plural } from "../ui"
 import { BACKUP_FAILED } from "./admin/backups"
 import { partHref } from "./admin/settings-parts"
-import { EngineError, finishTask, finishable, listOutages, reasonOf, type EngineOutages, type EngineTask, type ProposalItem } from "./api"
+import { EngineError, finishTask, finishable, listOutages, orMaybeDone, reasonOf, type EngineOutages, type EngineTask, type ProposalItem } from "./api"
 import { OutcomeLine, type Outcome } from "./proposed-definition"
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
@@ -104,7 +104,7 @@ export function EngineToday({ data, reread }: { data: Data; reread: () => void }
         ? { text: `« ${task.title} » a changé depuis la dernière lecture : elle a été relue, vérifiez-la avant de la terminer.`, bad: true }
         : e instanceof EngineError && e.code === "transition_refused"
           ? { text: `« ${task.title} » ne peut plus être terminée d’ici : elle a changé d’état.`, bad: true }
-          : { text: `« ${task.title} » n’a pas pu être terminée : ${reasonOf(e)}.`, bad: true })
+          : { text: orMaybeDone(e, `« ${task.title} » n’a pas pu être terminée : ${reasonOf(e)}.`), bad: true })
     }
     reread()
   }

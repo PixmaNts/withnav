@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input"
 import { AnswerView } from "../display/display"
 import { words } from "../display/values"
 import { H2 } from "../ui"
-import { EngineError, changeKept, reasonOf, refreshKept, removeKept, type KeptDisplay } from "./api"
+import { EngineError, changeKept, orMaybeDone, reasonOf, refreshKept, removeKept, type KeptDisplay } from "./api"
 import { threadHref } from "./chat-route"
 import { refreshKeptList, useKept } from "./kept"
 import { nameOf } from "./persona"
@@ -40,7 +40,7 @@ function KeptAnswer({ kept, page }: { kept: KeptDisplay; page?: boolean }) {
     setError(null)
     try { await act(); setEdit(null) } catch (e) {
       const why = e instanceof EngineError && e.fields.length ? e.fields.map((f) => f.message).join(" ; ") : reasonOf(e)
-      setError(`${what} : ${why}.`)
+      setError(orMaybeDone(e, `${what} : ${why}.`))
     }
     await refreshKeptList()
     setBusy(false)

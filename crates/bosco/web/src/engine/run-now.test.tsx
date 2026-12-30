@@ -22,6 +22,13 @@ describe("Lancer maintenant", () => {
     expect(screen.getByRole("status").textContent).toBe("Lancé.")
   })
 
+  it("says a start whose reply is lost may already be done", async () => {
+    vi.stubGlobal("fetch", async () => { throw new TypeError("network") })
+    render(<RunNow id="veille" onStarted={() => {}} />)
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Lancer maintenant" })) })
+    expect(screen.getByRole("status").textContent).toContain("c’est peut-être déjà fait")
+  })
+
   it("says why it did not start", async () => {
     vi.stubGlobal("fetch", async () => reply(409, { code: "runs_per_day_reached" }))
     render(<RunNow id="veille" onStarted={() => {}} />)

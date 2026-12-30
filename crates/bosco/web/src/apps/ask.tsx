@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { ADD_TASK } from "../display/display"
 import type { Field, Press, With } from "../display/read"
 import { visible, words } from "../display/values"
-import { EngineError, reasonOf } from "../engine/api"
+import { EngineError, MAYBE_DONE, reasonOf } from "../engine/api"
 import { sendFile } from "./client"
 import { Reason } from "./words"
 
@@ -18,6 +18,7 @@ export type Question = { tool: string; label: string; about?: string; /** The li
 /** Why it did not work, always a sentence: « malformed » alone was all the owner read (2026-12-23). */
 export function why(e: unknown): string {
   if (!(e instanceof EngineError)) return e instanceof Error && e.name === "Error" ? e.message : `Bosco n’a pas répondu (${reasonOf(e)}).`
+  if (e.unknown) return MAYBE_DONE
   const said = e.fields.map((f) => f.message).filter(Boolean).join(" ; ")
   if (e.status !== null && e.status >= 400 && e.status < 500) return `Bosco a refusé cette demande (${said || reasonOf(e)}). Rien n’a été fait.`
   return `Bosco n’a pas donné de réponse lisible (${reasonOf(e)}). Regardez ce qu’il en est avant de recommencer.`

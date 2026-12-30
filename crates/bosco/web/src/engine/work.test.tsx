@@ -1336,3 +1336,30 @@ describe("Task dependencies", () => {
     expect(screen.queryByText("Attend : Première")).toBeNull()
   })
 })
+
+describe("finishing a task from Aujourd’hui", () => {
+  it.each([
+    [412, "task_changed", "a changé depuis la dernière lecture"],
+    [409, "transition_refused", "ne peut plus être terminée d’ici"],
+    [404, "not_found", "n’a pas pu être terminée : not_found."],
+  ])("says a refusal %i %s as one", async (status, code, said) => {
+    host((c) => (c.path.endsWith("/done") ? { status, body: { code, errors: [] } } : undefined))
+    await open("aujourdhui")
+    fireEvent.click(await screen.findByRole("button", { name: "Terminer « Payer la cantine »" }))
+    await settle()
+    expect(document.body.textContent).toContain(said)
+  })
+})
+
+it.each([["a cut connection", "cut"], ["a gateway error", "502"]])("on Aujourd’hui, after %s, says a task may already be finished", async (_, how) => {
+  host((c) => {
+    if (!c.path.endsWith("/done")) return undefined
+    if (how === "cut") throw new TypeError("network")
+    return { status: 502 }
+  })
+  await open("aujourdhui")
+  fireEvent.click(await screen.findByRole("button", { name: "Terminer « Payer la cantine »" }))
+  await settle()
+  expect(document.body.textContent).toContain("c’est peut-être déjà fait")
+  expect(document.body.textContent).not.toContain("n’a pas pu")
+})

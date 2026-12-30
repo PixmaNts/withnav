@@ -6,7 +6,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Pill } from "../ui"
-import { EngineError, ackFiring, cancelReminder, createReminder, reasonOf, type EngineFiring, type EngineReminder, type NewReminder, type Party } from "./api"
+import { EngineError, ackFiring, cancelReminder, createReminder, orMaybeDone, reasonOf, type EngineFiring, type EngineReminder, type NewReminder, type Party } from "./api"
 import { visible } from "../display/values"
 import { nameOf } from "./persona"
 import { refreshReminders, useReminders } from "./reminders"
@@ -58,14 +58,14 @@ const originHref = (x: { created_by: Party; conversation?: string }) =>
 /** Marks one firing read; the reminder is left as it is. */
 async function ack(n: EngineFiring): Promise<string | null> {
   try { await ackFiring(n.id); return null } catch (e) {
-    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${reasonOf(e)}.`
+    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : orMaybeDone(e, `Non marqué comme lu : ${reasonOf(e)}.`)
   } finally { void refreshReminders() }
 }
 
 /** Stops one reminder; its firing, if any, stays unread. */
 async function stop(t: { id: string }): Promise<string | null> {
   try { await cancelReminder(t.id); return null } catch (e) {
-    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${reasonOf(e)}.`
+    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : orMaybeDone(e, `Non arrêté : ${reasonOf(e)}.`)
   } finally { void refreshReminders() }
 }
 

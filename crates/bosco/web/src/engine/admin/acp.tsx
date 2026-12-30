@@ -3,7 +3,7 @@ import { ArrowClockwiseIcon, RobotIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Callout, Loading } from "../../ui"
 import { acpRequest, type AcpAgent, type AcpDeclared, type AcpState } from "./acp-api"
-import { type Method } from "../api"
+import { orMaybeDone, type Method } from "../api"
 import { acpRefusal, AgentForm, Argv, FailedTry, LIMITS, triedLine } from "./acp-form"
 import { visible } from "./mcp"
 import { EmptyState, Hint, PageHead, type Notify } from "./parts"
@@ -28,7 +28,7 @@ export function AcpScreen({ notify }: { notify: Notify }) {
   const [busy, setBusy] = useState(false)
 
   const failed = useCallback((e: unknown) => {
-    setError(acpRefusal(e))
+    setError(orMaybeDone(e, acpRefusal(e)))
   }, [])
 
   const load = useCallback(() => {

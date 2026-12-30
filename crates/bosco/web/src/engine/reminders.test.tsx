@@ -282,3 +282,26 @@ describe("a conversation's context", () => {
     expect(context.querySelector("[data-firing-id], [data-reminder-id]")).toBeNull()
   })
 })
+
+describe("a refused gesture on a reminder", () => {
+  it.each([
+    ["aujourdhui", "Marquer comme lu : Arroser les plantes", "/ack", 404, "not_found", "Ce rappel n’existe plus."],
+    ["taches", "Arrêter le rappel : Arroser les plantes", "/cancel", 409, "reminder_not_active", "Ce rappel était déjà terminé ou arrêté."],
+  ])("on %s, « %s » says why", async (screenName, name, end, status, code, said) => {
+    host((c) => (c.path.endsWith(end) ? { status, body: { code, errors: [] } } : undefined))
+    await open(screenName)
+    fireEvent.click((await screen.findAllByRole("button", { name }))[0])
+    await settle()
+    expect(screen.getByRole("alert").textContent).toBe(said)
+  })
+})
+
+it.each([["aujourdhui", "Marquer comme lu : Arroser les plantes", "/ack"], ["taches", "Arrêter le rappel : Arroser les plantes", "/cancel"]])(
+  "on %s, after a lost reply, « %s » says it may be done", async (screenName, name, end) => {
+    host((c) => { if (c.path.endsWith(end)) throw new TypeError("network"); return undefined })
+    await open(screenName)
+    fireEvent.click((await screen.findAllByRole("button", { name }))[0])
+    await settle()
+    expect(screen.getByRole("alert").textContent).toContain("c’est peut-être déjà fait")
+    expect(screen.getByRole("alert").textContent).not.toMatch(/Non /)
+  })

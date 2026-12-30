@@ -38,8 +38,8 @@ diagnostics and user feedback, and hosts the Cognition chat view.
 - **Tabs and sessions:** several conversations run at once as tabs, each with its own agent, model
   and transcript. The session list (**WithNav: Show Sessions**) searches the workspace's
   conversations and filters them: All, Active, Waiting for you, Errors. In a wide view it stays open
-  on the left. Delete a conversation from its context menu or with **WithNav: Delete
-  Conversation…**.
+  on the left, and ☰ hides it. Delete a conversation from its row (the bin, or the Delete key) or
+  with **WithNav: Delete Conversation…**.
 - **Images and MCP Apps:** attach, paste or drop images into the message, at most eight per message.
   Images in the conversation show as thumbnails that open at full size. A tool that comes with an
   MCP App has an **Open App** button, which opens the app in a sandboxed panel beside the chat.
@@ -122,7 +122,6 @@ packages contain neither executable; stale bundled binaries are cleared for ever
 | `withnav.showSessions` | view title bar ("WithNav: Show Sessions") | Show the session list |
 | `withnav.newConversation` | view title bar ("WithNav: New Conversation") | Open a new conversation in a tab |
 | `withnav.deleteConversation` | command palette ("WithNav: Delete Conversation…") | Choose a conversation and delete it |
-| `withnav.deleteSession` | context menu of a session row | Delete that conversation |
 | `withnav.toggleBypassPermissions` | command palette ("WithNav: Toggle Bypass Permissions") | Turn [bypass](https://withnav.dev/docs/permissions.html#bypass) on or off |
 | `withnav.openSettings` | view title bar ("WithNav: Open Settings") | Edit WithNav settings |
 

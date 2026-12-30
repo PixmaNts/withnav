@@ -5,7 +5,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bosco_core::definitions::validator::AGENT_MCP_TOOL_PREFIX;
@@ -15,7 +14,7 @@ use withnav_harness::agent::host::{BoundedCallObserver, CallRecord, HostComposit
 use withnav_harness::session::{
     AloneCall, BoundedTurn, Consent, OneShotError, OneShotTurn, UnattendedRefusal,
 };
-use withnav_harness::tools::{Tool, ToolStatus};
+use withnav_harness::tools::{Tool, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
 use crate::persona_host::{PersonaHost, folder_of, service_composition};
@@ -169,10 +168,9 @@ impl PersonaHost {
         let running = core.running_of(persona).ok_or(OneShotError::Unprepared)?;
         let root: PathBuf = folder_of(&running.root);
         let host = self.gated(&roster, persona, running.served.files);
-        let unknown = Arc::new(AtomicBool::new(false));
         let run = async {
-            let tools = self.step_tools(persona, &request, &unknown).await?;
-            let observer = WorkflowObserver(request.observer.as_ref(), &unknown);
+            let tools = self.step_tools(persona, &request).await?;
+            let observer = WorkflowObserver(request.observer.as_ref());
             let turn = BoundedTurn {
                 turn: OneShotTurn {
                     workspace: &root,
@@ -213,13 +211,11 @@ impl PersonaHost {
         host
     }
 
-    /// The tools an agent step brings beside the harness's own; `unknown` is raised by one whose
-    /// call may have been done with no usable answer.
+    /// The tools an agent step brings beside the harness's own.
     async fn step_tools(
         &self,
         persona: &Persona,
         request: &BoundedAgentRequest,
-        unknown: &Arc<AtomicBool>,
     ) -> Result<Vec<Box<dyn Tool>>, OneShotError> {
         let core = self.core();
         let mut tools = crate::workflow_tools::bounded_tools(
@@ -237,15 +233,8 @@ impl PersonaHost {
             .filter_map(|tool| tool.strip_prefix(AGENT_MCP_TOOL_PREFIX)?.split_once('/'))
         {
             tools.push(
-                crate::persona_tools::agent_step_mcp(
-                    core,
-                    persona,
-                    &request.run_id,
-                    server,
-                    name,
-                    unknown,
-                )
-                .await,
+                crate::persona_tools::agent_step_mcp(core, persona, &request.run_id, server, name)
+                    .await,
             );
         }
         if request.tools.iter().any(|tool| tool == "fetch") {
@@ -265,9 +254,8 @@ impl PersonaHost {
     }
 }
 
-/// Records a step's calls. The flag is raised by a tool of the step whose call may have been done
-/// with no usable answer; the calls of a turn run one after the other.
-struct WorkflowObserver<'a>(&'a dyn AgentCallObserver, &'a AtomicBool);
+/// Records a step's calls.
+struct WorkflowObserver<'a>(&'a dyn AgentCallObserver);
 
 impl BoundedCallObserver for WorkflowObserver<'_> {
     fn may_ask(&self) -> CallRecord<'_> {
@@ -282,16 +270,16 @@ impl BoundedCallObserver for WorkflowObserver<'_> {
         self.0.answer_fault(answer)
     }
 
-    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
-        self.0.dispatched(id, tool)
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str, only_reads: bool) -> CallRecord<'a> {
+        self.0.dispatched(id, tool, only_reads)
     }
 
-    fn settled<'a>(&'a self, id: &'a str, tool: &'a str, status: ToolStatus) -> CallRecord<'a> {
+    fn settled<'a>(&'a self, id: &'a str, tool: &'a str, result: &'a ToolResult) -> CallRecord<'a> {
         self.0.settled(
             id,
             tool,
-            match status {
-                _ if self.1.swap(false, Ordering::SeqCst) => AgentCallOutcome::Unknown,
+            match result.status {
+                _ if result.unanswered => AgentCallOutcome::Unknown,
                 ToolStatus::Ok => AgentCallOutcome::Ok,
                 ToolStatus::Error => AgentCallOutcome::Error,
                 ToolStatus::Denied => AgentCallOutcome::Denied,
@@ -305,11 +293,11 @@ impl BoundedCallObserver for WorkflowObserver<'_> {
 struct Unrecorded;
 
 impl BoundedCallObserver for Unrecorded {
-    fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+    fn dispatched<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> CallRecord<'a> {
         Box::pin(std::future::ready(true))
     }
 
-    fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: ToolStatus) -> CallRecord<'a> {
+    fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: &'a ToolResult) -> CallRecord<'a> {
         Box::pin(std::future::ready(true))
     }
 }

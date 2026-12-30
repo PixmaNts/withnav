@@ -37,8 +37,13 @@ tools answer with plain text, which failed the step after the call had been made
   over, and whatever a step computes from it, marks a task's title and data as outside text, as the
   event's does. It is read from the definition, so it is the same for every run; in doubt it is
   outside. Tasks already created are not changed.
-- **A read may be repeated.** It is recorded as an effect of class `read`: a crash repeats it, and a
-  missing answer is a failure without an incident. MCP calls keep their rule: never sent twice.
+- **A read cut before its answer is made again by itself** (owner, 2026-12-30). Each tool says whether
+  it only reads; for an MCP tool, that is what its server declares (`readOnlyHint: true`). The answer
+  is noted as the call leaves, in a `tool` step, an `agent` step and a task alike. A read cut by the
+  network, a silent server or a stop of Bosco leaves again, three times at most in all; then it
+  is a failure that says no answer came, without an incident. A call that may have acted, and an MCP
+  tool that declares nothing, never leaves again by itself. `EffectClass::may_leave_again` alone
+  decides it.
 - **One public name per right.** `native:<name>` beside `<server>/<tool>`: a server id holds no
   `:`. The rights screen lists, withdraws and names both the same way, and a withdrawn native right
   comes back only by a card that named it.

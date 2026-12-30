@@ -235,6 +235,7 @@ impl Service {
                 point,
                 call_id: None,
                 tool: call.tool,
+                only_reads: admitted.declared().0,
                 args: call.args,
                 target: None,
             });

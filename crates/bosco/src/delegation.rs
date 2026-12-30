@@ -54,6 +54,7 @@ pub(crate) fn install(
         HostEngine::new(host, engine, session),
         PERSONA_DELEGATE,
         Approval::Decided,
+        false,
         schema(),
         Some(refuse),
         None,

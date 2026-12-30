@@ -77,7 +77,8 @@ that shaped it:
    before the deadline does not require the affected workflow to finish draining by it.
 8. **The guard checks every effect at the moment it happens**: caller right, actuator declared by
    the running workflow, no revocation, fixed floor. Effects have sent / failed / unknown outcomes;
-   unknown outcomes are never resent automatically. Deletions are idempotent by end state.
+   unknown outcomes are never resent automatically; a call that only reads may be made again
+   ([0037](0037-workflow-native-tools-and-text.md)). Deletions are idempotent by end state.
 9. **Secrets** are referenced by name; no model sees a value; entered in the web app or through a
    one-time link, always in a paired browser; scoped to one persona, workflow or connector; with a lifetime; the vault key is
    kept outside the database.

@@ -46,6 +46,11 @@ impl PersonaTools for Pages {
             .then(ToolDescription::default)
     }
 
+    /// The native tools, whose server has no name, and no tool of the MCP one.
+    fn only_reads(&self, _persona: &str, server: &str, _name: &str) -> bool {
+        server.is_empty()
+    }
+
     fn perform_text(
         &self,
         _permit: Permit,
@@ -356,7 +361,7 @@ async fn a_refused_unanswered_or_revoked_native_read_fails_without_an_incident()
     }
     assert_eq!(
         text(&engine, EFFECTS),
-        "refused/read:outside,failed/read:the native tool gave no answer in time"
+        "refused/read:outside,failed/read:no answer came to this read"
     );
     assert_eq!(
         text(
@@ -370,7 +375,11 @@ async fn a_refused_unanswered_or_revoked_native_read_fails_without_an_incident()
         .execute_batch_for_test("UPDATE grant_right SET revoked_at=1 WHERE holder_id='n';".into())
         .await;
     assert_eq!(run(&engine, "n", "later").await.0, "failed");
-    assert_eq!(tools.calls(), 2, "the host is not asked after a revocation");
+    assert_eq!(
+        tools.calls(),
+        4,
+        "a silent read is asked three times, and nothing after a revocation"
+    );
 }
 
 // Given a proposal whose first step reads a native tool's text of at most 7 bytes, truncated

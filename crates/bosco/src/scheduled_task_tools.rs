@@ -11,7 +11,7 @@ use withnav_harness::session::StartedSession;
 
 use crate::introspection::HostCell;
 use crate::proposals::{self, scheduled_task};
-use crate::tools::{Failure, HostEngine, Refusal, ok_json, unasked};
+use crate::tools::{Failure, HostEngine, Refusal, ok_json, reading, unasked};
 use withnav_harness::tools::ToolResult;
 
 pub const SCHEDULED_TASK_PROPOSE: &str = "scheduled_task_propose";
@@ -28,7 +28,7 @@ pub(crate) fn install(
 ) {
     let state = HostEngine::new(host, engine, session);
     for tool in [
-        unasked!(
+        reading!(
             state.clone(),
             SCHEDULED_TASKS_READ,
             read_schema(),

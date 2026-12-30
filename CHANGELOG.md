@@ -8,6 +8,10 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: a read cut before its answer (a web page, or an MCP tool its server declares as only
+  reading) is made again by itself, three times at most, in a workflow, a task or a conversation;
+  then it says that no answer came. It no longer stops a workflow with an incident. A call that may
+  have acted is still never sent again by itself.
 - Bosco: the web interface's address that Telegram messages link to is now set in « Configurer
   Telegram » and saved with the channel; « Lien dans Telegram » is gone.
 

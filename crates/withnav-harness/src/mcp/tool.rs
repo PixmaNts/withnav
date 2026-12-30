@@ -985,9 +985,11 @@ impl McpTool {
     }
 
     /// `result` of a request that was sent and got no usable answer.
-    fn unanswered(&self, mut result: ToolResult) -> ToolResult {
-        result.may_have_acted = !self.declared.read_only;
-        result
+    fn unanswered(result: ToolResult) -> ToolResult {
+        ToolResult {
+            unanswered: true,
+            ..result
+        }
     }
 
     /// The tool result for a request that produced no usable response.
@@ -1244,6 +1246,9 @@ fn direct_structured(
 }
 
 impl Tool for McpTool {
+    fn only_reads(&self) -> bool {
+        self.declared.read_only
+    }
     fn name(&self) -> &str {
         &self.wire
     }
@@ -1294,12 +1299,12 @@ impl Tool for McpTool {
                                 result
                             }
                         }
-                        Err(_) => {
-                            self.unanswered(self.error("mcp_tool_error", "invalid MCP tool result"))
-                        }
+                        Err(_) => Self::unanswered(
+                            self.error("mcp_tool_error", "invalid MCP tool result"),
+                        ),
                     },
                     Err(error @ (RequestError::Timeout | RequestError::Disconnected)) => {
-                        self.unanswered(self.failure(error))
+                        Self::unanswered(self.failure(error))
                     }
                     Err(error) => self.failure(error),
                 },

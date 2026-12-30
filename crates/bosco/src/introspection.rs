@@ -27,7 +27,7 @@ use crate::persona_editor::PersonaEditor;
 use crate::persona_host::HostCore;
 use crate::personas::{Header, Persona, Roster};
 use crate::proposals::{self, persona};
-use crate::tools::{Failure, HostSession, no_args, ok_json, unasked};
+use crate::tools::{Failure, HostSession, no_args, ok_json, reading, unasked};
 use withnav_harness::tools::ToolResult;
 
 pub const PERSONAS_LIST: &str = "personas_list";
@@ -46,14 +46,14 @@ pub(crate) type HostCell = Arc<OnceLock<Weak<HostCore>>>;
 pub(crate) fn install(host: &HostCell, session: &StartedSession, actor: &mut AgentActor) {
     let state = HostSession::new(host, session);
     for tool in [
-        unasked!(
+        reading!(
             state.clone(),
             PERSONAS_LIST,
             personas_schema(),
             personas_list,
         ),
-        unasked!(state.clone(), MODELS_LIST, models_schema(), models_list),
-        unasked!(state.clone(), MCP_SERVERS, servers_schema(), mcp_servers),
+        reading!(state.clone(), MODELS_LIST, models_schema(), models_list),
+        reading!(state.clone(), MCP_SERVERS, servers_schema(), mcp_servers),
         unasked!(state, PERSONA_PROPOSE, persona::schema(), persona_propose),
     ] {
         actor.registry.register(tool);

@@ -46,7 +46,9 @@ use withnav_harness::session::{SessionHooks, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::personas::Persona;
-use crate::tools::{Failure, Refusal, decided, no_args, ok_json, parse_named, refusing, unasked};
+use crate::tools::{
+    Failure, Refusal, decided, no_args, ok_json, parse_named, reading, refusing, unasked,
+};
 
 pub const TASKS_READ: &str = "tasks_read";
 pub const WORKFLOWS_READ: &str = "workflows_read";
@@ -449,15 +451,15 @@ macro_rules! engine_tools {
 }
 
 engine_tools! {
-    TASKS_READ => unasked(schema_tasks_read) tasks_read,
-    WORKFLOWS_READ => unasked(schema_workflows_read) workflows_read,
-    RUNS_READ => unasked(schema_runs_read) runs_read,
-    QUESTIONS_READ => unasked(schema_questions_read) questions_read,
+    TASKS_READ => reading(schema_tasks_read) tasks_read,
+    WORKFLOWS_READ => reading(schema_workflows_read) workflows_read,
+    RUNS_READ => reading(schema_runs_read) runs_read,
+    QUESTIONS_READ => reading(schema_questions_read) questions_read,
     TASK_CREATE => refusing(schema_task_create, refuse_task_create) task_create,
     WORKFLOW_PROPOSE => unasked(schema_workflow_propose) workflow_propose,
     WORKFLOW_TEST => refusing(schema_workflow_test, refuse_workflow_test) workflow_test,
     SOURCE_PROPOSE => unasked(schema_source_propose) source_propose,
-    REMINDERS_READ => unasked(schema_reminders_read) reminders_read,
+    REMINDERS_READ => reading(schema_reminders_read) reminders_read,
     REMINDER_CREATE => decided(schema_reminder_create) reminder_create,
     REMINDER_CANCEL => decided(schema_reminder_cancel) reminder_cancel,
     WORKFLOW_START => refusing(schema_workflow_start, refuse_workflow_start) workflow_start,

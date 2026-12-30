@@ -1,26 +1,24 @@
 //! The `tool` step: one call of an outside tool, recorded before it is sent and settled once.
+//! [`Sending`] carries it to its answer.
 
 use super::super::failure::FailureCode;
 use super::course::loop_back;
 use super::ending::Stop;
 use super::reading::evaluate_all;
-use super::step::{Step, StepEnd, lease_left};
-use super::{BOSCO, Driven, run_error};
+use super::sending::{Sending, record};
+use super::step::{Step, StepEnd};
+use super::{BOSCO, Driven};
 use crate::engine::EngineError;
-use crate::guard::Permit;
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::tools::{
-    PersonaTools, TextAnswer as TextReply, ToolAnswer, ToolFailure, ToolRequest, declared_result,
+    TextAnswer as TextReply, ToolAnswer, ToolFailure, ToolRequest, declared_result,
 };
-use crate::run::{END_NODE, RunError};
-use crate::store::effects::{
-    DispatchRefusal, NEEDS_RULE, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
-};
+use crate::run::END_NODE;
+use crate::store::effects::{NEEDS_RULE, TEXT_TRUNCATED, ToolSettlement};
 use crate::store::runs::FinishOutcome;
 use bosco_core::app::WORKFLOW_SERVER;
-use bosco_core::definitions::rights::{self, NATIVE_SERVER};
+use bosco_core::definitions::rights;
 use bosco_core::definitions::workflow::{self as definition, Answer, TextAnswer, Tool};
-use bosco_core::execution::EffectClass;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -47,7 +45,7 @@ const fn unusable(reason: &'static str) -> Unusable {
 }
 
 /// The declared fields of a structured answer.
-fn structured_answer(answer: ToolAnswer, declared: &Value) -> Result<Value, Unusable> {
+pub(super) fn structured_answer(answer: ToolAnswer, declared: &Value) -> Result<Value, Unusable> {
     if answer.is_error {
         return Err(unusable("the tool answered with an error"));
     }
@@ -60,7 +58,7 @@ fn structured_answer(answer: ToolAnswer, declared: &Value) -> Result<Value, Unus
 
 /// The bounded text of an answer, as `declared` keeps it: whole, or cut at a character and
 /// marked `truncated`. The text is outside data and is stored as a string whatever it holds.
-fn text_answer(answer: TextReply, declared: &TextAnswer) -> Result<Value, Unusable> {
+pub(super) fn text_answer(answer: TextReply, declared: &TextAnswer) -> Result<Value, Unusable> {
     if answer.is_error {
         return Err(unusable("the tool answered with an error"));
     }
@@ -88,7 +86,7 @@ fn text_answer(answer: TextReply, declared: &TextAnswer) -> Result<Value, Unusab
 }
 
 /// `outcome` with its answer read by `read`; a call that gave none stays as it is.
-fn read_answer<T>(
+pub(super) fn read_answer<T>(
     outcome: EffectOutcome<T, ToolFailure>,
     read: impl FnOnce(T) -> Result<Value, Unusable>,
 ) -> EffectOutcome<Result<Value, Unusable>, ToolFailure> {
@@ -106,7 +104,7 @@ pub(super) async fn tool_step<'d>(
     tool: &Tool,
     steps: &'d [definition::Step],
     loop_step: Option<&'d definition::Step>,
-    expires_at: i64,
+    expires_at: &mut i64,
 ) -> Result<StepEnd<'d>, EngineError> {
     let Some((next, next_iteration)) = loop_back(
         steps,
@@ -127,115 +125,58 @@ pub(super) async fn tool_step<'d>(
     call_tool(step, call, expires_at, sites).await
 }
 
-/// Run one tool step: evaluate its arguments, record the call as dispatching under the run's
-/// claim and the version's right (the permit), call the host outside any transaction within
-/// the run's allowance and the claim's lease, then record what it came to, once.
+/// Run one tool step: evaluate its arguments, call the tool, then record what it came to, once.
 ///
 /// A usable answer is committed with the run's next position. Without one the run fails at the
 /// step: as `Revoked` when the call was withheld (the version's right, the persona's grant or a
-/// permission rule), `OutsideServiceUnavailable` when the tool could not be reached (both leave
-/// the workflow's failure streak alone), and `Failed` otherwise (an argument, an error answer, an
-/// answer without the declared result), under a code when the answer's text is not one the step
-/// declared. When the outcome is unknown the run is stopped with an incident and the call is
-/// never resent. `sites` are those the run's definition writes for its `fetch` steps.
+/// permission rule), `OutsideServiceUnavailable` when the tool could not be reached or a read got
+/// no answer (both leave the workflow's failure streak alone), and `Failed` otherwise (an
+/// argument, an error answer, an answer without the declared result), under a code when the
+/// answer's text is not one the step declared. When a call that may have acted got no answer the
+/// run is stopped with an incident. `sites` are those the run's definition writes for its `fetch`
+/// steps.
 async fn call_tool<'d>(
     step: &Step<'_, 'd>,
     call: ToolCall<'_>,
-    expires_at: i64,
+    expires_at: &mut i64,
     sites: BTreeSet<String>,
 ) -> Result<StepEnd<'d>, EngineError> {
-    let refuse = |outcome: FinishOutcome, reason: &str| {
-        tracing::warn!(
-            run_id = step.token.run_id(),
-            step = %step.at.next_node,
-            reason,
-            "the tool step fails before any call"
-        );
-        Ok(StepEnd::ended(outcome))
-    };
     let Some(tools) = step.ports.tools.as_deref() else {
-        return refuse(
+        return Ok(refused(
+            step,
             FinishOutcome::OutsideServiceUnavailable,
             "the host gave no tools",
-        );
+        ));
     };
     let Some(arguments) = evaluate_all(&call.tool.arguments, &step.reading.env()) else {
-        return refuse(FinishOutcome::Failed, "an argument does not evaluate");
+        let why = "an argument does not evaluate";
+        return Ok(refused(step, FinishOutcome::Failed, why));
     };
     if let Some(reason) = tools.unfit(&call.tool.declared) {
         return Ok(StepEnd::unfit(reason, step.started));
     }
-    let budget = step
-        .at
-        .remaining_ms
-        .min(lease_left(expires_at, step.now()?));
-    let Some(budget) = u64::try_from(budget).ok().filter(|ms| *ms > 0) else {
-        return refuse(
-            FinishOutcome::Failed,
-            "no time is left in the run's allowance or the claim's lease",
-        );
+    let sending = Sending {
+        tools,
+        tool: call.tool,
+        request: ToolRequest {
+            persona: step.origin.persona.to_owned(),
+            requester: step.token.run_id().to_owned(),
+            server: call.tool.server.clone(),
+            name: call.tool.name.clone(),
+            step: is_app(call.tool).then(|| call.tool.declared.clone()),
+            arguments,
+            sites,
+            timeout: Duration::ZERO,
+        },
+        started: step.clock.monotonic_now(),
     };
-
-    let dispatch = dispatch(step, call.tool);
-    let effect_id = dispatch.effect_id.clone();
-    let permit = match step
-        .store
-        .begin_tool_effect(dispatch, step.clock.clone())
-        .await
-    {
-        Ok(Ok(permit)) => permit,
-        Ok(Err(DispatchRefusal::Cancelled)) => {
-            return refuse(FinishOutcome::Cancelled, "the owner cancelled the run");
-        }
-        // Said by the transaction that would have recorded the call, after every other refusal.
-        Ok(Err(DispatchRefusal::PersonaPaused)) => {
-            return Ok(StepEnd::held());
-        }
-        Ok(Err(DispatchRefusal::Withdrawn(reason))) => {
-            return refuse(FinishOutcome::Revoked, reason);
-        }
-        Ok(Err(DispatchRefusal::Attempted)) => {
-            return refuse(
-                FinishOutcome::Failed,
-                "this step's call was already attempted",
-            );
-        }
-        Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
-        Err(error) => return Err(run_error(error)),
+    let outcome = match sending.outcome(step, expires_at).await? {
+        Ok(outcome) => outcome,
+        Err(end) => return Ok(end),
     };
-
-    let request = ToolRequest {
-        persona: step.origin.persona.to_owned(),
-        requester: step.token.run_id().to_owned(),
-        server: call.tool.server.clone(),
-        name: call.tool.name.clone(),
-        step: (Destination::of(call.tool) == Destination::App).then(|| call.tool.declared.clone()),
-        arguments,
-        sites,
-        timeout: Duration::from_millis(budget),
-    };
-    let started = step.clock.monotonic_now();
-    let outcome = send(tools, permit, request, call.tool).await;
-    let elapsed = step
-        .clock
-        .monotonic_now()
-        .checked_duration_since(started)
-        .unwrap_or_default();
-
-    let (settlement, end) = settle(step, call, outcome, elapsed);
-    match step
-        .store
-        .settle_tool(
-            step.token.clone(),
-            effect_id,
-            settlement,
-            step.clock.clone(),
-        )
-        .await
-    {
-        Ok(()) => {}
-        Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
-        Err(error) => return Err(run_error(error)),
+    let (settlement, end) = settle(step, call, outcome, sending.elapsed(step));
+    if !record(step, settlement).await? {
+        return Ok(StepEnd::left(Driven::Lost));
     }
     // An app that no longer fits its step is said in the run's path alone.
     let unusable = match &end {
@@ -253,81 +194,28 @@ async fn call_tool<'d>(
     Ok(end)
 }
 
-/// Where a call goes, which says what it may have done when no answer comes back.
-#[derive(Clone, Copy, PartialEq)]
-enum Destination {
-    /// A tool of Bosco's own; those a step may call only read.
-    Native,
-    /// An app, which runs on this machine and keeps a write once under its effect's name.
-    App,
-    /// An MCP server, outside.
-    Server,
+/// The end of a step whose call does not leave, saying why in the log.
+pub(super) fn refused<'d>(
+    step: &Step<'_, 'd>,
+    outcome: FinishOutcome,
+    reason: &str,
+) -> StepEnd<'d> {
+    tracing::warn!(
+        run_id = step.token.run_id(),
+        step = %step.at.next_node,
+        reason,
+        "the tool step fails before its call"
+    );
+    StepEnd::ended(outcome)
 }
 
-impl Destination {
-    fn of(tool: &Tool) -> Self {
-        match tool.server.as_str() {
-            NATIVE_SERVER => Self::Native,
-            server if server.starts_with(WORKFLOW_SERVER) => Self::App,
-            _ => Self::Server,
-        }
-    }
-}
-
-/// What is recorded of the call before it is sent.
-fn dispatch(step: &Step<'_, '_>, tool: &Tool) -> ToolDispatch {
-    let destination = Destination::of(tool);
-    let at = step.at;
-    ToolDispatch {
-        class: match destination {
-            Destination::Native => EffectClass::Read,
-            Destination::App if tool.access.as_deref() == Some("read") => EffectClass::Read,
-            Destination::App => EffectClass::Idempotent,
-            Destination::Server => EffectClass::NonIdempotent,
-        },
-        token: step.token.clone(),
-        effect_id: crate::ids::tool_effect(step.token.run_id(), &at.next_node, at.iteration),
-        node_id: at.next_node.clone(),
-        iteration: at.iteration,
-        tool: match destination {
-            Destination::Native => ToolTarget::Native(tool.name.clone()),
-            Destination::App | Destination::Server => {
-                ToolTarget::Mcp(format!("{}/{}", tool.server, tool.name))
-            }
-        },
-    }
+/// Whether the tool is one of an app, which runs on this machine.
+pub(super) fn is_app(tool: &Tool) -> bool {
+    tool.server.starts_with(WORKFLOW_SERVER)
 }
 
 /// What came of a call: its answer, usable or not, or why there is none.
-type Outcome = EffectOutcome<Result<Value, Unusable>, ToolFailure>;
-
-/// Send the call once and read its answer as the step declares it.
-async fn send(
-    tools: &dyn PersonaTools,
-    permit: Permit,
-    request: ToolRequest,
-    tool: &Tool,
-) -> Outcome {
-    // The host gives up at the request's timeout; this bound only covers a host that does not.
-    let bound = request.timeout + Duration::from_secs(1);
-    match &tool.answer {
-        Answer::Text(declared) => read_answer(
-            tokio::time::timeout(bound, tools.perform_text(permit, request))
-                .await
-                .unwrap_or(EffectOutcome::InDoubt),
-            |answer| text_answer(answer, declared),
-        ),
-        Answer::Fields(_) => read_answer(
-            tokio::time::timeout(
-                bound,
-                crate::steps::actions::execute_tool(tools, permit, request),
-            )
-            .await
-            .unwrap_or(EffectOutcome::InDoubt),
-            |answer| structured_answer(answer, &tool.declared["result"]),
-        ),
-    }
-}
+pub(super) type Outcome = EffectOutcome<Result<Value, Unusable>, ToolFailure>;
 
 /// What is recorded of `outcome`, and what the step comes to once it is.
 fn settle<'d>(
@@ -381,25 +269,18 @@ fn settle<'d>(
             Settled::Failed(format!("the server rejected the call (JSON-RPC {code})")),
             Failed,
         ),
-        EffectOutcome::InDoubt => match Destination::of(call.tool) {
-            // It only reads: without an answer nothing is in doubt.
-            Destination::Native => (
-                Settled::Failed("the native tool gave no answer in time".into()),
-                OutsideServiceUnavailable,
-            ),
-            // Nothing left Bosco, and the step is never resent: nothing to ask the owner about.
-            Destination::App => (
-                Settled::Failed("the app gave no answer in time".into()),
-                Failed,
-            ),
-            Destination::Server => {
-                let settlement = Settled::Unknown {
-                    reason: "MCP tool call outcome unknown; it is never sent again".into(),
-                    bosco: BOSCO.into(),
-                };
-                return (settlement, StepEnd::Stop(Stop::EndedByCall));
-            }
-        },
+        // The app runs here and keeps a write once: nothing to ask the owner about.
+        EffectOutcome::InDoubt if is_app(call.tool) => (
+            Settled::Failed("the app gave no answer in time".into()),
+            Failed,
+        ),
+        EffectOutcome::InDoubt => {
+            let settlement = Settled::Unknown {
+                reason: "MCP tool call outcome unknown; it is never sent again".into(),
+                bosco: BOSCO.into(),
+            };
+            return (settlement, StepEnd::Stop(Stop::EndedByCall));
+        }
     };
     (settlement, StepEnd::ended(outcome))
 }

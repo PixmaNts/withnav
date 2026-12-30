@@ -98,7 +98,7 @@ sequenceDiagram
 - **Commit 1** happens immediately before the call. A right withdrawn before it refuses the call; one
   withdrawn after it does not undo the call.
 - **Commit 2** is one transaction, so a crash can never leave "sent" without the step's result.
-- A **timeout is a doubt, not a failure**: the tool may have acted.
+- A **timeout is a doubt, not a failure**: the tool may have acted, unless it only reads.
 
 ### 6.2 Doubt at restart
 
@@ -107,10 +107,12 @@ never sent again.**
 
 | Class | Which calls | On doubt |
 | --- | --- | --- |
-| `read` | native reading tools (`read`, `grep`, `glob`, `fetch`) | called again |
-| `non_idempotent` | every MCP call | outcome `unknown`: the run stops, one incident is recorded, the owner decides |
+| `read` | native reading tools (`read`, `grep`, `glob`, `fetch`), an MCP tool its server declares as only reading (`readOnlyHint`) | called again, three times at most in all; then the step fails, without an incident |
+| `non_idempotent` | every other MCP call | outcome `unknown`: the run stops, one incident is recorded, the owner decides |
 
-A third class, `idempotent`, is an app's write kept once under the call's name: it is called again.
+A third class, `idempotent`, is an app's write kept once under the call's name: it is called again
+after a restart. `EffectClass::may_leave_again` (`bosco-core`, `execution.rs`) is the one place that
+decides; the tool says whether it only reads, and the class is noted as the call leaves.
 
 Bosco's own Telegram messages are not effects of a run: the channel sends a notice at most once, and
 may send a permission or ask card again when it cannot tell whether the card arrived.
@@ -120,7 +122,7 @@ may send a permission or ask card again when it cannot tell whether the card arr
 - A step interrupted before commit 1 runs again.
 - A model or decision step whose result was committed is not asked again.
 - An interrupted `agent` step starts again only if none of its tool calls may have acted. Otherwise the
-  run ends with an unknown outcome.
+  run ends with an unknown outcome. Cut three times during a read, it fails without an incident.
 
 ### 6.4 The `agent` step
 

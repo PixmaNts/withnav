@@ -99,6 +99,9 @@ pub struct GateQuery<'a> {
     /// The provider's call id; `None` for a Captain's skill selection, which has no call yet.
     pub call_id: Option<&'a str>,
     pub tool: &'a str,
+    /// The tool says that its calls change nothing ([`crate::tools::Tool::only_reads`]); false
+    /// while there is no call yet.
+    pub only_reads: bool,
     pub args: &'a serde_json::Value,
     /// The canonical target a file tool (`read`, `write`, `edit`) or a search (`grep`, `glob`)
     /// is bound to before its decision: the same at [`GatePoint::Admission`],
@@ -198,6 +201,13 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// How long to wait before a call left without an answer
+    /// ([`crate::tools::ToolResult::unanswered`]) leaves again by itself, having left `sent` times;
+    /// `None`: it does not, and the model reads that no answer came.
+    fn leaves_again(&self, _only_reads: bool, _sent: u32) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Observes a tool result before the runtime publishes it. A result can
     /// represent a refusal or cancellation, not necessarily a dispatched call.
     fn tool_finished(&self, _session: &str, _call_id: &str, _result: &crate::tools::ToolResult) {}
@@ -227,12 +237,13 @@ pub trait BoundedCallObserver: Send + Sync {
         None
     }
 
-    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
+    /// `only_reads` is what the tool says of itself ([`crate::tools::Tool::only_reads`]).
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str, only_reads: bool) -> CallRecord<'a>;
     fn settled<'a>(
         &'a self,
         id: &'a str,
         tool: &'a str,
-        status: crate::tools::ToolStatus,
+        result: &'a crate::tools::ToolResult,
     ) -> CallRecord<'a>;
 }
 

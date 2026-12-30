@@ -136,7 +136,7 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 
 - Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string`, a list `{"type":"array","items":<field>}` or an object `{"type":"object","properties":{...},"required":[...]}` (at most 3 nested lists or objects; a property outside `required` reads as optional and must be guarded with `is_set`), and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Only what you declare is kept: other properties of the reply are dropped at every depth, so declare only what later steps need. Use `query.matched` in a later condition. Text-only replies are not structured results: see **Keep a tool's answer as text**.
 - Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The proposal lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
-- A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
+- A refusal sends nothing. A missing or invalid result fails the step even if the server acted. A tool its server declares read-only that gives no answer is called again by itself, three times at most; then the step fails without an incident. For any other tool the outcome is unknown: check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
 
 ## Read or write in one of his apps
 
@@ -203,8 +203,8 @@ property. One loop per workflow.
   to 20 calls to the tool and 20 billed decisions. Say so to the owner before proposing; the
   proposal says it too. An `ask` waits for the owner on one question per element, in order.
 - A tool call in a body is one effect per element, under the same rights and rules as outside a
-  loop. A call whose outcome is unknown is never sent again: the run stops there with an
-  incident, and the remaining elements are not processed.
+  loop. A call that may have acted and whose outcome is unknown is never sent again: the run stops
+  there with an incident, and the remaining elements are not processed.
 
 « Pour chaque article de ma note, vérifie le stock, nettoie l'intitulé et crée une tâche s'il est
 disponible »:

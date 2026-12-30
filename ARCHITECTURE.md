@@ -1071,7 +1071,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at
   each call, a written `deny` or `ask` rule refuses (in the bounded turn, as for its native tools), and the
   refusal is a result the model reads. The call goes through `Service::call_alone`, recorded like any call
-  of the step, so an interrupted one is never repeated.
+  of the step with what the tool says of itself (`Tool::only_reads`).
+- May a call left without an answer leave again? `EffectClass::may_leave_again` (`bosco-core`,
+  `execution.rs`) alone decides. The `tool` step's `workers/drive/sending.rs` asks it, and so do the
+  host's gates for every call of a turn (`ToolGate::leaves_again`; nav has no gate and never sends again).
 - A start by hand (`store/hand_start.rs`) is an event of the workflow's own clock under an id no occurrence
   has, so the schedule neither counts it nor moves; its limits are checked in the admission's transaction.
 - A persona step's `result` is read by `workers/answer.rs`; the turn asks again through the call observer.

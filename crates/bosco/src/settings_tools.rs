@@ -15,7 +15,7 @@ use withnav_harness::session::StartedSession;
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
 use crate::proposals::{self, setting};
-use crate::tools::{Failure, HostSession, ok_json, unasked};
+use crate::tools::{Failure, HostSession, ok_json, reading, unasked};
 use withnav_harness::tools::ToolResult;
 
 pub const SETTINGS_READ: &str = "settings_read";
@@ -27,7 +27,7 @@ pub const TOOLS: [&str; 2] = [SETTINGS_READ, SETTINGS_PROPOSE];
 pub(crate) fn install(host: &HostCell, session: &StartedSession, actor: &mut AgentActor) {
     let state = HostSession::new(host, session);
     for tool in [
-        unasked!(state.clone(), SETTINGS_READ, read_schema(), read_tool),
+        reading!(state.clone(), SETTINGS_READ, read_schema(), read_tool),
         unasked!(state, SETTINGS_PROPOSE, propose_schema(), propose_tool),
     ] {
         actor.registry.register(tool);

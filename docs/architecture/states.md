@@ -71,12 +71,14 @@ stateDiagram-v2
     dispatching --> failed : definite failure, or a read in a restored home
     dispatching --> refused : refused
     dispatching --> unknown : outcome unknown
-    dispatching --> intent : recovery of a read or idempotent call
+    dispatching --> intent : a read without an answer, or recovery of a read or idempotent call
     intent --> dispatching : sent again
+    intent --> failed : a read already sent three times
 ```
 
 Recovery uses the class stored with the effect (`Store::reclaim_expired`): a read or idempotent call
-is sent again, a non-idempotent one ends `unknown` with an incident.
+is sent again, a non-idempotent one ends `unknown` with an incident. `attempt` counts the times a call
+left again, across restarts: a read leaves three times at most.
 
 ## Card (authorization request) — `store/cards/`
 

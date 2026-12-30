@@ -356,11 +356,16 @@ mod tests {
     struct Settled(Mutex<Vec<ToolStatus>>);
 
     impl BoundedCallObserver for Settled {
-        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> CallRecord<'a> {
             Box::pin(std::future::ready(true))
         }
-        fn settled<'a>(&'a self, _: &'a str, _: &'a str, status: ToolStatus) -> CallRecord<'a> {
-            self.0.lock().unwrap().push(status);
+        fn settled<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            result: &'a crate::tools::ToolResult,
+        ) -> CallRecord<'a> {
+            self.0.lock().unwrap().push(result.status);
             Box::pin(std::future::ready(true))
         }
     }

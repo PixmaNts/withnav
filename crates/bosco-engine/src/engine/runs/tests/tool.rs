@@ -18,6 +18,10 @@ struct Catalogue {
     requests: Mutex<Vec<ToolRequest>>,
     sent: Mutex<usize>,
     clock: Option<ControlledClock>,
+    /// The server declares that its tools only read.
+    only_reads: bool,
+    /// How many of the first calls sent get no answer.
+    cut: usize,
 }
 
 impl Actuator for Catalogue {
@@ -50,7 +54,14 @@ impl Actuator for Catalogue {
                     "the MCP server is not connected".into(),
                 ));
             }
-            *self.sent.lock().unwrap() += 1;
+            let sent = {
+                let mut sent = self.sent.lock().unwrap();
+                *sent += 1;
+                *sent
+            };
+            if sent <= self.cut {
+                return EffectOutcome::InDoubt;
+            }
             let structured = if is_search {
                 json!({"offers": [
                     {"title": "lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
@@ -104,6 +115,10 @@ impl PersonaTools for Catalogue {
                     })
                 }),
             })
+    }
+
+    fn only_reads(&self, _persona: &str, _server: &str, _name: &str) -> bool {
+        self.only_reads
     }
 }
 
@@ -203,6 +218,9 @@ fn loop_stock_step(id: &str) -> Value {
         "arguments": {"item": "item"},
         "result": {"in_stock": {"type": "boolean"}, "label": {"type": "string"}}}})
 }
+
+/// How many calls of unknown outcome the owner was told about.
+const INCIDENTS: &str = "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'";
 
 /// Each recorded call as `node:iteration:state`, in the order they were recorded.
 fn effects(engine: &Engine) -> String {
@@ -590,6 +608,90 @@ async fn an_uncertain_call_is_never_sent_again() {
         "incident"
     );
     assert_eq!(tools.items(), ["doubt"], "no call was sent again");
+}
+
+// Given the catalogue workflow, whose server declares that its tool only reads, or does not
+// When the network cuts its first call, its first two, or every one
+// Then a declared read is sent again by itself, three times at most, and then the run fails saying
+//   the service is unavailable; the other call is sent once and its run stops; only that one
+//   opens an incident
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_declared_read_that_is_cut_leaves_again_and_three_times_at_most() {
+    let unavailable = Some("outside_service_unavailable");
+    for (only_reads, cut, sent, state, cause, effect, incidents) in [
+        (true, 1, 2, "succeeded", None, "sent/read", "0"),
+        (true, 2, 3, "succeeded", None, "sent/read", "0"),
+        (true, 9, 3, "failed", unavailable, "failed/read", "0"),
+        (false, 1, 1, "stopped", None, "unknown/non_idempotent", "1"),
+    ] {
+        let (_dir, _clock, engine) = fresh();
+        let tools = Arc::new(Catalogue {
+            only_reads,
+            cut,
+            ..Catalogue::default()
+        });
+        engine.set_tools(tools.clone());
+        propose(&engine, &stock_workflow("stock"), true).await;
+        let note = engine.run_owner_note("stock", "R-1", "lampe", None).await;
+        let run = started(note.unwrap());
+        engine.drain_runs().await.unwrap();
+        let case = format!("only reads: {only_reads}, cut: {cut}");
+        assert_eq!(run.state.as_deref(), Some(state), "{case}");
+        let failure = engine.run(&run.run_id).unwrap().unwrap().item.failure_cause;
+        assert_eq!(failure.as_deref(), cause, "{case}");
+        assert_eq!(tools.sent(), sent, "{case}");
+        assert_eq!(
+            text(&engine, "SELECT state || '/' || effect_class FROM effect"),
+            effect,
+            "{case}"
+        );
+        assert_eq!(text(&engine, INCIDENTS), incidents, "{case}");
+    }
+}
+
+// Given a declared read noted by a Bosco that stopped before its answer, as its first or its
+//   third sending
+// When Bosco starts again
+// Then the first is sent once more and its run succeeds; the third is not, and its run fails saying
+//   the service is unavailable, without an incident
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_cut_by_a_stop_counts_the_times_it_was_sent_before() {
+    for (attempt, sent, state, effect) in
+        [(0, 1, "succeeded", "sent/1"), (2, 0, "failed", "failed/2")]
+    {
+        let (dir, clock, engine) = fresh();
+        let tools = Arc::new(Catalogue {
+            only_reads: true,
+            ..Catalogue::default()
+        });
+        engine.set_tools(tools.clone());
+        propose(&engine, &stock_workflow("stock"), true).await;
+        admit(&engine, "stock", "R-1", "lampe").await;
+        engine
+            .drain_stopping(&|_, step| step != "stock")
+            .await
+            .unwrap();
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
+                   SELECT 'tool:' || id || ':stock:0', id, 'stock', 0, {attempt}, 'read', 'dispatching'
+                   FROM run WHERE state='running';"
+            ))
+            .await;
+        engine.close();
+        let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+        engine.set_tools(tools.clone());
+        engine.drain_at_startup().await.unwrap();
+        let run = engine.runs(&RunQuery::default()).unwrap().items.remove(0);
+        assert_eq!(run.state, state);
+        assert_eq!(tools.sent(), sent);
+        assert_eq!(
+            text(&engine, "SELECT state || '/' || attempt FROM effect"),
+            effect
+        );
+        assert_eq!(text(&engine, INCIDENTS), "0");
+    }
 }
 
 // Given the approved catalogue workflow

@@ -16,8 +16,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bosco_core::confinement;
+use bosco_core::execution::{Cut, EffectClass, PAUSE_BEFORE_AGAIN};
 use withnav_harness::agent::host::{
     Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, SuppliedRequest, ToolCeiling,
     ToolGate,
@@ -289,6 +291,13 @@ impl Confinement {
     }
 }
 
+/// [`ToolGate::leaves_again`] of every gate of Bosco: [`EffectClass::may_leave_again`] decides.
+fn pause_before_again(only_reads: bool, sent: u32) -> Option<Duration> {
+    EffectClass::of_tool(only_reads)
+        .may_leave_again(Cut::Silence, sent)
+        .then_some(PAUSE_BEFORE_AGAIN)
+}
+
 /// A workflow's approved step is its grant, but not permission to escape its file root.
 #[derive(Debug)]
 pub(crate) struct WorkflowGate(pub Arc<Confinement>);
@@ -313,6 +322,10 @@ impl ToolGate for WorkflowGate {
         refusal: &Refusal,
     ) -> Option<String> {
         Some(words(&refusal.by).0)
+    }
+
+    fn leaves_again(&self, only_reads: bool, sent: u32) -> Option<Duration> {
+        pause_before_again(only_reads, sent)
     }
 }
 
@@ -433,6 +446,10 @@ impl ToolGate for GrantGate {
              the job, start your final answer with « {CANNOT_GO_ON} : ».",
             accepted(&refusal.by)
         ))
+    }
+
+    fn leaves_again(&self, only_reads: bool, sent: u32) -> Option<Duration> {
+        pause_before_again(only_reads, sent)
     }
 
     fn closed(&self, session: &str) -> bool {
@@ -658,6 +675,7 @@ mod tests {
             point: GatePoint::Dispatch,
             call_id: Some("c"),
             tool,
+            only_reads: false,
             args: &serde_json::json!({}),
             target: None,
         })
@@ -699,6 +717,7 @@ mod tests {
             point: GatePoint::Dispatch,
             call_id: Some("c"),
             tool: "bash",
+            only_reads: false,
             args: &serde_json::json!({ "command": command }),
             target: None,
         });
@@ -919,6 +938,7 @@ mod tests {
                 session,
                 call_id: Some(id),
                 tool,
+                only_reads: matches!(tool, "read" | "fetch"),
                 agent: None,
                 point: GatePoint::Dispatch,
                 args: &args,
@@ -981,7 +1001,7 @@ mod tests {
                     Some("ok".into())
                 ),
                 ("c".into(), "read".into(), true, Some("not_started".into())),
-                ("a".into(), "fetch".into(), false, Some("ok".into())),
+                ("a".into(), "fetch".into(), true, Some("ok".into())),
                 ("a".into(), "task".into(), false, Some("interrupted".into())),
             ]
         );
@@ -1022,6 +1042,7 @@ mod tests {
             point,
             call_id: Some("c"),
             tool,
+            only_reads: false,
             args: &args,
             target: target.as_deref(),
         })
@@ -1190,6 +1211,7 @@ mod tests {
                         point,
                         call_id: None,
                         tool,
+                        only_reads: false,
                         args: &json!({"command": "true", "url": "http://127.0.0.1/"}),
                         target: None,
                     })
@@ -1210,6 +1232,7 @@ mod tests {
             point: GatePoint::Dispatch,
             call_id: None,
             tool: "bash",
+            only_reads: false,
             args: &json!({"command": "true"}),
             target: None,
         })));
@@ -1309,6 +1332,7 @@ mod tests {
                 point: GatePoint::Dispatch,
                 call_id: Some("c"),
                 tool,
+                only_reads: false,
                 args: &json!({}),
                 target: None,
             })
@@ -1354,6 +1378,7 @@ mod tests {
                 point,
                 call_id: Some("noted-id"),
                 tool,
+                only_reads: false,
                 args: &json!({}),
                 target: None,
             })
@@ -1396,6 +1421,7 @@ mod tests {
                     point: GatePoint::Dispatch,
                     call_id: Some("call"),
                     tool,
+                    only_reads: false,
                     args: &json!({}),
                     target: None,
                 })

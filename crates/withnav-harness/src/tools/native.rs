@@ -31,6 +31,10 @@ where
 pub struct ReadTool;
 
 impl Tool for ReadTool {
+    fn only_reads(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "read"
     }
@@ -380,6 +384,10 @@ impl Tool for EditTool {
 pub struct GrepTool;
 
 impl Tool for GrepTool {
+    fn only_reads(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "grep"
     }

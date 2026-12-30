@@ -1995,6 +1995,37 @@ fn bounded_refusal(code: &str) -> AgentError {
     })
 }
 
+/// Runs `call`, and again while it gets no answer, the host lets it leave again and still admits it.
+async fn run_until_answered(
+    actor: &AgentActor,
+    call: &ToolCall,
+    destination: Option<&Path>,
+    cx: &crate::tools::ToolContext,
+) -> Result<ToolResult, crate::error::ToolError> {
+    let only_reads = actor.only_reads(&call.name);
+    let mut sent = 0;
+    loop {
+        let cancel = actor.cancel.child_token();
+        let result = actor
+            .registry
+            .dispatch(&call.name, call.args.clone(), cancel, cx)
+            .await?;
+        sent += 1;
+        let again = actor.host.gate.as_ref().filter(|_| result.unanswered);
+        let Some(pause) = again.and_then(|gate| gate.leaves_again(only_reads, sent)) else {
+            return Ok(result);
+        };
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {}
+            () = actor.cancel.cancelled() => return Ok(result),
+        }
+        // The tool may have been withdrawn meanwhile. The call is already noted as leaving.
+        if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, destination) {
+            return Ok(ToolResult::error("tool_error", message));
+        }
+    }
+}
+
 async fn execute_call_observed(
     actor: &AgentActor,
     call: &ToolCall,
@@ -2025,12 +2056,12 @@ async fn execute_call_observed(
         Some(message) => Ok(ToolResult::error("tool_error", message)),
         None => {
             if let Some(observer) = observer {
-                if !observer.dispatched(&call.id, &call.name).await {
+                let only_reads = actor.only_reads(&call.name);
+                if !observer.dispatched(&call.id, &call.name, only_reads).await {
                     return Err(bounded_refusal("bounded_call_not_recorded"));
                 }
                 recorded = true;
             }
-            let args = call.args.clone();
             let mut cx = actor.tool_context.clone();
             if actor.yolo {
                 // No root confinement either: yolo is the Captain's word for the whole machine.
@@ -2046,10 +2077,7 @@ async fn execute_call_observed(
                 destination: destination.to_path_buf(),
                 yolo: actor.yolo,
             });
-            actor
-                .registry
-                .dispatch(&call.name, args, actor.cancel.child_token(), &cx)
-                .await
+            run_until_answered(actor, call, destination, &cx).await
         }
     };
     let mut result = match dispatched {
@@ -2057,7 +2085,7 @@ async fn execute_call_observed(
         Err(e) => ToolResult::error("tool_error", e.to_string()),
     };
     if let Some(observer) = observer.filter(|_| recorded)
-        && !observer.settled(&call.id, &call.name, result.status).await
+        && !observer.settled(&call.id, &call.name, &result).await
     {
         return Err(bounded_refusal("bounded_call_not_recorded"));
     }

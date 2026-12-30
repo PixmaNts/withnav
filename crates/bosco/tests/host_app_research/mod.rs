@@ -520,23 +520,24 @@ fn outcomes(w: &Watch) -> Vec<String> {
         .unwrap()
 }
 
-// Given a tool that may act, and one that only reads
-// When the server does what is asked and no answer comes back, and the model asks the same again
-// Then the outcome is recorded unknown; the first is not sent again, the second is, and the turn
-//   goes on with everything else
+// Given a tool that may act, and one its server declares as only reading
+// When the server does what is asked and no answer comes back, once or every time
+// Then the first is sent once, even when the model asks the same again; the second leaves again by
+//   itself until it is answered, three times at most; the turn goes on, and nothing asks the
+//   owner to check
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unknown_outcome_is_not_repeated_unless_the_tool_only_reads() {
+async fn a_call_left_without_an_answer_leaves_again_only_when_it_reads() {
     let mut w = Watch::new().await;
     let reads = "mcp:searxng/searxng_status";
     w.install(&research(&[SEARCH, reads], "budget")).await;
-    let status = || ("mcp__searxng__searxng_status", json!({"text": "drop"}));
+    let status = |text: &str| ("mcp__searxng__searxng_status", json!({ "text": text }));
     w.searches(
         vec![
             search("drop"),
             search("drop"),
             search("lamp"),
-            status(),
-            status(),
+            status("drop once"),
+            status("drop"),
         ],
         &["Fini"],
     );
@@ -548,6 +549,9 @@ async fn an_unknown_outcome_is_not_repeated_unless_the_tool_only_reads() {
             "searxng_web_search",
             "searxng_web_search",
             "searxng_status",
+            "searxng_status",
+            "searxng_status",
+            "searxng_status",
             "searxng_status"
         ]
     );
@@ -555,10 +559,208 @@ async fn an_unknown_outcome_is_not_repeated_unless_the_tool_only_reads() {
     assert!(heard[0].contains("may have been done"), "{heard:?}");
     assert!(heard[0].contains("do not repeat"), "{heard:?}");
     assert!(heard[1].contains("do not repeat"), "{heard:?}");
-    assert_eq!(
-        outcomes(&w),
-        ["unknown", "error", "ok", "unknown", "unknown"]
+    assert!(
+        heard[3].contains("drop once") && heard[4].contains("no answer came"),
+        "{heard:?}"
     );
+    assert_eq!(outcomes(&w), ["unknown", "error", "ok", "ok", "unknown"]);
+    assert_eq!(incidents(&w), 0);
+}
+
+/// How many calls of unknown outcome the owner is asked to check.
+fn incidents(w: &Watch) -> i64 {
+    let db = rusqlite::Connection::open(w.home.data().join("engine.db")).unwrap();
+    let count = "SELECT COUNT(*) FROM task WHERE creator_kind='effect_recovery'";
+    db.query_row(count, [], |row| row.get(0)).unwrap()
+}
+
+/// A page that says « enfin » once `cuts` requests were cut before their answer, and how many
+/// requests it got.
+async fn cut_page(cuts: usize) -> (String, Arc<Mutex<usize>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 4096]).await;
+            let answered = {
+                let mut asked = count.lock().unwrap();
+                *asked += 1;
+                *asked > cuts
+            };
+            if answered {
+                let page = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 5\r\n\
+                    connection: close\r\n\r\nenfin";
+                let _ = stream.write_all(page.as_bytes()).await;
+            }
+        }
+    });
+    (url, asked)
+}
+
+// Given a persona's step that lists `fetch`, and a page whose server cuts its first request, or
+//   every one
+// When its persona reads it
+// Then the page is asked for again by itself, three times at most; the call is noted as a read, the
+//   turn goes on, and nothing asks the owner to check
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_cut_while_a_persona_reads_it_is_asked_for_again() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mut w = Watch::new().await;
+    w.install(&research(&["fetch"], "budget")).await;
+    for (cuts, sent, heard, note) in [(1, 2, "enfin", "n1"), (9, 3, "network", "n2")] {
+        let (url, asked) = cut_page(cuts).await;
+        PermissionStore::open(w.home.data())
+            .unwrap()
+            .add(
+                "fetch",
+                &url,
+                Effect::Allow,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+        w.searches(vec![("fetch", json!({ "url": url }))], &[]);
+        assert_eq!(w.run(note).await["state"], "succeeded", "{cuts}");
+        assert_eq!(*asked.lock().unwrap(), sent, "{cuts}");
+        let said = w.heard();
+        assert!(said[0].contains(heard), "{cuts}: {said:?}");
+    }
+    let db = rusqlite::Connection::open(w.home.data().join("engine.db")).unwrap();
+    let noted = "SELECT group_concat(read_only || ':' || outcome) FROM agent_call";
+    let noted: String = db.query_row(noted, [], |row| row.get(0)).unwrap();
+    assert_eq!(noted, "1:ok,1:unknown");
+    assert_eq!(incidents(&w), 0);
+}
+
+/// A workflow whose `tool` step calls `tool` of the fixture server with `text`.
+fn asking(tool: &str, text: &str) -> String {
+    let mut workflow: Value = serde_json::from_str(&research(&[], "budget")).unwrap();
+    workflow["outputs"] = json!({"said": {"type": "string"}});
+    workflow["steps"] = json!([
+        {"id": "ask", "tool": {"server": "searxng", "name": tool,
+            "arguments": {"text": format!("'{text}'")}, "result": {"text": {"type": "string"}}}},
+        {"id": "fin", "output": {"said": "ask.text"}}
+    ]);
+    workflow.to_string()
+}
+
+// Given a run whose `tool` step waits for the answer of a declared read, or of another call
+// When Bosco is killed, then starts again while that server is slow to start too
+// Then the read is made again and its run goes on; the other is not, its run stops and the owner is
+//   asked to check
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_cut_by_a_kill_is_made_again_once_its_server_has_started() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    for (tool, sent, state, checks) in [
+        (support::READS, 2, "succeeded", 0),
+        (support::SEARCH, 1, "stopped", 1),
+    ] {
+        let mut w = Watch::new().await;
+        PermissionStore::open(w.home.data())
+            .unwrap()
+            .add(
+                &format!("mcp__searxng__{tool}"),
+                "*",
+                Effect::Allow,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+        w.install(&asking(tool, "lamp")).await;
+        let late = |said: &'static str| {
+            wiremock::Mock::given(wiremock::matchers::body_string_contains(said))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(20)),
+                )
+                .up_to_n_times(1)
+                .with_priority(1)
+        };
+        late("tools/call").mount(&w.mcp).await;
+        let mcp = &w.mcp;
+        let note = json!({"workflow": "veille", "reference": "n1", "text": "go"});
+        tokio::select! {
+            _ = w.talk.call("workflow_run_note", note) => panic!("{tool}: the call was answered"),
+            () = eventually::eventually(Duration::from_secs(10), "the call to leave", || async {
+                support::calls(mcp).await.len() == 1
+            }) => {}
+        }
+        w.talk.bosco.child.kill().unwrap();
+        w.talk.bosco.child.wait().unwrap();
+        // The server's own start takes two seconds this time.
+        let list = Arc::new(Mutex::new(false));
+        let slow = Arc::clone(&list);
+        wiremock::Mock::given(move |request: &wiremock::Request| {
+            let first = String::from_utf8_lossy(&request.body).contains("\"initialize\"")
+                && !std::mem::replace(&mut *slow.lock().unwrap(), true);
+            if first {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            false
+        })
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&w.mcp)
+        .await;
+        w.talk.bosco = w.home.serve();
+        let mut run = Value::Null;
+        for _ in 0..200 {
+            run = w.talk.bosco.get("/api/v1/runs").await["items"][0].clone();
+            if !matches!(run["state"].as_str(), Some("queued" | "running")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(run["state"], state, "{tool}: {run}");
+        assert_eq!(support::calls(&w.mcp).await.len(), sent, "{tool}");
+        assert_eq!(incidents(&w), checks, "{tool}");
+    }
+}
+
+// Given workflows whose `tool` step calls a tool its server declares as only reading, or one it
+//   does not
+// When the network cuts the first answer, or every one
+// Then the declared read is sent again and the run goes on, or fails after three; the other leaves
+//   once, its run stops and the owner is asked to check
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_step_reads_again_what_its_server_declares_a_read() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    for (tool, text, sent, state, class, checks) in [
+        (support::READS, "drop once", 2, "succeeded", "read", 0),
+        (support::READS, "drop", 3, "failed", "read", 0),
+        (
+            support::SEARCH,
+            "drop once",
+            1,
+            "stopped",
+            "non_idempotent",
+            1,
+        ),
+    ] {
+        let mut w = Watch::new().await;
+        PermissionStore::open(w.home.data())
+            .unwrap()
+            .add(
+                &format!("mcp__searxng__{tool}"),
+                "*",
+                Effect::Allow,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+        w.install(&asking(tool, text)).await;
+        let run = w.run("n1").await;
+        assert_eq!(run["state"], state, "{tool} {text}: {run}");
+        assert_eq!(support::calls(&w.mcp).await.len(), sent, "{tool} {text}");
+        let db = rusqlite::Connection::open(w.home.data().join("engine.db")).unwrap();
+        let noted: String = db
+            .query_row("SELECT effect_class FROM effect", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(noted, class, "{tool} {text}");
+        assert_eq!(incidents(&w), checks, "{tool} {text}");
+    }
 }
 
 // Given a step that lists `fetch`, and no rule written for any site

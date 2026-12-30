@@ -154,7 +154,10 @@ fn failures(engine: &Engine) -> String {
 }
 
 /// A tool during whose call the owner cancels the run, then answered as the item says.
-struct Interrupted(Mutex<Option<Engine>>);
+struct Interrupted {
+    engine: Mutex<Option<Engine>>,
+    only_reads: bool,
+}
 
 impl Actuator for Interrupted {
     type Request = ToolRequest;
@@ -166,7 +169,7 @@ impl Actuator for Interrupted {
         _permit: Permit,
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
-        let engine = self.0.lock().unwrap().clone().unwrap();
+        let engine = self.engine.lock().unwrap().clone().unwrap();
         Box::pin(async move {
             for _ in 0..2 {
                 assert_eq!(
@@ -195,6 +198,10 @@ impl Actuator for Interrupted {
 impl PersonaTools for Interrupted {
     fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
         Some(ToolDescription { input_schema: None })
+    }
+
+    fn only_reads(&self, _: &str, _: &str, _: &str) -> bool {
+        self.only_reads
     }
 }
 
@@ -373,17 +380,21 @@ async fn cancelling_reaches_the_caller_and_the_called_run() {
 // When the call answers, is rejected, answers unusably, or leaves its outcome unknown
 // Then what the call did stays recorded; the run ends cancelled by the owner and no later step
 //   runs, without counting a failure, except for the unknown outcome: it is stopped with its
-//   incident, never cancelled
+//   incident, never cancelled. A read left without an answer is not asked again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_run_ends_after_its_step_and_an_unknown_outcome_keeps_its_incident() {
-    for (words, ended, effect, incidents) in [
-        ("lampe", "cancelled", "sent", "2/0"),
-        ("erreur", "cancelled", "failed", "2/0"),
-        ("illisible", "cancelled", "sent", "2/0"),
-        ("doute", "stopped", "unknown", "2/1"),
+    for (words, only_reads, ended, effect, incidents) in [
+        ("lampe", false, "cancelled", "sent", "2/0"),
+        ("erreur", false, "cancelled", "failed", "2/0"),
+        ("illisible", false, "cancelled", "sent", "2/0"),
+        ("doute", false, "stopped", "unknown", "2/1"),
+        ("doute", true, "cancelled", "intent", "2/0"),
     ] {
         let (_dir, _clock, engine) = fresh();
-        engine.set_tools(Arc::new(Interrupted(Mutex::new(Some(engine.clone())))));
+        engine.set_tools(Arc::new(Interrupted {
+            engine: Mutex::new(Some(engine.clone())),
+            only_reads,
+        }));
         approved(&engine, &stock()).await;
         sql(&engine, "UPDATE workflow SET failure_streak=2;").await;
         let run = note(&engine, "stock", words).await;
@@ -542,7 +553,10 @@ async fn nothing_that_holds_a_workflow_keeps_a_cancelled_run_pending() {
 async fn a_run_nobody_advances_any_more_can_be_cancelled() {
     for doubt in [false, true] {
         let (_dir, clock, engine) = fresh();
-        engine.set_tools(Arc::new(Interrupted(Mutex::new(Some(engine.clone())))));
+        engine.set_tools(Arc::new(Interrupted {
+            engine: Mutex::new(Some(engine.clone())),
+            only_reads: false,
+        }));
         approved(&engine, &stock()).await;
         let run = admit(&engine, "stock", "lampe").await;
         engine.drain_stopping(&|_, _| false).await.unwrap();
@@ -595,7 +609,7 @@ impl PersonaAgents for Cut {
     }
     fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
         Box::pin(async move {
-            assert!(request.observer.dispatched("id", "bash").await);
+            assert!(request.observer.dispatched("id", "bash", false).await);
             Err(AgentFailure::Cancelled)
         })
     }

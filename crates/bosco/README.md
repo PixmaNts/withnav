@@ -392,7 +392,8 @@ exactly one text block holding a JSON object (SearXNG with `response_format: "js
 example) counts as its structured response, redacted and bounded the same way. A list field can
 feed a `loop`. A server can act even if
 its response is unusable. If the outcome is uncertain, the engine stops the run
-and opens an incident rather than sending the call again. See the
+and opens an incident rather than sending the call again. A tool its server declares as only
+reading (`readOnlyHint: true`) is called again instead, three times at most, and opens no incident. See the
 [MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
 
 A `tool` step can also call a native tool that only reads (`read`, `grep`, `glob`, `fetch`), as the

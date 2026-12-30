@@ -175,25 +175,23 @@ fn shown(raw: &str) -> String {
     clip(&redacted)
 }
 
-/// The metadata field of a result whose service did not answer (see [`unanswered`]).
-pub const UNAVAILABLE: &str = "unavailable";
-
 fn fail(code: &str, message: impl Into<String>) -> ToolResult {
     ToolResult::error(code, message)
 }
 
-/// `result`, marked in its metadata as an outage: the service did not answer, unlike one that
-/// answered with an error. Only for a fetch nobody attends, whose caller decides on it without
-/// reading prose; a conversation's result is unchanged.
-fn unanswered(guarded: bool, result: ToolResult) -> ToolResult {
-    if guarded {
-        result.with_metadata(json!({UNAVAILABLE: true}))
-    } else {
-        result
+/// `result` of an outage: the service did not answer, unlike one that answered with an error.
+fn unanswered(result: ToolResult) -> ToolResult {
+    ToolResult {
+        unanswered: true,
+        ..result
     }
 }
 
 impl Tool for FetchTool {
+    fn only_reads(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "fetch"
     }
@@ -255,10 +253,10 @@ impl Tool for FetchTool {
                 _ = cancel.cancelled() => Ok(ToolResult::interrupted()),
                 res = tokio::time::timeout(Duration::from_secs(timeout_secs), work) => {
                     Ok(res.unwrap_or_else(|_| {
-                        unanswered(
-                            self.guard.is_some(),
-                            fail("timeout", format!("no complete response within {timeout_secs} s")),
-                        )
+                        unanswered(fail(
+                            "timeout",
+                            format!("no complete response within {timeout_secs} s"),
+                        ))
                     }))
                 }
             }
@@ -326,10 +324,10 @@ async fn judged_client(guarded: &Guarded, url: &Url) -> Result<Client, Box<ToolR
             .unwrap_or_default(),
     };
     if addresses.is_empty() {
-        return Err(Box::new(unanswered(
-            true,
-            fail("network", "the host has no address"),
-        )));
+        return Err(Box::new(unanswered(fail(
+            "network",
+            "the host has no address",
+        ))));
     }
     if !names_host
         && stand_in.is_none()
@@ -375,7 +373,7 @@ async fn fetch(
             .await
         {
             Ok(r) => r,
-            Err(e) => return no_response(guarded.is_some(), e),
+            Err(e) => return no_response(e),
         };
         let status = resp.status();
         if !status.is_redirection() {
@@ -431,7 +429,7 @@ async fn fetch(
         );
         // Asked to come back later, or a proxy whose server is down: not an answer about the page.
         return if matches!(status.as_u16(), 429 | 502 | 503 | 504) {
-            unanswered(guarded.is_some(), refused)
+            unanswered(refused)
         } else {
             refused
         };
@@ -473,7 +471,7 @@ async fn fetch(
                 body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            Err(e) => return no_response(guarded.is_some(), e),
+            Err(e) => return no_response(e),
         }
     }
     if mime.is_empty() && body.contains(&0) {
@@ -526,7 +524,7 @@ async fn fetch(
 /// The result of a request that got no whole response. Bytes that make no sense, such as a
 /// certificate that is not valid, a status line that is not HTTP or a corrupt body, are an answer: only the rest is an
 /// outage.
-fn no_response(guarded: bool, e: reqwest::Error) -> ToolResult {
+fn no_response(e: reqwest::Error) -> ToolResult {
     let mut cause = std::error::Error::source(&e);
     let mut nonsense = false;
     while let Some(error) = cause {
@@ -547,7 +545,8 @@ fn no_response(guarded: bool, e: reqwest::Error) -> ToolResult {
             }
         };
     }
-    unanswered(guarded && !nonsense, net_error(e))
+    let result = net_error(e);
+    if nonsense { result } else { unanswered(result) }
 }
 
 fn net_error(e: reqwest::Error) -> ToolResult {

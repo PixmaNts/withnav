@@ -9,8 +9,10 @@ use crate::engine::EngineError;
 use crate::ports::agents::{AgentFailure, AgentRequest, BoundedAgentRequest, PersonaAgents};
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
+use crate::store::effects::NO_ANSWER;
 use crate::store::runs::FinishOutcome;
 use bosco_core::definitions::workflow::Agent;
+use bosco_core::execution::{Cut, EffectClass};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +30,7 @@ const MAX_AGENT_ANSWER_BYTES: usize = 16 * 1024;
 /// answer is committed by the run's ordinary checkpoint.
 ///
 /// Without an answer the run ends at the step, as `OutsideServiceUnavailable` when the persona
-/// cannot be reached, `Revoked` when the workflow no longer runs at this version or a pause
+/// cannot be reached or its turn was cut three times during a read, `Revoked` when the workflow no longer runs at this version or a pause
 /// refused a call after one that may have acted, `Cancelled` when the owner cancelled the run,
 /// `TimedOut` when the step's deadline passed, `Failed` otherwise. A lost claim or a turn cut
 /// off leaves the run to its next claim, where the turn, which did nothing, runs again. A persona
@@ -43,6 +45,9 @@ pub(super) async fn agent_step<'d>(
     let bounded = is_bounded(agent);
     if bounded && let Some(seq) = first_acting_call(step, Calls::All)? {
         return Ok(StepEnd::ended(FinishOutcome::AgentEffectUnknown(seq)));
+    }
+    if bounded && !may_run_again(step)? {
+        return fail(FinishOutcome::OutsideServiceUnavailable, NO_ANSWER);
     }
     let Some(agents) = step.ports.agents.as_deref() else {
         return fail(
@@ -128,6 +133,16 @@ pub(super) async fn agent_step<'d>(
 /// Whether the agent's turn may do more than answer once, so that its calls are journaled.
 fn is_bounded(agent: &Agent) -> bool {
     !agent.tools.is_empty() || agent.max_turns > 1 || agent.result.is_some()
+}
+
+/// Whether the turn may run, given how often a stop of Bosco cut it during a read.
+fn may_run_again(step: &Step<'_, '_>) -> Result<bool, EngineError> {
+    let cut = step.store.cut_reads(
+        step.token.run_id().to_owned(),
+        step.at.next_node.clone(),
+        step.at.iteration,
+    )?;
+    Ok(EffectClass::Read.may_leave_again(Cut::Stop, cut))
 }
 
 /// Which calls that may have acted [`first_acting_call`] looks for.

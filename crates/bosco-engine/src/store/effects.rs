@@ -4,15 +4,17 @@
 //! source of the permit to send it. [`Store::settle_tool`] records what came back, once, with the
 //! step's result. A run cut between the two keeps that row, and `Store::reclaim_expired` reads it:
 //! a call harmless to repeat goes back to `intent`, for the first commit to take again; any other
-//! is recorded as `unknown`, its run stopped with an incident, and is never sent again.
+//! is recorded as `unknown`, its run stopped with an incident, and is never sent again. A read that
+//! gets no answer goes back to `intent` too. `attempt` counts the times a call left again, before a
+//! stop as after it; [`EffectClass::may_leave_again`] says when that is enough.
 #![allow(clippy::disallowed_macros)]
 
 use super::kanban::Incident;
 use std::sync::Arc;
 
 use bosco_core::definitions::rights;
-use bosco_core::definitions::workflow::{Step, StepKind, Workflow};
-use bosco_core::execution::EffectClass;
+use bosco_core::definitions::workflow::{Step, StepKind, Tool, Workflow};
+use bosco_core::execution::{Cut, EffectClass};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Store, claim::map_store_error};
@@ -42,6 +44,8 @@ pub(crate) const CALL: &str = "call";
 /// What starts the record of a call refused for want of a written `fetch` rule; its pattern
 /// follows.
 pub(crate) const NEEDS_RULE: &str = "needs the written rule: fetch ";
+/// What is recorded of a read that got no answer.
+pub(crate) const NO_ANSWER: &str = "no answer came to this read";
 /// What is recorded of an answered call whose step kept only the beginning of the text.
 pub(crate) const TEXT_TRUNCATED: &str = "answered, text truncated";
 
@@ -91,14 +95,19 @@ impl ToolTarget {
 
     /// The tool `step` calls, if it is a `tool` step.
     pub(crate) fn of(step: &Step) -> Option<Self> {
-        let StepKind::Tool(tool) = &step.kind else {
-            return None;
-        };
-        Some(if tool.server == rights::NATIVE_SERVER {
+        match &step.kind {
+            StepKind::Tool(tool) => Some(Self::called(tool)),
+            _ => None,
+        }
+    }
+
+    /// The tool the `tool` object of a step names.
+    pub(crate) fn called(tool: &Tool) -> Self {
+        if tool.server == rights::NATIVE_SERVER {
             Self::Native(tool.name.clone())
         } else {
             Self::Mcp(format!("{}/{}", tool.server, tool.name))
-        })
+        }
     }
 
     /// Every tool `workflow`'s steps call.
@@ -118,8 +127,14 @@ pub(crate) struct ToolDispatch {
     pub(crate) node_id: String,
     pub(crate) iteration: i64,
     pub(crate) tool: ToolTarget,
-    /// Read and idempotent calls are made again after a crash; a non-idempotent one never.
     pub(crate) class: EffectClass,
+}
+
+/// A call noted as leaving.
+pub(crate) struct Departure {
+    pub(crate) permit: Permit,
+    /// The times it has left, this one included.
+    pub(crate) sent: u32,
 }
 
 /// Why the first commit records no call.
@@ -135,6 +150,8 @@ pub(crate) enum DispatchRefusal {
     PersonaPaused,
     /// This step's call was already attempted: it is never sent twice.
     Attempted,
+    /// It left as many times as it may, the last one before Bosco stopped, and no answer came.
+    Unanswered,
 }
 
 /// What a sent call came to, for the second commit.
@@ -154,6 +171,8 @@ pub(crate) enum ToolSettlement {
     Failed(String),
     /// The host sent nothing.
     Refused(String),
+    /// No answer came to a call that may leave again: it is noted as still to be made.
+    AskAgain,
     /// The call may have been performed: the run stops and an incident is opened.
     Unknown { reason: String, bosco: String },
 }
@@ -178,12 +197,12 @@ impl Store {
     /// The first commit: the call is noted only under the run's live claim at that step, with no
     /// cancellation asked for, while its workflow is enabled at the run's pinned version, its
     /// persona not paused and that version holding an unrevoked right to call exactly this tool.
-    /// `Ok(Err(refusal))` writes nothing.
+    /// A refusal writes nothing, but for a call left unanswered, which it settles.
     pub(crate) async fn begin_tool_effect(
         &self,
         dispatch: ToolDispatch,
         clock: Arc<dyn Clock>,
-    ) -> Result<Result<Permit, DispatchRefusal>, RunError> {
+    ) -> Result<Result<Departure, DispatchRefusal>, RunError> {
         let generation = dispatch.token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
@@ -244,18 +263,31 @@ impl Store {
             if paused {
                 return Ok(Ok(Err(DispatchRefusal::PersonaPaused)));
             }
-            // A call that may be made again, whose run died before its answer was recorded: recovery
-            // made it an intent. A read changes nothing; an app's write is kept once under
-            // this effect's name, in the transaction of what it wrote.
-            let repeated = dispatch.class.may_be_made_again()
-                && tx.execute(
-                    "UPDATE effect SET state='dispatching',attempt=attempt+1
-                     WHERE id=?1 AND run_id=?2 AND node_id=?3 AND iteration=?4
-                       AND effect_class=?5 AND state='intent'",
-                    params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration, class],
-                )? == 1;
-            if repeated {
-                return Ok(Ok(Ok(dispatch.effect_id)));
+            // Noted before and left without an answer: a read that got none, or a call that
+            // recovery found when Bosco started again. It may leave again as what it was then,
+            // and is noted as what it is now.
+            let left: Option<(u32, bool)> = tx
+                .query_row(
+                    "SELECT attempt+1,effect_class='read' FROM effect
+                     WHERE id=?1 AND run_id=?2 AND node_id=?3 AND iteration=?4 AND state='intent'",
+                    params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((sent, read)) = left {
+                let was = if read { EffectClass::Read } else { EffectClass::Idempotent };
+                if !was.may_leave_again(Cut::Stop, sent) {
+                    tx.execute(
+                        "UPDATE effect SET state='failed',outcome=?2 WHERE id=?1",
+                        params![dispatch.effect_id, NO_ANSWER],
+                    )?;
+                    return Ok(Ok(Err(DispatchRefusal::Unanswered)));
+                }
+                tx.execute(
+                    "UPDATE effect SET state='dispatching',attempt=?2,effect_class=?3 WHERE id=?1",
+                    params![dispatch.effect_id, sent, class],
+                )?;
+                return Ok(Ok(Ok((dispatch.effect_id, sent + 1))));
             }
             // One call per step and iteration, ever: any other recorded attempt is never sent again.
             let attempted: bool = tx.query_row(
@@ -271,14 +303,19 @@ impl Store {
                  VALUES (?1,?2,?3,?4,0,?5,'dispatching')",
                 params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration, class],
             )?;
-            Ok(Ok(Ok(dispatch.effect_id)))
+            Ok(Ok(Ok((dispatch.effect_id, 1))))
         })
         .await
         .map_err(map_store_error)?
-        .map(|committed| committed.map(|key| Permit::issue(Dispatching::committed(key))))
+        .map(|committed| {
+            committed.map(|(key, sent)| Departure {
+                permit: Permit::issue(Dispatching::committed(key)),
+                sent,
+            })
+        })
     }
 
-    /// The second commit, under the same claim; once only, as the effect leaves `dispatching`.
+    /// The second commit, under the same claim; once only, as the effect gets its last state.
     pub(crate) async fn settle_tool(
         &self,
         token: ClaimToken,
@@ -296,7 +333,7 @@ impl Store {
             let row: Option<(String, i64, i64)> = tx
                 .query_row(
                     "SELECT e.node_id,e.iteration,r.remaining_allowance_ms FROM effect e JOIN run r ON r.id=e.run_id
-                     WHERE e.id=?1 AND e.run_id=?2 AND e.state='dispatching' AND r.state='running'
+                     WHERE e.id=?1 AND e.run_id=?2 AND e.state IN ('intent','dispatching') AND r.state='running'
                        AND r.claim_owner=?3 AND r.claim_generation=?4 AND r.claim_expiry>?5
                        AND r.next_node=e.node_id AND r.iteration=e.iteration",
                     params![effect_id, run, token.owner(), generation, now],
@@ -346,6 +383,9 @@ impl Store {
                         "UPDATE effect SET state='refused',outcome=?1 WHERE id=?2",
                         params![outcome, effect_id],
                     )?;
+                }
+                ToolSettlement::AskAgain => {
+                    tx.execute("UPDATE effect SET state='intent' WHERE id=?1", [&effect_id])?;
                 }
                 ToolSettlement::Unknown {
                     reason,

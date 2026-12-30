@@ -49,6 +49,7 @@ pub async fn mcp_server_listing(
 ) -> MockServer {
     let next = Arc::new(Mutex::new(then.map(<[&str]>::to_vec)));
     let told = Mutex::new(listed.lock().unwrap().clone());
+    let dropped = std::sync::atomic::AtomicBool::new(false);
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(move |request: &wiremock::Request| {
@@ -93,8 +94,9 @@ pub async fn mcp_server_listing(
                     }
                     changed |= *told.lock().unwrap() != *listed.lock().unwrap();
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
-                    // Done, and no usable answer comes back.
-                    if text == "drop" {
+                    // Done, and no usable answer comes back: never, or the first time.
+                    let first = || !dropped.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    if text == "drop" || (text == "drop once" && first()) {
                         return ResponseTemplate::new(200)
                             .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                     }

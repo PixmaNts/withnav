@@ -93,7 +93,8 @@ fn text(engine: &Engine, sql: &'static str) -> String {
     engine.store.text_for_test(sql).unwrap_or_default()
 }
 
-// Given a committed dispatch, when the claim expires before settlement, then only reads replay.
+// Given a committed dispatch, when the claim expires before settlement, then only a call whose
+// tool said it only reads is made again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bounded_agent_recovers_only_read_only_dispatches() {
     use crate::ports::agents::{AgentCallOutcome, BoundedAgentRequest};
@@ -113,7 +114,8 @@ async fn bounded_agent_recovers_only_read_only_dispatches() {
             };
             Box::pin(async move {
                 let tool = &request.tools[0];
-                assert!(request.observer.dispatched("id", tool).await);
+                let only_reads = matches!(tool.as_str(), "read" | "fetch");
+                assert!(request.observer.dispatched("id", tool, only_reads).await);
                 if first {
                     if tool == "workflow:lookup" {
                         assert!(
@@ -164,7 +166,7 @@ async fn bounded_agent_recovers_only_read_only_dispatches() {
         clock.advance(Duration::from_secs(90));
         engine.drain_runs().await.unwrap();
         let detail = engine.run(&run.run_id).unwrap().unwrap();
-        if tool == "read" {
+        if matches!(tool, "read" | "fetch") {
             assert_eq!(detail.item.state, "succeeded");
             assert_eq!(*agents.0.lock().unwrap(), 2);
             assert_eq!(
@@ -194,6 +196,57 @@ async fn bounded_agent_recovers_only_read_only_dispatches() {
     }
 }
 
+// Given a persona's step that Bosco's stops cut each time during a read
+// When its run is taken back again and again
+// Then its turn runs three times, and the run then fails saying the service is unavailable, without
+//   an incident
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_cut_during_its_read_runs_three_times_at_most() {
+    use crate::ports::agents::BoundedAgentRequest;
+    struct Cut(Mutex<usize>);
+    impl PersonaAgents for Cut {
+        fn serves(&self, _: &str) -> bool {
+            true
+        }
+        fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+            unreachable!()
+        }
+        fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+            *self.0.lock().unwrap() += 1;
+            Box::pin(async move {
+                assert!(request.observer.dispatched("id", "fetch", true).await);
+                Err(AgentFailure::Cancelled)
+            })
+        }
+    }
+    let (_dir, clock, engine) = fresh();
+    let agents = Arc::new(Cut(Mutex::new(0)));
+    engine.set_agents(agents.clone());
+    let mut workflow = classify_workflow("tri");
+    workflow["steps"][0]["agent"]["tools"] = json!(["fetch"]);
+    workflow["steps"][0]["agent"]["max_turns"] = json!(2);
+    propose(&engine, &workflow, true).await;
+    let note = engine.run_owner_note("tri", "C-1", "note", None).await;
+    let run = started(note.unwrap());
+    for _ in 0..5 {
+        clock.advance(Duration::from_secs(90));
+        engine.drain_runs().await.unwrap();
+    }
+    assert_eq!(*agents.0.lock().unwrap(), 3);
+    let ended = engine.run(&run.run_id).unwrap().unwrap().item;
+    assert_eq!(
+        (ended.state.as_str(), ended.failure_cause.as_deref()),
+        ("failed", Some("outside_service_unavailable"))
+    );
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE kind='incident'"
+        ),
+        "0"
+    );
+}
+
 // Given a declared result, when the bounded port returns JSON, then a later step reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bounded_agent_returns_typed_result() {
@@ -218,7 +271,7 @@ async fn bounded_agent_returns_typed_result() {
                     "shape" => return Ok(r#"{"label":false}"#.into()),
                     _ => {}
                 }
-                assert!(request.observer.dispatched("read-1", "read").await);
+                assert!(request.observer.dispatched("read-1", "read", true).await);
                 assert!(
                     request
                         .observer
@@ -228,7 +281,7 @@ async fn bounded_agent_returns_typed_result() {
                 assert!(
                     request
                         .observer
-                        .dispatched("lookup-1", "workflow:lookup")
+                        .dispatched("lookup-1", "workflow:lookup", false)
                         .await
                 );
                 assert!(
@@ -329,7 +382,7 @@ async fn bounded_agent_refuses_stale_dispatch() {
         fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
             Box::pin(async move {
                 self.0.advance(Duration::from_secs(90));
-                assert!(!request.observer.dispatched("id", "bash").await);
+                assert!(!request.observer.dispatched("id", "bash", false).await);
                 Err(AgentFailure::Cancelled)
             })
         }
@@ -367,7 +420,7 @@ async fn bounded_agent_settles_after_the_default_lease() {
         fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
             Box::pin(async move {
                 assert!(request.turn.timeout > Duration::from_secs(60));
-                assert!(request.observer.dispatched("id", "read").await);
+                assert!(request.observer.dispatched("id", "read", true).await);
                 self.0.advance(Duration::from_secs(61));
                 assert!(
                     request
@@ -412,7 +465,7 @@ async fn bounded_agent_finishes_when_dispatch_is_cancelled_or_revoked() {
             Box::pin(async move {
                 let sql = self.1;
                 self.0.execute_batch_for_test(sql.to_owned()).await;
-                assert!(!request.observer.dispatched("id", "read").await);
+                assert!(!request.observer.dispatched("id", "read", true).await);
                 Err(AgentFailure::Cancelled)
             })
         }

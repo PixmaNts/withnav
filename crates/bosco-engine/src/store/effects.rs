@@ -150,7 +150,8 @@ pub(crate) enum DispatchRefusal {
     PersonaPaused,
     /// This step's call was already attempted: it is never sent twice.
     Attempted,
-    /// It left as many times as it may, the last one before Bosco stopped, and no answer came.
+    /// No answer came to it before, and it may not leave again: it left as many times as it may, or
+    /// its tool no longer says that it only reads.
     Unanswered,
 }
 
@@ -263,20 +264,19 @@ impl Store {
             if paused {
                 return Ok(Ok(Err(DispatchRefusal::PersonaPaused)));
             }
-            // Noted before and left without an answer: a read that got none, or a call that
-            // recovery found when Bosco started again. It may leave again as what it was then,
-            // and is noted as what it is now.
-            let left: Option<(u32, bool)> = tx
+            // Noted before and left without an answer: an `intent` was a read, or a write its app
+            // keeps once, when it left. It leaves again only if it still is one now: its server
+            // may have been updated meanwhile.
+            let left: Option<u32> = tx
                 .query_row(
-                    "SELECT attempt+1,effect_class='read' FROM effect
+                    "SELECT attempt+1 FROM effect
                      WHERE id=?1 AND run_id=?2 AND node_id=?3 AND iteration=?4 AND state='intent'",
                     params![dispatch.effect_id, run, dispatch.node_id, dispatch.iteration],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| r.get(0),
                 )
                 .optional()?;
-            if let Some((sent, read)) = left {
-                let was = if read { EffectClass::Read } else { EffectClass::Idempotent };
-                if !was.may_leave_again(Cut::Stop, sent) {
+            if let Some(sent) = left {
+                if !dispatch.class.may_leave_again(Cut::Stop, sent) {
                     tx.execute(
                         "UPDATE effect SET state='failed',outcome=?2 WHERE id=?1",
                         params![dispatch.effect_id, NO_ANSWER],
@@ -284,8 +284,8 @@ impl Store {
                     return Ok(Ok(Err(DispatchRefusal::Unanswered)));
                 }
                 tx.execute(
-                    "UPDATE effect SET state='dispatching',attempt=?2,effect_class=?3 WHERE id=?1",
-                    params![dispatch.effect_id, sent, class],
+                    "UPDATE effect SET state='dispatching',attempt=?2 WHERE id=?1",
+                    params![dispatch.effect_id, sent],
                 )?;
                 return Ok(Ok(Ok((dispatch.effect_id, sent + 1))));
             }

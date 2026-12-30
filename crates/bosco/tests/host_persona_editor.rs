@@ -3427,7 +3427,7 @@ async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>)
     let shopper = include_str!("../assets/personas/shopper.md").replace(
         "tools:\n",
         &format!(
-            "  - server: searxng\n    tool: {}\ntools:\n  bash: true\n  fetch: true\n",
+            "  - server: searxng\n    tool: {}\n  - server: searxng\n    tool: prix\ntools:\n  bash: true\n  fetch: true\n",
             support::READS
         ),
     );
@@ -3588,6 +3588,32 @@ async fn a_read_with_no_answer_is_asked_again_by_a_task() {
         );
         host.personas.close().await;
     }
+}
+
+// Given a scheduled task whose model calls a tool its server declares as only reading
+// When the server is updated as it cuts the call, and no longer declares it
+// Then the call does not leave again, and the task goes on
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_does_not_ask_again_a_read_that_may_now_act() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let then: &[&str] = &[support::SEARCH, support::PRICE_ACTS];
+    let mcp = support::mcp_server_changing(&[support::SEARCH, support::PRICE], Some(then)).await;
+    let call = (support::PRICE_WIRE, json!({"text": "cut"}));
+    let host = scheduling_shopper(&mcp, vec![call]).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::PRICE_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let task = scheduled(&host, "Lis.").await;
+    assert_eq!(support::calls(&mcp).await, ["prix"]);
+    assert_eq!(task["state"], "done", "{task}");
+    host.personas.close().await;
 }
 
 impl Host {

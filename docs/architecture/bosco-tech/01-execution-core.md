@@ -112,7 +112,8 @@ never sent again.**
 
 A third class, `idempotent`, is an app's write kept once under the call's name: it is called again
 after a restart. `EffectClass::may_leave_again` (`bosco-core`, `execution.rs`) is the one place that
-decides; the tool says whether it only reads, and the class is noted as the call leaves.
+decides; the tool says whether it only reads, and the class is noted as the call leaves. It is asked
+again each time: a call noted as a read never reaches a tool that no longer says so.
 
 Bosco's own Telegram messages are not effects of a run: the channel sends a notice at most once, and
 may send a permission or ask card again when it cannot tell whether the card arrived.

@@ -973,13 +973,14 @@ impl McpTool {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             // A turn can outlive a reconnect. A scoped tool from the old registry
-            // must not send a call until the new connection advertises that exact tool.
+            // must not send a call until the new connection advertises that exact tool, and
+            // still declares a read to be one: its host may send a read again by itself.
             .filter(|ready| {
                 self.server.tool_allowlist.is_none()
-                    || ready
-                        .tools
-                        .iter()
-                        .any(|tool| tool.original == self.original)
+                    || ready.tools.iter().any(|tool| {
+                        tool.original == self.original
+                            && (tool.declared.read_only || !self.declared.read_only)
+                    })
             })
             .map(|r| (r.peer.clone(), r.disconnected.clone()))
     }

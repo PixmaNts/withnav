@@ -151,9 +151,19 @@ struct Watch {
 impl Watch {
     /// Bosco may search and hand notes; Budget, the watching persona, may search.
     async fn new() -> Self {
+        Self::updating(None).await
+    }
+
+    /// [`Self::new`], the server offering `then` once it was called.
+    async fn updating(then: Option<&[&'static str]>) -> Self {
         let mcp = support::mcp_server_changing(
-            &[support::SEARCH, support::SIBLING, support::READS],
-            None,
+            &[
+                support::SEARCH,
+                support::SIBLING,
+                support::READS,
+                support::PRICE,
+            ],
+            then,
         )
         .await;
         let (home, mut talk) = talking(&mcp, &[support::SEARCH]).await;
@@ -179,7 +189,7 @@ impl Watch {
         grant(
             "budget.md",
             "tool: theirs",
-            "tool: searxng_web_search\n  - server: searxng\n    tool: searxng_status",
+            "tool: searxng_web_search\n  - server: searxng\n    tool: searxng_status\n  - server: searxng\n    tool: prix",
         );
         use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
         let rules = PermissionStore::open(home.data()).unwrap();
@@ -633,6 +643,41 @@ async fn a_page_cut_while_a_persona_reads_it_is_asked_for_again() {
     let noted: String = db.query_row(noted, [], |row| row.get(0)).unwrap();
     assert_eq!(noted, "1:ok,1:unknown");
     assert_eq!(incidents(&w), 0);
+}
+
+// Given a `tool` step, and a persona's step, calling a tool its server declares as only reading
+// When the server is updated as it cuts the call, and no longer declares it
+// Then neither call leaves again; the first run fails, the persona's turn goes on, and nothing asks
+//   the owner to check
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_read_does_not_leave_again_once_its_server_no_longer_declares_it() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let persona_step = research(&["mcp:searxng/prix"], "budget");
+    for (step, definition, state) in [
+        ("tool", asking("prix", "drop once"), "failed"),
+        ("agent", persona_step, "succeeded"),
+    ] {
+        let mut w = Watch::updating(Some(&[support::SEARCH, support::PRICE_ACTS])).await;
+        PermissionStore::open(w.home.data())
+            .unwrap()
+            .add(
+                support::PRICE_WIRE,
+                "*",
+                Effect::Allow,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+        w.install(&definition).await;
+        w.searches(
+            vec![(support::PRICE_WIRE, json!({"text": "drop once"}))],
+            &[],
+        );
+        let run = w.run("n1").await;
+        assert_eq!(support::calls(&w.mcp).await, ["prix"], "{step}");
+        assert_eq!(run["state"], state, "{step}: {run}");
+        assert_eq!(incidents(&w), 0, "{step}");
+    }
 }
 
 /// A workflow whose `tool` step calls `tool` of the fixture server with `text`.

@@ -31,6 +31,8 @@ pub struct ToolRequest {
     /// what each value it gives means and what it keeps of the answer.
     pub step: Option<Value>,
     pub arguments: Map<String, Value>,
+    /// The call is noted as a read: the host sends it only to a tool that says so as it leaves.
+    pub only_reads: bool,
     /// For a `fetch`, the sites the accepted definition writes in plain: its approval lets
     /// them be read.
     pub sites: BTreeSet<String>,

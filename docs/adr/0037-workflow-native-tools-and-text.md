@@ -41,7 +41,8 @@ tools answer with plain text, which failed the step after the call had been made
   it only reads; for an MCP tool, that is what its server declares (`readOnlyHint: true`). The answer
   is noted as the call leaves, in a `tool` step, an `agent` step and a task alike. A read cut by the
   network, a silent server or a stop of Bosco leaves again, three times at most in all; then it
-  is a failure that says no answer came, without an incident. A call that may have acted, and an MCP
+  is a failure that says no answer came, without an incident. It leaves again only to a tool that still
+  says so as it leaves: a server updated meanwhile may have made it one that acts. A call that may have acted, and an MCP
   tool that declares nothing, never leaves again by itself. `EffectClass::may_leave_again` alone
   decides it.
 - **One public name per right.** `native:<name>` beside `<server>/<tool>`: a server id holds no

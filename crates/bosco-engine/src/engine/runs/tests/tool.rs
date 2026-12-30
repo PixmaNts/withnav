@@ -20,6 +20,8 @@ struct Catalogue {
     clock: Option<ControlledClock>,
     /// The server declares that its tools only read.
     only_reads: bool,
+    /// It no longer does once a first call was sent: the server was updated.
+    updated: bool,
     /// How many of the first calls sent get no answer.
     cut: usize,
 }
@@ -118,7 +120,7 @@ impl PersonaTools for Catalogue {
     }
 
     fn only_reads(&self, _persona: &str, _server: &str, _name: &str) -> bool {
-        self.only_reads
+        self.only_reads && !(self.updated && self.sent() > 0)
     }
 }
 
@@ -649,6 +651,65 @@ async fn only_a_declared_read_that_is_cut_leaves_again_and_three_times_at_most()
     }
 }
 
+// Given a declared read cut before its answer, by the network or by a stop of Bosco
+// When its server is updated meanwhile and no longer declares that the tool only reads
+// Then the call does not leave again: its run fails saying the service is unavailable, without an
+//   incident, since the call that left was a read
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_does_not_leave_again_once_its_tool_may_act() {
+    for stopped in [false, true] {
+        let (dir, clock, mut engine) = fresh();
+        let tools = Arc::new(Catalogue {
+            only_reads: !stopped,
+            updated: true,
+            cut: 1,
+            ..Catalogue::default()
+        });
+        engine.set_tools(tools.clone());
+        propose(&engine, &stock_workflow("stock"), true).await;
+        admit(&engine, "stock", "R-1", "lampe").await;
+        if stopped {
+            leave_read_in_doubt(&engine, 0).await;
+            engine.close();
+            engine = reopen(&dir.path().join("engine.db"), &clock).await;
+            engine.set_tools(tools.clone());
+            engine.drain_at_startup().await.unwrap();
+        } else {
+            engine.drain_runs().await.unwrap();
+        }
+        let run = engine.runs(&RunQuery::default()).unwrap().items.remove(0);
+        assert_eq!(tools.sent(), usize::from(!stopped), "stopped: {stopped}");
+        assert_eq!(
+            (run.state.as_str(), run.failure_cause.as_deref()),
+            ("failed", Some("outside_service_unavailable")),
+            "stopped: {stopped}"
+        );
+        assert_eq!(
+            text(&engine, "SELECT state || '/' || effect_class FROM effect"),
+            "failed/read",
+            "stopped: {stopped}"
+        );
+        assert_eq!(text(&engine, INCIDENTS), "0", "stopped: {stopped}");
+    }
+}
+
+/// What a Bosco stopped during the declared read of the step `stock` left, the call having left
+/// again `attempt` times.
+async fn leave_read_in_doubt(engine: &Engine, attempt: u32) {
+    engine
+        .drain_stopping(&|_, step| step != "stock")
+        .await
+        .unwrap();
+    engine
+        .store
+        .execute_batch_for_test(format!(
+            "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
+               SELECT 'tool:' || id || ':stock:0', id, 'stock', 0, {attempt}, 'read', 'dispatching'
+               FROM run WHERE state='running';"
+        ))
+        .await;
+}
+
 // Given a declared read noted by a Bosco that stopped before its answer, as its first or its
 //   third sending
 // When Bosco starts again
@@ -667,18 +728,7 @@ async fn a_read_cut_by_a_stop_counts_the_times_it_was_sent_before() {
         engine.set_tools(tools.clone());
         propose(&engine, &stock_workflow("stock"), true).await;
         admit(&engine, "stock", "R-1", "lampe").await;
-        engine
-            .drain_stopping(&|_, step| step != "stock")
-            .await
-            .unwrap();
-        engine
-            .store
-            .execute_batch_for_test(format!(
-                "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
-                   SELECT 'tool:' || id || ':stock:0', id, 'stock', 0, {attempt}, 'read', 'dispatching'
-                   FROM run WHERE state='running';"
-            ))
-            .await;
+        leave_read_in_doubt(&engine, attempt).await;
         engine.close();
         let engine = reopen(&dir.path().join("engine.db"), &clock).await;
         engine.set_tools(tools.clone());

@@ -409,10 +409,6 @@ impl StepState {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&args)
         };
-        // The call was noted as one that may be made again: the tool of that name now may not be.
-        if self.only_reads && !admitted.read_only {
-            return Err("this tool no longer only reads: go on without it".into());
-        }
         if in_doubt(&self.in_doubt) {
             return Err("this same call may already have been done: do not repeat it".into());
         }
@@ -429,8 +425,14 @@ impl StepState {
             target: None,
         };
         let named = (self.server.as_str(), self.tool.as_str());
+        // Noted as a read, it reaches only a tool that still says so.
+        let consent = if self.only_reads {
+            Consent::Read
+        } else {
+            Consent::Listed
+        };
         let outcome = service
-            .call_alone(call, named, Consent::Listed, cancel)
+            .call_alone(call, named, consent, cancel)
             .await
             .map_err(|refusal| format!("nothing was sent: {}", reason(&refusal)))?;
         match outcome {
@@ -807,7 +809,11 @@ impl HostTools {
             },
             request.arguments,
             &cancel,
-            Consent::Written,
+            if request.only_reads {
+                Consent::WrittenRead
+            } else {
+                Consent::Written
+            },
         );
         tokio::pin!(call);
         let outcome = tokio::select! {

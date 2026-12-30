@@ -165,6 +165,7 @@ async fn call_tool<'d>(
             name: call.tool.name.clone(),
             step: is_app(call.tool).then(|| call.tool.declared.clone()),
             arguments,
+            only_reads: false,
             sites,
             timeout: Duration::ZERO,
         },

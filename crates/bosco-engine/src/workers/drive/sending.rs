@@ -29,7 +29,7 @@ fn is_silent(outcome: &Outcome) -> bool {
 pub(super) struct Sending<'a> {
     pub(super) tools: &'a dyn PersonaTools,
     pub(super) tool: &'a Tool,
-    /// Its timeout is set each time it leaves.
+    /// Its timeout, and whether it only reads, are set each time it leaves.
     pub(super) request: ToolRequest,
     pub(super) started: Instant,
 }
@@ -60,7 +60,7 @@ impl Sending<'_> {
                 Ok(departure) => departure,
                 Err(end) => return Ok(Err(end)),
             };
-            let outcome = self.send(permit, timeout).await;
+            let outcome = self.send(permit, class, timeout).await;
             if !is_silent(&outcome) {
                 return Ok(Ok(outcome));
             }
@@ -154,10 +154,11 @@ impl Sending<'_> {
     }
 
     /// Send the call once and read its answer as the step declares it.
-    async fn send(&self, permit: Permit, timeout: Duration) -> Outcome {
+    async fn send(&self, permit: Permit, class: EffectClass, timeout: Duration) -> Outcome {
         // The host gives up at the request's timeout; this bound only covers a host that does not.
         let bound = timeout + Duration::from_secs(1);
         let request = ToolRequest {
+            only_reads: class == EffectClass::Read,
             timeout,
             ..self.request.clone()
         };

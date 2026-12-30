@@ -29,6 +29,8 @@ interface Session {
   /** What only the list tells. */
   row: Record<string, unknown>;
   bypass?: boolean;
+  /** What only the summary tells. */
+  summary?: Record<string, unknown>;
 }
 
 const frame = (event: Session["events"][number]) => new TextEncoder().encode(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -69,6 +71,11 @@ function fakeNav() {
       const target = body.resume ?? "NEW";
       if (!body.resume) conversation("NEW");
       Object.assign(sessions.get(target)!, { stopped: false, incarnation: `I${++incarnations}` });
+      // As nav: a resumed conversation starts with bypass off, and says so in its history.
+      if (body.resume) {
+        sessions.get(target)!.bypass = false;
+        emit(target, "session.bypass", { enabled: false, by: "system:resume" });
+      }
       return json({ session_id: target, actor_state: "idle" });
     }
     if (url.pathname === "/v1/sessions") return json({ sessions: [...sessions].map(([id, session], at) => ({
@@ -92,7 +99,8 @@ function fakeNav() {
     }
     if (rest === "bypass") {
       session.bypass = body.enabled;
-      return json({ enabled: body.enabled, changed: true, bypass_seq: 90 });
+      emit(id!, "session.bypass", { enabled: body.enabled, by: "user:http" });
+      return json({ enabled: body.enabled, changed: true, bypass_seq: session.events.at(-1)!.seq });
     }
     if (rest === "events") {
       const after = Number(new Headers(init.headers).get("last-event-id") ?? -1);
@@ -115,7 +123,7 @@ function fakeNav() {
       return json({ accepted: true, actor_state: "running" });
     }
     if (rest === "context") return json({ error: "no" }, 404);
-    return json({ session_id: id, actor_state: session.stopped ? "stopped" : "idle", workspace: "/work", agent: "build", model: "m", incarnation: session.stopped ? null : session.incarnation, current_seq: 0, read_only: !!session.readOnly, bypass: !!session.bypass, bypass_seq: session.bypass ? 90 : 0 });
+    return json({ session_id: id, actor_state: session.stopped ? "stopped" : "idle", workspace: "/work", agent: "build", model: "m", incarnation: session.stopped ? null : session.incarnation, current_seq: 0, read_only: !!session.readOnly, bypass: !!session.bypass, bypass_seq: session.events.findLast((e) => e.kind === "session.bypass")?.seq ?? 0, ...session.summary });
   };
   return { fetch, calls, conversation, emit, kill, sessions, busy, refusals };
 }
@@ -590,4 +598,59 @@ it("deletes from the palette the conversation the Captain picks", async () => {
   await click(button("Delete session", page.querySelector('[role="alertdialog"]')!));
   expect(nav.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/v1/sessions/A"]);
   expect(titles()).toEqual(["New session"]);
+});
+
+const strips = () => page.querySelector(".vsc-strip")!;
+const shield = () => button("Safe mode", strips()) ?? button("Bypass active", strips());
+const asking = () => shown().querySelector('[role="alertdialog"]');
+const answer = (name: string) => click(button(name, asking()!));
+const bypasses = () => nav.calls.filter((c) => c.method === "POST" && c.path.endsWith("/bypass")).map((c) => `${c.path.split("/")[3]} ${c.body.enabled}`);
+
+it("asks before the first bypass of a run, wherever it comes from, and changes the tab on screen only", async () => {
+  nav.conversation("A", "a");
+  nav.conversation("B", "b");
+  await open({ sessions: ["A", "B"], active: 0 });
+  for (const ask of [() => click(shield()), () => fromHost({ type: "toggleBypass" }), () => write("/bypass on")]) {
+    await ask();
+    expect(asking()!.textContent).toContain("Bypass ordinary permission prompts; protected requests still ask");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    await answer("Cancel");
+    expect(asking()).toBeNull();
+  }
+  expect(bypasses()).toEqual([]);
+  await click(shield());
+  await answer("Enable bypass");
+  expect(bypasses()).toEqual(["A true"]);
+  expect(shield()!.getAttribute("aria-label")).toBe("Bypass active");
+  await click(tab("Title B"));
+  expect(shield()!.getAttribute("aria-label")).toBe("Safe mode");
+  // Turning off asks nothing, nor does turning it on again in the same run.
+  await click(tab("Title A"));
+  await write("/bypass off");
+  await write("/bypass on");
+  expect(asking()).toBeNull();
+  expect(bypasses()).toEqual(["A true", "A false", "A true"]);
+});
+
+it("asks again for the bypass once nav has restarted", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await click(shield());
+  await answer("Enable bypass");
+  nav.kill();
+  await fromHost({ type: "restarted" });
+  expect(shield()!.getAttribute("aria-label")).toBe("Safe mode");
+  await fromHost({ type: "toggleBypass" });
+  expect(asking()).not.toBeNull();
+});
+
+it("says in the strip that the conversation on screen is in YOLO or lacks its permission rules", async () => {
+  nav.conversation("A", "a", { summary: { yolo: true } });
+  nav.conversation("B", "b", { summary: { permissions_unavailable: "database open error" } });
+  await open({ sessions: ["A", "B"], active: 0 });
+  expect(strips().textContent).toContain("YOLO");
+  expect(strips().textContent).not.toContain("Permission rules unavailable");
+  await click(tab("Title B"));
+  expect(strips().textContent).not.toContain("YOLO");
+  expect(strips().textContent).toContain("Permission rules unavailable");
 });

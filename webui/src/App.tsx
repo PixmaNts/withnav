@@ -17,6 +17,7 @@ import { DeleteSessionDialog, type DeleteSessionRequest } from "./components/Ses
 import { SubagentView } from "./components/SubagentView";
 import { EmptySession, Transcript } from "./components/Transcript";
 import { SecretsMenu } from "./components/SecretCard";
+import { PermissionBadges } from "./components/PermissionBadges";
 import { CardActionsContext } from "./components/PermissionCard";
 import { WaitingBadge, WaitingContext, useWaitingNotifications } from "./components/WaitingBadge";
 import { sessionTitle } from "./lib/compose";
@@ -362,8 +363,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
             <WifiSlash size={13} aria-hidden /> {screen.connection}
           </span>
         )}
-        {yolo && <span className="bypass-badge" title="YOLO: no permission control at all; set yolo to false in config.json to turn it off">⚠ YOLO</span>}
-        {!yolo && permissionsUnavailable && <span className="bypass-badge" title={permissionsUnavailable}>⚠ Permission rules unavailable</span>}
+        <PermissionBadges yolo={yolo} unavailable={permissionsUnavailable} />
         {bypass && <span className="bypass-badge" title="Bypass ordinary permission prompts; protected requests still ask">⚠ bypass</span>}
         <WaitingBadge open={(entry) => navigate({ workspace: entry.workspace, session: entry.session_id, subagent: null })} />
         <div className="topbar-right">

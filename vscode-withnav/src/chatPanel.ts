@@ -8,6 +8,13 @@ import type { ConversationBindingParams } from "./protocol";
 import type { Server } from "./server";
 
 export const CHAT_VIEW_ID = "withnav.chat";
+/** What the title bar and the palette ask of the page, by command. */
+const PAGE_COMMANDS = {
+  "withnav.newConversation": "newSession",
+  "withnav.showSessions": "showSessions",
+  "withnav.deleteConversation": "deleteConversation",
+  "withnav.toggleBypassPermissions": "toggleBypass",
+};
 /** `workspaceState` key of the open conversations: `{ sessions: (id | null)[], active }`. */
 const TABS_KEY = "withnav.openTabs";
 
@@ -102,7 +109,7 @@ export function registerChatPanel(
 
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(CHAT_VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
-    vscode.commands.registerCommand("withnav.newConversation", () => post({ type: "newSession" })),
+    ...Object.entries(PAGE_COMMANDS).map(([command, type]) => vscode.commands.registerCommand(command, () => post({ type }))),
   );
   return { restarted: () => post({ type: "restarted" }) };
 }

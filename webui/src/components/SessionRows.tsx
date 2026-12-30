@@ -9,6 +9,7 @@ import { sessionTitle } from "../lib/compose";
 import { dayLabel, plural } from "../lib/format";
 import { useChatLabels } from "../session/labels";
 import { Crew } from "./Crew";
+import { PermissionBadges } from "./PermissionBadges";
 
 interface Props {
   rows: SessionListEntry[];
@@ -60,8 +61,7 @@ function SessionRow({ s, kids, selected, selectedChild, onOpen, onOpenChild, onD
         >
           <span className="title">{title}</span>
           {marker?.(s)}
-          {s.yolo && <span className="bypass-badge">⚠ YOLO</span>}
-          {!s.yolo && s.permissions_unavailable && <span className="bypass-badge" title={s.permissions_unavailable}>⚠ Permission rules unavailable</span>}
+          <PermissionBadges yolo={s.yolo} unavailable={s.permissions_unavailable} />
           {s.bypass && <span className="bypass-badge">⚠ bypass</span>}
           <span className="meta">
             {[dayLabel(s.updated_at), plural(s.message_count, "msg"), s.agent, s.model.split("/").pop()].filter(Boolean).join(" · ")}
@@ -83,8 +83,7 @@ function SessionRow({ s, kids, selected, selectedChild, onOpen, onOpenChild, onD
           title={k.title ?? undefined}
         >
           <span className="agent">└ <Crew id={k.agent} /></span>
-          {k.yolo && <span className="bypass-badge">⚠ YOLO</span>}
-          {!k.yolo && k.permissions_unavailable && <span className="bypass-badge" title={k.permissions_unavailable}>⚠ Permission rules unavailable</span>}
+          <PermissionBadges yolo={k.yolo} unavailable={k.permissions_unavailable} />
           {k.bypass && <span className="bypass-badge">⚠ bypass</span>}
           <span className="meta">{k.child_status ?? (k.live ? "running" : "")}</span>
         </button>

@@ -45,6 +45,7 @@ export function Panel() {
   /** The shown conversation draws its own controls there. */
   const [aside, setAside] = useState<HTMLElement | null>(null);
   const keys = useRef(0);
+  const confirmed = useRef(new Set<string>()).current;
   const make = (id: string | null, agent?: string): Tab => ({ key: ++keys.current, id, agent });
   /** By tab key: what each tab says of its conversation. */
   const [marks, setMarks] = useState<Record<number, Status | null>>({});
@@ -188,6 +189,7 @@ export function Panel() {
                 agent={tab.agent}
                 shown={tab === shown}
                 aside={aside}
+                confirmed={confirmed}
                 restarts={restarts}
                 onSession={(id) => change(tab.key, (t) => ({ ...t, id }))}
                 onStatus={(status) => setMarks((m) => ({ ...m, [tab.key]: status }))}

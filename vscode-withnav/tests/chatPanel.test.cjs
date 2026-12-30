@@ -238,9 +238,13 @@ test("an MCP App opens for the conversation on screen, whatever session the page
   assert.equal(JSON.parse(info.seen.at(-1).body).session_id, "SHOWN");
 });
 
-test("the title bar's New Conversation reaches the page", async (t) => {
+test("the title bar's and the palette's commands reach the page, and package.json declares no other of the panel", async (t) => {
   const { server } = await served(t);
   const page = open(server);
-  commands.get("withnav.newConversation")();
-  assert.deepEqual(page.got, [{ type: "newSession" }]);
+  const sent = { newConversation: "newSession", showSessions: "showSessions", deleteConversation: "deleteConversation", toggleBypassPermissions: "toggleBypass" };
+  for (const name of Object.keys(sent)) commands.get(`withnav.${name}`)();
+  assert.deepEqual(page.got, Object.values(sent).map((type) => ({ type })));
+  // A right click deletes nothing: the list has its bin and its Delete key.
+  const { contributes } = require("../package.json");
+  assert.equal(JSON.stringify(contributes).includes("deleteSession"), false);
 });

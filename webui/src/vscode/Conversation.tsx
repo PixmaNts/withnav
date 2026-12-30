@@ -3,13 +3,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
+import { ShieldCheck, ShieldSlash } from "@phosphor-icons/react";
+import { createPortal } from "react-dom";
 import { HttpError } from "../api/errors";
 import { useCommands } from "../api/queries";
 import { nextBackoff } from "../api/sse";
 import { CommandPalette, type PalettePage } from "../components/CommandPalette";
 import { Composer, type ComposerHandle } from "../components/Composer";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ImageProvider } from "../components/ImageScope";
 import { ModelPicker } from "../components/ModelPicker";
+import { PermissionBadges } from "../components/PermissionBadges";
 import { CardActionsContext, PermissionFocusContext } from "../components/PermissionCard";
 import { EmptySession, Transcript } from "../components/Transcript";
 import { SessionClientContext } from "../session/client";
@@ -29,6 +33,8 @@ interface Props {
   shown: boolean;
   /** Where the panel's strip takes the controls of the conversation on screen. */
   aside: HTMLElement | null;
+  /** The runs (conversation and incarnation) whose bypass the Captain has already confirmed. */
+  confirmed: Set<string>;
   onSession: (id: string) => void;
   onNew: (agent?: string) => void;
   /** Nothing to mark on a tab whose conversation does not exist yet. */
@@ -37,7 +43,7 @@ interface Props {
   onAnswered: (restarts: number) => void;
 }
 
-export function Conversation({ workspace, session, restarts, agent, shown, onSession, onNew, onStatus, onAnswered }: Props) {
+export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, onSession, onNew, onStatus, onAnswered }: Props) {
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
   const created = useCallback((id: string) => {
@@ -107,11 +113,24 @@ export function Conversation({ workspace, session, restarts, agent, shown, onSes
     setOverlay(null);
     requestAnimationFrame(() => composer.current?.focus());
   };
-  // The first bypass of a run is confirmed; this panel cannot ask yet, so it turns none on.
+  // The first bypass of a run is confirmed, wherever it is asked from: shield, palette or `/bypass on`.
+  const run = `${session}:${incarnation}`;
+  const [asking, setAsking] = useState<string | null>(null);
+  const setBypass = (enabled: boolean) => {
+    if (chat.bypassReason) chat.setError(chat.bypassReason);
+    else if (enabled && !confirmed.has(run)) setAsking(run);
+    else void chat.setBypass(enabled);
+  };
   const runServer = async (name: string, args: string) => {
-    if (name === "bypass" && args.trim() === "on") chat.setError("Bypass cannot be turned on from this panel yet.");
+    if (name === "bypass" && args.trim() === "on") setBypass(true);
     else await screen.runServer(name, args);
   };
+  useEffect(() => {
+    if (!shown) return;
+    const onMessage = ({ data }: MessageEvent) => data?.type === "toggleBypass" && setBypass(!chat.bypass);
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  });
   const connection = screen.connection ?? commands.error?.message;
 
   return (
@@ -120,6 +139,16 @@ export function Conversation({ workspace, session, restarts, agent, shown, onSes
       <PermissionFocusContext.Provider value={false}>
         <ImageProvider sessionId={session}>
           <div className="vsc-chat">
+            {shown && aside && createPortal(
+              <>
+                <PermissionBadges yolo={chat.summary?.yolo} unavailable={chat.summary?.permissions_unavailable} />
+                <button type="button" className="icon-btn vsc-shield" aria-pressed={chat.bypass} aria-label={chat.bypass ? "Bypass active" : "Safe mode"} disabled={!!chat.bypassReason}
+                  title={chat.bypassReason ?? (chat.bypass ? "Bypass active: ordinary permission prompts are answered for you; protected requests still ask." : "Safe mode: every gated call is reviewed and may ask you.")} onClick={() => setBypass(!chat.bypass)}>
+                  {chat.bypass ? <ShieldSlash size={15} aria-hidden /> : <ShieldCheck size={15} aria-hidden />}
+                </button>
+              </>,
+              aside,
+            )}
             {connection && <div className="notice error" role="status">{connection}</div>}
             <main className="main">
               <CardActionsContext.Provider value={chat.cardActions}>
@@ -161,6 +190,18 @@ export function Conversation({ workspace, session, restarts, agent, shown, onSes
               {overlay === "models" && <ModelPicker chat={chat} onClose={close} onSwitchAgent={(id) => void chat.switchAgent(id)} />}
             </main>
             {overlay && typeof overlay === "object" && <CommandPalette root={overlay} onClose={close} />}
+            {asking === run && (
+              <ConfirmDialog title="Enable bypass" icon={<ShieldSlash size={16} aria-hidden />} danger busy={false} error={null} confirmLabel="Enable bypass"
+                onDismiss={() => setAsking(null)}
+                onConfirm={() => {
+                  confirmed.add(run);
+                  close();
+                  setAsking(null);
+                  void chat.setBypass(true);
+                }}>
+                <p className="confirm-lead">Bypass ordinary permission prompts; protected requests still ask</p>
+              </ConfirmDialog>
+            )}
           </div>
         </ImageProvider>
       </PermissionFocusContext.Provider>

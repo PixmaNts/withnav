@@ -52,7 +52,8 @@ A caller of this admission follows these rules:
   recognised after the kind changed;
 - the same content returns the first admission; other content is refused as a conflict. The comparison is
   made on the canonical JSON of the sender's fields only;
-- the answer is sent **after the commit**. A `202` means "stored with its run", not "done";
+- admission is internal: it has no HTTP response. Its caller is answered **after the commit**; a run it is
+  given is stored, not done;
 - a sender in doubt sends the same event again.
 
 The promise is **one run per (event, workflow)**. It is not "a tool is called exactly once": section 6
@@ -219,3 +220,8 @@ counts the provider reported. The detail is erased after 30 days by default
 
 Every database transaction and the writer's queue delay are measured in tracing spans, so performance can be
 read before anyone changes the storage.
+
+## 10. Page reads
+
+The page's routes are in [`web/routes.rs`](../../../crates/bosco/src/web/routes.rs). Only conversations have
+a live stream. A list carries in its snapshot, as `watermark`, the last change-log sequence read there.

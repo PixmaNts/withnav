@@ -820,7 +820,7 @@ export const cancelReminder = (id: string) => ask("POST", `/api/v1/reminders/${e
 export const ackFiring = (id: string) => ask("POST", `/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`).then(firingOf)
 
 /**
- * A scheduled task the owner scheduled (crates/bosco/src/web/scheduled tasks.rs): at each deadline, while the host serves, one
+ * A scheduled task the owner scheduled (crates/bosco/src/web/scheduled_tasks.rs): at each deadline, while the host serves, one
  * unattended turn of `persona` on `goal`, recorded as a task. `state` is the schedule's (active, done once a one-shot
  * fired, stopped); how a firing went is its task's state in `last_task`.
  */

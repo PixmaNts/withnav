@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 /**
- * The owner's scheduled scheduled tasks in Travail (crates/bosco/src/web/scheduled tasks.rs): the list read with ?state=all,
+ * The owner's scheduled tasks in Travail (crates/bosco/src/web/scheduled_tasks.rs): the list read with ?state=all,
  * the form that schedules one, Arrêter, and a scheduled task's task page. A fake host serves synthetic data only.
  */
 type Call = { method: string; path: string; body: string | null }

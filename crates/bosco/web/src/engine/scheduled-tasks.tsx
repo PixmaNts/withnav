@@ -15,7 +15,7 @@ import { stateFr, taskHref } from "./task-words"
 import { createStore } from "../store"
 
 /**
- * The owner's scheduled scheduled tasks (crates/bosco/src/scheduled tasks.rs), apart from passive reminders: at each deadline,
+ * The owner's scheduled tasks (crates/bosco/src/scheduled_tasks.rs), apart from passive reminders: at each deadline,
  * while the host serves, one real turn of the chosen persona runs in the background, on its model, with its rights,
  * in a new conversation of its own, and is recorded as a task. The page only reads them, schedules one when the owner
  * sends the form, and stops one when the owner asks; opening Travail or a task never schedules, stops or runs anything.

@@ -4,8 +4,8 @@
 use super::super::failure::FailureCode;
 use super::ending::Stop;
 use super::reading::{Origin, Reading, reading};
-use super::step::StepDone;
-use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, renewed, run_error};
+use super::step::{StepDone, renewed};
+use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
 use crate::ports::tools::first_unfit;

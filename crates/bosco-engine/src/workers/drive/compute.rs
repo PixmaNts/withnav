@@ -4,8 +4,8 @@
 use super::super::failure::FailureCode;
 use super::agent::MAX_AGENT_DATA_BYTES;
 use super::reading::{evaluate_all, evaluate_value, value_to_json};
-use super::step::{Step, StepEnd};
-use super::{Driven, LEASE_MARGIN_MS, LEASE_MS, lease_left, renewed};
+use super::step::{Step, StepEnd, lease_left, renewed};
+use super::{Driven, LEASE_MARGIN_MS, LEASE_MS};
 use crate::engine::EngineError;
 use crate::ports::tools::declared_result;
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};

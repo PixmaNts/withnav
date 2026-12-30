@@ -33,7 +33,7 @@ use crate::engine::EngineError;
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
-use crate::run::{ClaimToken, RunError};
+use crate::run::RunError;
 use crate::store::Store;
 use crate::store::claim::{ClaimedRun, Limits};
 use crate::store::runs::FinishOutcome;
@@ -469,30 +469,6 @@ pub(crate) async fn simulated_drive(
 /// Time kept between a call's deadline and the claim's expiry, so the second commit lands
 /// while the claim still holds.
 const LEASE_MARGIN_MS: i64 = 5_000;
-
-/// How long a call made at `now` may take before the claim expiring at `expires_at` is at risk.
-fn lease_left(expires_at: i64, now: i64) -> i64 {
-    expires_at
-        .saturating_sub(now)
-        .saturating_sub(LEASE_MARGIN_MS)
-}
-
-/// Renew the run's claim for `lease_ms`: its new expiry, or `None` when the claim is lost.
-async fn renewed(
-    store: &Store,
-    token: &ClaimToken,
-    clock: &Arc<dyn Clock>,
-    lease_ms: i64,
-) -> Result<Option<i64>, EngineError> {
-    match store
-        .renew_claim(token.clone(), lease_ms, clock.clone())
-        .await
-    {
-        Ok(expiry) => Ok(Some(expiry)),
-        Err(RunError::StaleClaim) => Ok(None),
-        Err(error) => Err(run_error(error)),
-    }
-}
 
 /// The most runs one drain drives at once.
 const DRIVEN_AT_ONCE: usize = 4;

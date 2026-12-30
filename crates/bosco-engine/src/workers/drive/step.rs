@@ -8,11 +8,11 @@ use super::local;
 use super::reading::{Origin, Reading};
 use super::tool::tool_step;
 use super::waits::{ask_step, call_step, wait_until};
-use super::{Driven, HostPorts, run_error};
+use super::{Driven, HostPorts, LEASE_MARGIN_MS, run_error};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskStepUpdate};
 use crate::ports::clock::Clock;
-use crate::run::{ClaimToken, RunPosition};
+use crate::run::{ClaimToken, RunError, RunPosition};
 use crate::store::Store;
 use crate::store::checkpoint::NodeOutput;
 use crate::store::definitions::{Handed, other_reader, other_reader_words};
@@ -127,6 +127,30 @@ impl<'d> Step<'_, 'd> {
             self.at.iteration,
             now,
         )?)
+    }
+}
+
+/// How long a call made at `now` may take before the claim expiring at `expires_at` is at risk.
+pub(super) fn lease_left(expires_at: i64, now: i64) -> i64 {
+    expires_at
+        .saturating_sub(now)
+        .saturating_sub(LEASE_MARGIN_MS)
+}
+
+/// Renew the run's claim for `lease_ms`: its new expiry, or `None` when the claim is lost.
+pub(super) async fn renewed(
+    store: &Store,
+    token: &ClaimToken,
+    clock: &Arc<dyn Clock>,
+    lease_ms: i64,
+) -> Result<Option<i64>, EngineError> {
+    match store
+        .renew_claim(token.clone(), lease_ms, clock.clone())
+        .await
+    {
+        Ok(expiry) => Ok(Some(expiry)),
+        Err(RunError::StaleClaim) => Ok(None),
+        Err(error) => Err(run_error(error)),
     }
 }
 

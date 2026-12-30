@@ -4,8 +4,8 @@ use super::super::failure::FailureCode;
 use super::course::loop_back;
 use super::ending::Stop;
 use super::reading::evaluate_all;
-use super::step::{Step, StepEnd};
-use super::{BOSCO, Driven, lease_left, run_error};
+use super::step::{Step, StepEnd, lease_left};
+use super::{BOSCO, Driven, run_error};
 use crate::engine::EngineError;
 use crate::guard::Permit;
 use crate::ports::actuator::EffectOutcome;
@@ -240,7 +240,13 @@ async fn call_tool<'d>(
         Err(RunError::StaleClaim) => return Ok(StepEnd::left(Driven::Lost)),
         Err(error) => return Err(run_error(error)),
     }
-    if matches!(end, StepEnd::Stop(Stop::Finish(_) | Stop::Fail { .. })) {
+    // An app that no longer fits its step is said in the run's path alone.
+    let unusable = match &end {
+        StepEnd::Stop(Stop::Finish(_)) => true,
+        StepEnd::Stop(Stop::Fail { code, .. }) => !matches!(code, FailureCode::AppUnfit(_)),
+        _ => false,
+    };
+    if unusable {
         tracing::warn!(
             run_id = step.token.run_id(),
             step = %step.at.next_node,

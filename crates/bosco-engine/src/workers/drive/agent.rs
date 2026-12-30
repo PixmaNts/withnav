@@ -3,8 +3,8 @@
 use super::super::answer;
 use super::super::failure::FailureCode;
 use super::reading::evaluate_all;
-use super::step::{Step, StepEnd};
-use super::{Driven, LEASE_MARGIN_MS, lease_left, renewed};
+use super::step::{Step, StepEnd, lease_left, renewed};
+use super::{Driven, LEASE_MARGIN_MS};
 use crate::engine::EngineError;
 use crate::ports::agents::{AgentFailure, AgentRequest, BoundedAgentRequest, PersonaAgents};
 use crate::store::agent_calls::Journal;

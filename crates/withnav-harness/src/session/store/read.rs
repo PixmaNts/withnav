@@ -13,7 +13,85 @@ use crate::agent::compaction::Compaction;
 use crate::bus::event::EventEnvelope;
 use crate::provider::openai::ChatMessage;
 
+/// A root conversation that waits on its owner.
+pub struct WaitingConversation {
+    pub session: Ulid,
+    pub title: Option<String>,
+    pub waits_for: WaitingFor,
+}
+
+/// What a waiting conversation waits for.
+pub enum WaitingFor {
+    /// A permission; the host's sentence for the call, when it has one.
+    Permission(Option<String>),
+    /// An answer to this question.
+    Answer(String),
+    /// The secret under this label.
+    Secret(String),
+}
+
 impl HistoryStore {
+    /// The conversations that wait on their owner, as their kept events say, so that one stopped
+    /// with the process counts too: a permission without its resolution, or an `ask` or secret
+    /// after which no turn began and nothing but a shutdown ended the session.
+    pub async fn waiting(&self) -> Result<Vec<WaitingConversation>, String> {
+        let path = Arc::clone(&self.path);
+        blocking(move || {
+            with_read_tx(&path, |tx| {
+                let mut query = tx
+                    .prepare(
+                        "SELECT e.session_id, s.title,
+                                json_extract(e.envelope, '$.payload.question'),
+                                json_extract(e.envelope, '$.payload.details.label'),
+                                json_extract(e.envelope, '$.payload.summary')
+                         FROM events e JOIN sessions s ON s.id = e.session_id
+                         WHERE NOT EXISTS (SELECT 1 FROM child_links c WHERE c.child_id = s.id)
+                           -- Said again so that SQLite uses the `events_asked` index.
+                           AND e.kind IN ('permission.requested', 'agent.yield')
+                           AND (e.kind = 'permission.requested' AND NOT EXISTS (
+                                  SELECT 1 FROM events r WHERE r.session_id = e.session_id
+                                    AND r.seq > e.seq AND r.kind = 'permission.resolved'
+                                    AND json_extract(r.envelope, '$.payload.request_id')
+                                      = json_extract(e.envelope, '$.payload.request_id'))
+                             OR e.kind = 'agent.yield'
+                                AND json_extract(e.envelope, '$.payload.question_call_id') IS NOT NULL
+                                AND NOT EXISTS (
+                                  SELECT 1 FROM events l WHERE l.session_id = e.session_id
+                                    AND l.seq > e.seq AND (l.kind = 'turn.start'
+                                      OR l.kind = 'command.result'
+                                         AND json_extract(l.envelope, '$.payload.name') = 'question'
+                                      OR l.kind = 'session.end'
+                                         AND json_extract(l.envelope, '$.payload.reason') <> 'shutdown')))
+                         GROUP BY e.session_id ORDER BY e.session_id",
+                    )
+                    .map_err(|e| format!("prepare: {e}"))?;
+                let rows = query
+                    .query_map([], |row| {
+                        let question: Option<String> = row.get(2)?;
+                        let secret: Option<String> = row.get(3)?;
+                        let waits_for = match (secret, question) {
+                            (Some(label), _) => WaitingFor::Secret(label),
+                            (None, Some(question)) => WaitingFor::Answer(question),
+                            (None, None) => WaitingFor::Permission(row.get(4)?),
+                        };
+                        Ok((row.get::<_, String>(0)?, row.get(1)?, waits_for))
+                    })
+                    .map_err(|e| format!("query: {e}"))?;
+                rows.map(|row| {
+                    let (id, title, waits_for) = row.map_err(|e| format!("row: {e}"))?;
+                    let session = id.parse().map_err(|e| format!("session id: {e}"))?;
+                    Ok(WaitingConversation {
+                        session,
+                        title,
+                        waits_for,
+                    })
+                })
+                .collect()
+            })
+        })
+        .await
+    }
+
     pub async fn agent_overrides(&self, id: Ulid) -> Result<Option<super::AgentOverrides>, String> {
         Ok(self.meta(id).await?.map(|meta| meta.agent_overrides))
     }

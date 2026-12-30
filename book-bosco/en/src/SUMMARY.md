@@ -1,33 +1,34 @@
 # Summary
 
-[Is it for you?](introduction.md)
+[Bosco in two minutes](introduction.md)
 
 # Get started
 
 - [Install Bosco](install.md)
-- [Install Bosco on NixOS](nixos.md)
-- [Open Bosco in a browser](devices.md)
-- [Sign in with a password](sign-in.md)
-- [Put Bosco behind an HTTPS proxy](behind-a-proxy.md)
-- [Connect a model](first-start.md)
-- [Find your way around the page](screens.md)
+- [Open the page and connect a model](first-start.md)
+- [First conversation, first workflow](first-workflow.md)
 
-# Use
+# Every day
 
 - [Talk to a persona](conversations.md)
-- [Create your first workflow](first-workflow.md)
-- [Choose what starts a workflow](triggers.md)
-- [Answer, fix, stop a workflow](control-workflows.md)
-- [Add a page of your own](extensions.md)
-- [Follow tasks](tasks.md)
-- [Set a reminder or a mission](reminders-missions.md)
-- [Use Telegram](telegram.md)
+- [Answer](answering.md)
+- [Tasks, scheduled tasks and reminders](tasks.md)
+- [Workflows and triggers](workflows.md)
+- [Apps](apps.md)
+- [Telegram](telegram.md)
 
-# Settings and care
+# Set up
 
-- [Set up personas and their permissions](personas.md)
-- [Outside agents](outside-agents.md)
-- [What Bosco remembers about you](memory.md)
+- [Personas, rights and secrets](personas.md)
+- [Outside agents and MCP servers](outside-agents.md)
+- [Access, password, proxy](sign-in.md)
+
+# Maintain
+
 - [Back up, restore, update](backup-update.md)
-- [Known limits](known-limits.md)
-- [Solve a problem](troubleshooting.md)
+- [Troubleshooting and limits](troubleshooting.md)
+
+# Appendices
+
+- [Bosco on NixOS](nixos.md)
+- [Glossary](glossary.md)

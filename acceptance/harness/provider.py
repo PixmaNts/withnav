@@ -4,7 +4,7 @@ It knows one confidential client and the callback addresses registered for it, a
 real provider refuses: another client or secret, another callback address, a code used twice, a
 missing, short or wrong PKCE verifier, a parameter given twice. Its authorization page has one button per identity.
 
-Its address says `localhost` while the assistant's says `127.0.0.1`, so that the browser comes back
+Its address says `localhost` while Bosco's says `127.0.0.1`, so that the browser comes back
 from another site, as it does from a real provider.
 """
 

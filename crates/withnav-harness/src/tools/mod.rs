@@ -111,6 +111,10 @@ pub struct ToolResult {
     /// stores them as attachments of the session and keeps only their references.
     #[serde(skip)]
     pub images: Vec<ToolImage>,
+    /// The call was sent and no usable answer came back: a tool that acts may have acted
+    /// ([`Tool::only_reads`]). For the host's gate; neither stored nor read by a model.
+    #[serde(skip)]
+    pub unanswered: bool,
 }
 
 /// One image a tool returned, as raw bytes. Its `Debug` prints only the size: a screenshot that
@@ -155,6 +159,7 @@ impl std::fmt::Debug for ToolImage {
 impl ToolResult {
     pub fn ok(output: impl Into<String>) -> Self {
         Self {
+            unanswered: false,
             status: ToolStatus::Ok,
             output: output.into(),
             truncated: None,
@@ -181,6 +186,7 @@ impl ToolResult {
             message
         };
         Self {
+            unanswered: false,
             status: ToolStatus::Error,
             output: message.clone(),
             truncated: None,
@@ -197,6 +203,7 @@ impl ToolResult {
     /// A call a captain refused: the model reads `message` back.
     pub fn permission_denied(message: impl Into<String>) -> Self {
         Self {
+            unanswered: false,
             status: ToolStatus::Denied,
             output: String::new(),
             truncated: None,
@@ -218,6 +225,7 @@ impl ToolResult {
     /// Cut while it ran, with the output it produced before the stop.
     pub fn interrupted_with(partial: impl Into<String>) -> Self {
         Self {
+            unanswered: false,
             status: ToolStatus::Interrupted,
             output: partial.into(),
             truncated: None,
@@ -289,15 +297,43 @@ impl ToolContext {
     }
 }
 
+/// Who agrees before a call of a tool runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    /// The permission decision: the rules, the permission flow, the Captain.
+    Decided,
+    /// Only the Captain may approve this specific call, never a reusable rule or a flow.
+    Asked,
+    /// The call changes nothing and sends nothing out: it reads what the host holds, shows or
+    /// proposes. No one is asked, unless a written rule asks or denies.
+    Unasked,
+    /// The tool holds its own scope and confirmation: no rule is read.
+    Own,
+}
+
 pub trait Tool: Send + Sync {
-    fn is_memory_scope_control(&self) -> bool {
-        false
+    /// Who agrees before a call runs.
+    fn approval(&self) -> Approval {
+        Approval::Decided
+    }
+    /// The error a call with `args` would answer whatever the owner said, when the tool can
+    /// tell without doing anything: he is not asked to approve a call that would fail.
+    fn refusal<'a>(
+        &'a self,
+        _args: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolResult>> + Send + 'a>> {
+        Box::pin(async { None })
     }
     /// Whether making this call again with the same arguments is work in progress as long as it
     /// brings another result, such as reading the next batch. Only for a call that acts on
     /// nothing outside: the loop check then waits for a repeated result instead of asking at the
     /// third call (an assistant's owner was asked five times in one answer, 2026-12-23).
     fn repeat_is_progress(&self, _args: &Value) -> bool {
+        false
+    }
+    /// Whether a call changes nothing, here or outside, so that making it twice harms nothing. A
+    /// host notes it as the call leaves, and may make one left without an answer again.
+    fn only_reads(&self) -> bool {
         false
     }
     fn name(&self) -> &str;
@@ -375,6 +411,7 @@ impl Registry {
         match self.get(name) {
             Some(tool) => tool.call(args, cancel, cx).await,
             None => Ok(ToolResult {
+                unanswered: false,
                 status: ToolStatus::Error,
                 output: String::new(),
                 truncated: None,
@@ -749,6 +786,7 @@ mod tests {
     #[test]
     fn tool_result_denied_shape_matches_spec_12_2() {
         let r = ToolResult {
+            unanswered: false,
             status: ToolStatus::Denied,
             output: String::new(),
             truncated: None,

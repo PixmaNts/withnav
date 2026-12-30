@@ -1,6 +1,6 @@
 # Install Bosco
 
-At the end of this page, Bosco runs all the time on your machine. The commands below are for version 0.15.0 on `x86_64`. On `aarch64`, replace this word in the file names.
+At the end of this page, Bosco runs all the time on your machine. The commands below are for version 0.16.1 on `x86_64`. On `aarch64`, replace this word in the file names.
 
 Everything lives in one folder, `~/bosco-home`. All the commands in this guide name it with `--home`. **Never forget this option**: without it, the program looks for its data elsewhere and does not find it.
 
@@ -10,8 +10,8 @@ Take the archive whose name starts with `bosco-`, and its signature, from the [r
 
 ```sh
 cd ~
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.15.0/bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz
-curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.15.0/bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz.minisig
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.16.1/bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.16.1/bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz.minisig
 ```
 
 ## 2. Check the signature
@@ -19,7 +19,7 @@ curl -LO https://github.com/PixmaNts/withnav/releases/download/v0.15.0/bosco-0.1
 Install `minisign` with your system’s package manager, then:
 
 ```sh
-minisign -Vm bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+minisign -Vm bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
 ```
 
 If the check fails, do not install this archive.
@@ -28,12 +28,12 @@ If the check fails, do not install this archive.
 
 ```sh
 mkdir -m 700 ~/bosco-home
-mkdir -p ~/bosco-home/bin/0.15.0
-tar -xzf bosco-0.15.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.15.0 --strip-components=1
-ln -s 0.15.0 ~/bosco-home/bin/current
+mkdir -p ~/bosco-home/bin/0.16.1
+tar -xzf bosco-0.16.1-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.16.1 --strip-components=1
+ln -s 0.16.1 ~/bosco-home/bin/current
 ```
 
-The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them together. The `bin/current` link points to the version in use: an update changes it, and your commands stay the same.
+The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them together. The `bin/current` link points to the version in use: you change it to [update](backup-update.md#update), and your commands stay the same.
 
 ## 4. Prepare the service
 
@@ -41,7 +41,7 @@ The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them togethe
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service
 ```
 
-The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. The lines that contain `systemd-creds` are optional: they encrypt the keys for `systemd`.
+The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps in English. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. The lines that contain `systemd-creds` are optional: they encrypt the keys for `systemd`.
 
 ## 5. Create the server token
 
@@ -71,7 +71,7 @@ systemctl --user enable --now bosco
 loginctl enable-linger $USER
 ```
 
-The last command keeps Bosco active when you log out.
+The last command keeps Bosco active when you close your session.
 
 ## 8. Check
 
@@ -86,7 +86,7 @@ Bosco listening on http://127.0.0.1:8711
 pair a browser: bosco pair --url http://127.0.0.1:8711
 ```
 
-Do not copy the second line: it lacks `--home`. The right command is on the next page, [Open Bosco in a browser](devices.md).
+Do not copy the second line: it lacks `--home`. The right command is on the [next page](first-start.md#1-open-the-page).
 
 ## Try it without installing a service
 
@@ -96,4 +96,6 @@ Do steps 1 to 3, then start Bosco in a terminal:
 BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosco-home serve
 ```
 
-Leave this terminal open. `Ctrl-C` stops Bosco, and every planned start with it. In this mode, the page does not offer updates either.
+Leave this terminal open. `Ctrl-C` stops Bosco, and every planned start with it.
+
+Next: [open the page and connect a model](first-start.md).

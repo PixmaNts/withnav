@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultDecisionInputs, hasEmptyDecisionState, insertInputAlias } from "./inputs";
-import { CATALOGUE } from "./mock/fixtures";
+import { CATALOGUE } from "./fixtures";
 import type { NoulNode, TriggerSpec } from "./types";
 
 const trigger = (name: string, fields: string[]): TriggerSpec => ({ name, payload_fields: fields.map((name) => ({ name, required: true, value_type: "string" })), can_block: false, allowed_actions: [], sample_payload: {}, default_fallback: null });

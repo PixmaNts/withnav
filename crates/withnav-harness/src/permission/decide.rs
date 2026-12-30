@@ -33,6 +33,13 @@ pub enum Control {
     Yolo,
     Bypass,
     Normal,
+    /// This tool requires the Captain's decision on the exact call.
+    Asked,
+    /// The call is on a list the Captain accepted (an approved workflow or app), or its tool
+    /// changes and sends nothing ([`crate::tools::Approval::Unasked`]): it runs unless a written
+    /// rule asks or denies. A `Normal` call whose flows never answer is the other
+    /// frame outside a conversation: only a written rule lets it run.
+    Listed,
 }
 
 /// The rules' answer for a call that no `deny` stopped.
@@ -140,7 +147,7 @@ impl ApprovedBy {
 }
 
 /// The rule an "Always" answer would save.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuleProposal {
     pub action: String,
     pub resource: String,
@@ -287,6 +294,11 @@ impl Lookup {
         self.rules.deny.as_ref().or(self.rules.rule.as_ref())
     }
 
+    /// Whether a written `deny` rule stops the call.
+    pub fn denied(&self) -> bool {
+        self.rules.deny.is_some()
+    }
+
     /// Whether a call the parallel review allowed may still run as the question left it: no
     /// floor, no written `deny` (a loop's included) and the same matching rule as when the
     /// question was raised. Anything else sends the call back through the whole decision, so a
@@ -312,6 +324,10 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
             rules: Evaluation::default(),
             doom: Ok(None),
         });
+    }
+    // A list is consent only beside the rules that could refuse the call.
+    if input.control == Control::Listed && input.store.is_none() {
+        return Err(Error::Invalid("the rule table cannot be opened".into()));
     }
     let floor = floor::check(input.call, input.commands, input.cx);
     let free_read = input.store.is_some() && floor == Floor::None && reads_inside_roots(input);
@@ -447,6 +463,10 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
         Floor::None => {}
     }
 
+    if input.control == Control::Asked {
+        return ask("this call needs your approval".into(), Vec::new(), trace);
+    }
+
     // 4. The protected check: a write to WithNav's own configuration, database or
     // global flows folder needs it, and only it: rules, bypass and a generic
     // flow allow never stand in for it, and it is never saved as a rule. It is
@@ -543,8 +563,10 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
     // `bash` is the exception: a rule on a shell prefix cannot foresee the line
     // that will run, so the flow keeps judging a destructive one. A rule-less
     // `allow` is a validated skill (`lookup`); it is a different provenance from
-    // a written rule, hence the separate label.
-    if rules.result == RuleResult::Allow && input.call.name != "bash" {
+    // a written rule, hence the separate label. A list the Captain accepted is
+    // consent of that second kind, `bash` included.
+    let listed = input.control == Control::Listed && rules.result != RuleResult::Ask;
+    if listed || (rules.result == RuleResult::Allow && input.call.name != "bash") {
         return run(
             if rules.rule.is_none() {
                 ApprovedBy::Validation

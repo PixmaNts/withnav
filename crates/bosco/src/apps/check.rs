@@ -1,0 +1,698 @@
+//! Is a version good: its manifest, its schema on empty data and on a copy of the owner's, its
+//! views before anything was read and on his data, then its tests on recorded answers.
+
+use super::why;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use bosco_core::api::app::Shown;
+use bosco_core::api::display::Display;
+use bosco_core::app::{Files, Input, Kind, Manifest, SCHEMA, TESTS, Trigger, View, arguments};
+use bosco_core::display::{self, read_view};
+use bosco_core::time::zone::{DEFAULT_ZONE, Zone, named_zone};
+use bosco_n1_worker::call::Raise;
+use serde_json::{Map, Value, json};
+
+use super::Running;
+use super::call::{Call, Done, Outgoing, Outside, Silence, World, Writes};
+use super::data::{Data, Mode};
+use super::files::{copy, copy_unchanged, erase};
+use super::reach;
+use super::story::{self, Answers, Expect, Played, Query, Step, Story, Word, find};
+
+/// The hour a test runs at when it does not say: any fixed one, so that it passes tomorrow too.
+const NOW: &str = "2026-12-23T07:30:00+01:00";
+/// What an author sees of one display or one failure.
+pub(super) const SHOWN: usize = 2_500;
+
+#[derive(Default)]
+pub(super) struct Checked {
+    pub faults: Vec<String>,
+    /// What the checks drew.
+    pub shows: Vec<Shown>,
+    /// The titles of the tests that passed.
+    pub passed: Vec<String>,
+    /// The rows each table has before anything was read: the program's own.
+    pub seeds: Vec<(String, i64)>,
+}
+
+/// A folder of its own for the data of one check, gone with it.
+pub(super) struct Bench {
+    dir: PathBuf,
+    pub worker: PathBuf,
+    /// The zone tests are read in: fixed, so that one passes or fails alike for every owner.
+    pub zone: &'static dyn Zone,
+}
+
+impl Bench {
+    pub(super) fn new(under: &Path, worker: &Path) -> Result<Self, String> {
+        let dir = under.join(format!(".check-{}", super::token()));
+        crate::dirs::create_private(&dir).map_err(why)?;
+        let (_, zone) = named_zone(DEFAULT_ZONE).expect("a zone Bosco always knows");
+        Ok(Self {
+            dir,
+            worker: worker.to_owned(),
+            zone,
+        })
+    }
+}
+
+impl Bench {
+    /// A file of this check.
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// The bytes of a consistent copy of the data at `from`.
+    pub(super) fn exported(&self, from: &Path) -> Result<Vec<u8>, String> {
+        let to = self.dir.join("export.sqlite");
+        copy_unchanged(from, &to)?;
+        std::fs::read(&to).map_err(why)
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub(super) fn cut(text: &str, most: usize) -> String {
+    let length = text.chars().count();
+    if length <= most {
+        text.to_owned()
+    } else {
+        let start: String = text.chars().take(most).collect();
+        format!("{start}… [{} more characters]", length - most)
+    }
+}
+
+/// A display as its author reads it: the text Telegram would show.
+pub(super) fn as_text(display: &Display, zone: &dyn Zone) -> String {
+    display::text(display, zone, 40_000)
+}
+
+/// The most a view hands to its page, written as JSON.
+const PAGE_DATA: usize = 256 * 1024;
+
+/// Takes out of what a view returned the `data` of its own page. Only a view with a page has one:
+/// for any other the key stays, and the display's reader refuses it.
+pub(super) fn page_data(value: &mut Value, view: Option<&View>) -> Result<Option<Value>, String> {
+    if view.is_none_or(|view| view.html.is_none()) {
+        return Ok(None);
+    }
+    let data = value.as_object_mut().and_then(|all| all.remove("data"));
+    match data {
+        Some(data) if data.to_string().len() > PAGE_DATA => Err(format!(
+            "data: a page receives at most {} KiB",
+            PAGE_DATA / 1024
+        )),
+        data => Ok(data),
+    }
+}
+
+/// What a view returned as a display, or its faults on one line each. The pictures' addresses are
+/// left as they are: [`super::Apps::pictures`] gave them Bosco's names before.
+pub(super) fn shown(value: &Value, manifest: &Manifest) -> Result<Option<Display>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    // `new` is for the bar's badge, not a part of the display.
+    let mut value = std::borrow::Cow::Borrowed(value);
+    if value.get("new").is_some() {
+        news(&value)?;
+        if let Some(display) = value.to_mut().as_object_mut() {
+            display.remove("new");
+        }
+    }
+    read_view(&value, manifest).map(Some).map_err(|problems| {
+        problems
+            .iter()
+            .take(12)
+            .map(|problem| format!("{}: {}", problem.path, problem.message))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// The keys a view's `new` names, each once; `None` without one. More than 200 are cut, as the
+/// lines of a display are. A key too long is a fault: cut, two things could become one.
+pub(super) fn news(value: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(new) = value.get("new").filter(|new| !new.is_null()) else {
+        return Ok(None);
+    };
+    let keys: Option<Vec<&str>> = new.as_array().and_then(|keys| {
+        keys.iter()
+            .map(|key| key.as_str().filter(|key| crate::bar::is_key(key)))
+            .collect()
+    });
+    keys.map(|keys| Some(crate::bar::keys(keys)))
+        .ok_or_else(|| "new: a list of keys, each a text of 1 to 80 characters".to_owned())
+}
+
+/// The arguments of a view opened from the bar: none, so every input is null.
+pub(super) fn opened(view: &View) -> Value {
+    arguments(&view.input, &Map::new()).unwrap_or_else(|_| json!({}))
+}
+
+struct Version<'a> {
+    bench: &'a Bench,
+    app: Running,
+}
+
+impl Version<'_> {
+    fn text(&self, name: &str) -> &str {
+        self.app.files.get(name).map_or("", String::as_str)
+    }
+
+    fn call(
+        &self,
+        function: &str,
+        args: Value,
+        now: &str,
+        writes: Option<Writes>,
+        path: &Path,
+        world: &mut dyn World,
+    ) -> Done {
+        let call = Call::new(&self.app, function, args, now.to_owned(), writes);
+        call.run(&self.bench.worker, path, world)
+    }
+
+    /// Every view with a place, on the data at `path`, when nobody outside answers.
+    fn views(&self, path: &Path, on: &str, out: &mut Checked) {
+        for view in self
+            .app
+            .manifest
+            .views
+            .iter()
+            .filter(|view| view.place.is_some())
+        {
+            let mut world = Silence::default();
+            let done = self.call(&view.name, opened(view), NOW, None, path, &mut world);
+            let name = &view.name;
+            let drawn = done.result.and_then(|mut value| {
+                page_data(&mut value, Some(view))?;
+                shown(&value, &self.app.manifest)
+            });
+            match drawn {
+                // A view that reads outside may fail when nobody answers: Bosco says so there.
+                Err(_) if world.asked => {}
+                Err(why) => out
+                    .faults
+                    .push(format!("{name}() {on}: {}", with_prints(why, &done.trace))),
+                Ok(None) if view.place == Some(bosco_core::app::Place::Bar) => {
+                    out.faults.push(format!(
+                        "{name}() {on} returns None: a page always shows something, for example what to do first"
+                    ));
+                }
+                Ok(Some(display)) if on == EMPTY && !world.asked => out.shows.push(Shown {
+                    label: if out.seeds.iter().any(|(_, rows)| *rows > 0) {
+                        "Au début, avec les seules lignes du programme"
+                    } else {
+                        "Au début, sans données"
+                    }
+                    .to_owned(),
+                    view: name.clone(),
+                    from: "empty".to_owned(),
+                    display,
+                }),
+                Ok(_) => {}
+            }
+        }
+    }
+
+    fn tests(&self, out: &mut Checked) {
+        let stories = self.app.files.iter();
+        for (file, text) in stories.filter(|(name, _)| name.starts_with(TESTS)) {
+            match story::read(file, text) {
+                Ok(story) => self.play(file, story, out),
+                Err(faults) => out.faults.extend(faults),
+            }
+        }
+    }
+
+    /// Plays a story on data of its own, up to its first step that fails.
+    fn play(&self, file: &str, story: Story, out: &mut Checked) {
+        let path = self.bench.dir.join("test.sqlite");
+        erase(&path);
+        let made = Data::open(&path).and_then(|mut data| data.migrate(self.text(SCHEMA)));
+        if let Err(why) = made {
+            out.faults.push(format!("{file}: {why}"));
+            return;
+        }
+        let mut last = None;
+        for (at, step) in story.steps.iter().enumerate() {
+            let played = match step {
+                Step::Query(query) => queried(query, &path).map(|()| None),
+                Step::Call(played) => self.call_step(played, at, &path),
+            };
+            match played {
+                Ok(display) => last = display.map(|display| (step.name(), display)).or(last),
+                Err(faults) => {
+                    let of = format!("{file}, step {} ({})", at + 1, step.name());
+                    out.faults
+                        .extend(faults.into_iter().map(|fault| format!("{of}: {fault}")));
+                    return;
+                }
+            }
+        }
+        let title = story.title.as_deref().unwrap_or(file).trim().to_owned();
+        out.passed.push(title.clone());
+        out.shows.extend(last.map(|(view, display)| Shown {
+            label: title,
+            view: view.to_owned(),
+            from: "test".to_owned(),
+            display,
+        }));
+    }
+
+    /// A trigger in a story: `before`, then `after` with the simulated answer, unless
+    /// the collection is empty or the step simulates a model failure.
+    fn trigger_step(
+        &self,
+        trigger: &Trigger,
+        step: &Played,
+        at: usize,
+        path: &Path,
+    ) -> Result<(), Vec<String>> {
+        let now = step.now.as_deref().unwrap_or(NOW);
+        let mut world = Recorded::new(step);
+        let (mut trace, mut refused) = (Vec::new(), Vec::new());
+        let mut run = |function: &str, args: Value, side: &str| {
+            let writes = Writes::new(format!("step-{at}-{side}"), function, &args);
+            let done = self.call(function, args, now, Some(writes), path, &mut world);
+            trace.extend(done.trace);
+            refused.extend(done.refused);
+            done.result
+        };
+        let mut result = run(&trigger.before, json!({}), "before");
+        if let Some(collected) = result.clone().ok().filter(|value| !value.is_null()) {
+            let answer = modelled(trigger, step).map_err(|why| vec![why])?;
+            result = if trigger.model.is_some() && answer.is_none() {
+                Ok(Value::Null)
+            } else {
+                let args = json!({"seen": [collected], "answer": answer, "trouble": step.trouble});
+                run(&trigger.after, args, "after")
+            };
+        }
+        refused.extend(world.missing);
+        if !refused.is_empty() {
+            return Err(refused);
+        }
+        match raised(result, &step.expect, &trace)? {
+            Some(value) => compared(&step.expect, &value, None, &trace, self.bench.zone),
+            None => Ok(()),
+        }
+    }
+
+    /// One call of a story, and the display it drew.
+    fn call_step(
+        &self,
+        step: &Played,
+        at: usize,
+        path: &Path,
+    ) -> Result<Option<Display>, Vec<String>> {
+        let one = |fault: String| vec![fault];
+        let name = step.call.as_str();
+        let manifest = &self.app.manifest;
+        if let Some(trigger) = manifest.trigger(name) {
+            return self.trigger_step(trigger, step, at, path).map(|()| None);
+        }
+        if step.answer.is_some() || step.trouble.is_some() {
+            return Err(one(
+                "only a step that runs a trigger takes answer and trouble".to_owned(),
+            ));
+        }
+        let (inputs, tool) = manifest.callable(name).map_err(one)?;
+        let args = arguments(inputs, &given(inputs, &step.args)).map_err(|faults| {
+            faults
+                .iter()
+                .map(|f| format!("args: {f}"))
+                .collect::<Vec<_>>()
+        })?;
+        let now = step.now.as_deref().unwrap_or(NOW);
+        let mut world = Recorded::new(step);
+        let writes = tool.map(|_| Writes::new(format!("step-{at}"), name, &args));
+        let workflow = tool.is_some_and(|tool| tool.workflow.is_some());
+        let mut closed = Silence::closed();
+        let call_world: &mut dyn World = if workflow { &mut closed } else { &mut world };
+        let done = self.call(name, args, now, writes, path, call_world);
+        if closed.halted() {
+            return Err(one("a workflow action cannot reach outside".to_owned()));
+        }
+        let missing: Vec<String> = done.refused.into_iter().chain(world.missing).collect();
+        if !missing.is_empty() {
+            return Err(missing);
+        }
+        let Some(mut value) = raised(done.result, &step.expect, &done.trace)? else {
+            return Ok(None);
+        };
+        // What a page receives is not what he is shown: `expect` is about the display.
+        page_data(&mut value, manifest.view(name)).map_err(one)?;
+        let display = match (&value, tool) {
+            (Value::Object(_), _) => shown(&value, manifest).map_err(one)?,
+            (Value::Null, _) | (_, Some(_)) => None,
+            _ => {
+                return Err(one(format!(
+                    "a view returns a display or None, not {value}"
+                )));
+            }
+        };
+        compared(
+            &step.expect,
+            &value,
+            display.as_ref(),
+            &done.trace,
+            self.bench.zone,
+        )?;
+        Ok(display)
+    }
+}
+
+fn queried(query: &Query, path: &Path) -> Result<(), Vec<String>> {
+    let got = Data::open(path)
+        .and_then(|mut data| data.sql(&query.sql, &[], Mode::Read))
+        .map_err(|why| vec![why])?;
+    let expected = json!(query.rows);
+    if serde_json::from_str::<Value>(&got).unwrap_or_default() == expected {
+        Ok(())
+    } else {
+        Err(vec![format!("rows: expected {expected}, got {got}")])
+    }
+}
+
+/// What the model of `trigger` says in `step`: `None` when it has none, or fails.
+fn modelled(trigger: &Trigger, step: &Played) -> Result<Option<Value>, String> {
+    match (&trigger.model, &step.answer) {
+        (Some(model), Some(answer)) => model
+            .answered(answer)
+            .map(Some)
+            .map_err(|why| format!("the step's answer is not of the form, {why}")),
+        (None, Some(_)) => Err("this trigger has no model step: no answer".to_owned()),
+        (Some(_), None) if step.trouble.is_none() => Err(
+            "write what the model says under \"answer\", or \"trouble\" for a model that fails"
+                .to_owned(),
+        ),
+        (_, None) => Ok(None),
+    }
+}
+
+/// The arguments a story gives, a file by its name alone when it is no text.
+fn given(inputs: &[Input], args: &Map<String, Value>) -> Map<String, Value> {
+    let mut given = args.clone();
+    for input in inputs.iter().filter(|input| input.kind == Kind::File) {
+        let Some(file) = given.get_mut(&input.name).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        file.entry("name").or_insert_with(|| json!("fichier.csv"));
+        if !file.contains_key("text") {
+            let name = file["name"].as_str().unwrap_or_default();
+            let kind = super::given::media_type(name, b"");
+            file.entry("type").or_insert_with(|| json!(kind));
+            file.entry("size").or_insert_with(|| json!(0));
+            let reference = format!("{}story", super::handover::HANDLE);
+            file.insert("ref".to_owned(), json!(reference));
+        }
+    }
+    given
+}
+
+/// What a step got, against the error it expects: `None` when it failed as expected.
+fn raised(
+    result: Result<Value, String>,
+    expect: &Expect,
+    trace: &[String],
+) -> Result<Option<Value>, Vec<String>> {
+    let fault = match (result, expect.raises.as_deref()) {
+        (Err(why), Some(words)) if why.to_lowercase().contains(&words.to_lowercase()) => {
+            return Ok(None);
+        }
+        (Err(why), Some(words)) => format!("the error does not say \"{words}\": {why}"),
+        (Err(why), None) => with_prints(why, trace),
+        (Ok(value), Some(words)) => {
+            format!("an error saying \"{words}\" was expected, got {value}")
+        }
+        (Ok(value), None) => return Ok(Some(value)),
+    };
+    Err(vec![fault])
+}
+
+fn with_prints(why: String, trace: &[String]) -> String {
+    let prints: Vec<&str> = trace
+        .iter()
+        .filter(|line| line.starts_with("print: "))
+        .map(String::as_str)
+        .collect();
+    if prints.is_empty() {
+        why
+    } else {
+        format!("{why}\n{}", cut(&prints.join("\n"), 1_500))
+    }
+}
+
+/// Every text and number of a display, without the names of its fields.
+fn leaves(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| leaves(item, out)),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(name, _)| {
+                !matches!(name.as_str(), "type" | "kind" | "state" | "with" | "open")
+            })
+            .for_each(|(_, value)| leaves(value, out)),
+        Value::String(text) => out.push(text.clone()),
+        Value::Number(number) => out.push(number.to_string()),
+        Value::Null | Value::Bool(_) => {}
+    }
+}
+
+/// Every number of a display.
+fn figures(value: &Value, out: &mut Vec<Option<f64>>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| figures(item, out)),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "with" | "open"))
+            .for_each(|(_, value)| figures(value, out)),
+        Value::Number(number) => out.push(number.as_f64()),
+        _ => {}
+    }
+}
+
+/// A text of `expect` as it is, a number as it is written.
+fn as_word(wanted: &Word) -> String {
+    match wanted {
+        Word::Text(text) => text.clone(),
+        Word::Number(number) => number.to_string(),
+    }
+}
+
+/// Without the capitals and the kinds of space a number is written with.
+fn folded(text: &str) -> String {
+    text.to_lowercase()
+        .replace(['\u{a0}', '\u{202f}', '\u{2009}'], " ")
+}
+
+/// What `expect` asks and the step did not do.
+fn compared(
+    expect: &Expect,
+    value: &Value,
+    display: Option<&Display>,
+    trace: &[String],
+    zone: &dyn Zone,
+) -> Result<(), Vec<String>> {
+    let mut faults = Vec::new();
+    let text = display.map_or_else(
+        || value.as_str().unwrap_or_default().to_owned(),
+        |display| as_text(display, zone),
+    );
+    let mut all = Vec::new();
+    leaves(value, &mut all);
+    let mut numbers = Vec::new();
+    figures(value, &mut numbers);
+    // A figure may be named as the program gave it or as the owner reads it.
+    let (read, raw) = (folded(&text), folded(&all.join("\n")));
+    let word = |wanted: &Word| folded(&as_word(wanted));
+    let shown = |wanted: &Word| {
+        let word = word(wanted);
+        find(&read, &word, 0).is_some()
+            || find(&raw, &word, 0).is_some()
+            || matches!(wanted, Word::Number(number) if numbers.contains(&number.as_f64()))
+    };
+    for wanted in expect.shows.iter().chain(&expect.says) {
+        if !shown(wanted) {
+            faults.push(format!("does not show \"{}\"", as_word(wanted)));
+        }
+    }
+    for wanted in &expect.hides {
+        if shown(wanted) {
+            faults.push(format!(
+                "shows \"{}\", which it should not",
+                as_word(wanted)
+            ));
+        }
+    }
+    let order: Vec<String> = expect.order.iter().map(word).collect();
+    let follows = |text: &str| {
+        let mut from = 0;
+        order.iter().find(|word| match find(text, word, from) {
+            Some(end) => {
+                from = end;
+                false
+            }
+            None => true,
+        })
+    };
+    if let (Some(word), Some(_)) = (follows(&read), follows(&raw)) {
+        faults.push(format!(
+            "\"{word}\" is not shown after the one before it in \"order\""
+        ));
+    }
+    if expect.none && !value.is_null() {
+        faults.push("None was expected".to_owned());
+    }
+    let called = value.to_string();
+    for tool in &expect.buttons {
+        if !called.contains(&format!("\"tool\":{}", json!(tool))) {
+            faults.push(format!("no button calls {tool}"));
+        }
+    }
+    if !faults.is_empty() {
+        if !text.is_empty() {
+            faults.push(format!("it shows:\n{}", cut(&text, SHOWN)));
+        }
+        let prints = with_prints(String::new(), trace);
+        if !prints.is_empty() {
+            faults.push(prints);
+        }
+        return Err(faults);
+    }
+    Ok(())
+}
+
+/// The answers a step wrote for the outside.
+struct Recorded<'a> {
+    step: &'a Played,
+    /// What was asked and the step does not answer, even when the program caught it.
+    missing: Vec<String>,
+}
+
+/// Two spellings of one address are the same: the order and the encoding of its query aside.
+fn canonical(url: &str) -> String {
+    let decoded = |text: &str| {
+        percent_encoding::percent_decode_str(&text.replace('+', " "))
+            .decode_utf8_lossy()
+            .into_owned()
+    };
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|s| !s.is_empty())
+        .map(decoded)
+        .collect();
+    parts.sort();
+    format!("{}?{}", path.trim_end_matches('/'), parts.join("&"))
+}
+
+impl<'a> Recorded<'a> {
+    fn new(step: &'a Played) -> Self {
+        Self {
+            step,
+            missing: Vec::new(),
+        }
+    }
+
+    fn missing(&mut self, kind: &str, answers: &Answers, asked: &str) -> Outside {
+        let known: Vec<&str> = answers.keys().map(String::as_str).collect();
+        let message = format!(
+            "the test has no answer for \"{asked}\"; under \"{kind}\" it has: {}",
+            if known.is_empty() {
+                "nothing".to_owned()
+            } else {
+                known.join(" | ")
+            }
+        );
+        self.missing.push(message.clone());
+        Err((Raise::Os, message))
+    }
+}
+
+impl World for Recorded<'_> {
+    fn send(&mut self, request: &Outgoing, _: Instant) -> Outside {
+        let asked = format!("{} {}", request.method, request.url);
+        let answers = &self.step.send;
+        match answers.get(&asked).or_else(|| answers.get("*")) {
+            Some(answer) => answer.given(reach::site(&request.url), None),
+            None => self.missing("send", answers, &asked),
+        }
+    }
+
+    fn fetch(&mut self, url: &str, form: Option<&str>, _: Instant) -> Outside {
+        let answers = &self.step.fetch;
+        let same = |known: &str| canonical(known.trim_start_matches("GET ")) == canonical(url);
+        let found = answers.iter().find(|(known, _)| same(known));
+        match found.map(|(_, answer)| answer).or_else(|| answers.get("*")) {
+            Some(answer) => answer.given(reach::site(url), form),
+            None => self.missing("fetch", answers, url),
+        }
+    }
+
+    fn tool(&mut self, name: &str, args: Map<String, Value>, _: Instant) -> Outside {
+        let answers = &self.step.tool;
+        let asked = format!("{name} {}", Value::Object(args));
+        let found = answers.get(&asked).or_else(|| answers.get(name));
+        match found.or_else(|| answers.get("*")) {
+            Some(answer) => answer.given(name, None),
+            None => self.missing("tool", answers, &asked),
+        }
+    }
+}
+
+const EMPTY: &str = "with an empty database";
+
+/// Checks `files` as the version of `id` to come. `live` is the owner's data, when there is some.
+/// Blocking: it runs the program once per view and per step.
+pub(super) fn check(bench: &Bench, id: &str, files: &Files, live: Option<&Path>) -> Checked {
+    let mut out = Checked::default();
+    let manifest = match bosco_core::app::read(id, files) {
+        Ok(manifest) => manifest,
+        Err(faults) => {
+            out.faults = faults;
+            return out;
+        }
+    };
+    let version = Version {
+        bench,
+        app: Running::unapproved(id, files.clone(), manifest),
+    };
+    let schema = version.text(SCHEMA);
+    let empty = bench.dir.join("empty.sqlite");
+    let made = Data::open(&empty).and_then(|mut data| {
+        data.migrate(schema)?;
+        data.counted()
+    });
+    match made {
+        Ok(seeds) => out.seeds = seeds,
+        Err(why) => {
+            out.faults.push(why);
+            return out;
+        }
+    }
+    version.views(&empty, EMPTY, &mut out);
+    if let Some(live) = live.filter(|live| live.exists()) {
+        let his = bench.dir.join("his.sqlite");
+        let tried = copy(live, &his)
+            .and_then(|()| Data::open(&his))
+            .and_then(|mut data| data.migrate(schema));
+        match tried {
+            Err(why) => out
+                .faults
+                .push(format!("on a copy of the owner's data: {why}")),
+            Ok(_) => version.views(&his, "on a copy of the owner's data", &mut out),
+        }
+    }
+    if out.faults.is_empty() {
+        version.tests(&mut out);
+    }
+    out
+}

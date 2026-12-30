@@ -25,7 +25,7 @@ Download the VSIX for your platform from the
 [GitHub Releases page](https://github.com/PixmaNts/withnav/releases) and install it:
 
 ```sh
-code --install-extension withnav-linux-x64-0.15.0.vsix   # the version you downloaded
+code --install-extension withnav-linux-x64-0.16.1.vsix   # the version you downloaded
 ```
 
 - `linux-x64` and `linux-arm64` packages bundle `nav`. Nothing else to install.
@@ -62,7 +62,7 @@ The full guide is at **<https://withnav.dev/docs/>**:
 
 To work on the code, read [`ARCHITECTURE.md`](ARCHITECTURE.md) for how it is laid out and
 [`CONTEXT.md`](CONTEXT.md) for the vocabulary. [`docs/README.md`](docs/README.md) lists every document
-and says whether it is current, a specification or historical.
+and says whether it is current or a specification.
 
 ## Bosco, the personal assistant
 

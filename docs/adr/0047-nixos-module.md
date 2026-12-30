@@ -5,8 +5,7 @@ address, the trusted proxies and the secrets).
 
 ## Context
 
-`install-service` writes a user unit, a launch pointer and a credentials folder in a home, and the page
-replaces the program through that pointer. On NixOS the system's configuration decides which program runs,
+`install-service` writes a user unit and a credentials folder in a home. On NixOS the system's configuration decides which program runs,
 and what is written in it ends in a store everyone on the machine can read.
 
 ## Decision
@@ -17,15 +16,13 @@ and what is written in it ends in a store everyone on the machine can read.
   trusted proxies, and the dangerous option of [ADR 0044](0044-no-authentication-option.md), which also
   warns at evaluation. It writes no file of `config/`: the page does, and two writers would undo each
   other. The time zone is one of the page's settings; the language is the system's.
-- **The package is not a release.** The program then never offers to replace itself
-  (`dev_build`), which the read-only store would refuse anyway.
+- **The system updates the program.** Bosco never replaces itself; a new version comes with the module.
 - **Secrets are paths, never values.** Their type refuses a path of the store and a path literal, which Nix
   would copy there. The token of the programs that read health is made at each start when none is given.
 - **A credential of a system service is accepted as systemd makes it.** With systemd 260, a service that runs
   as another user than root gets a file owned by root, in mode 0440, with an access rule that lets that user
-  read. The program refused it, for its owner and for the group digit, which is then the mask of the rules.
-  `credentials.rs` now accepts exactly that list of rules, for its own user, on a file owned by root.
-  Any other owner, mode, rule or reader is refused as before.
+  read. `credentials.rs` accepts a file owned by root in mode 0440, beside an owner-only file, and refuses
+  the rest. It reads the owner and the mode, not the access rule: see the open question below.
 - **The vault's key is copied to `/run/bosco`**, in memory, owned by the service, when it starts. The vault has
   its own check of its key file, and `bosco vault status` run by the wrapper is outside the service, where
   credentials do not exist.
@@ -37,8 +34,8 @@ and what is written in it ends in a store everyone on the machine can read.
   and there is no way to more privileges. Folders outside the service's own are opened one by one with
   `readWritePaths`.
 - **A backup is written before another version starts for the first time**, by the new program, before it
-  changes the databases. If it fails, the service starts all the same: `engine.db` keeps its own copy before
-  an upgrade.
+  changes the databases. If it fails, the service starts all the same: a database of another version is
+  refused and left as it is, never converted.
 
 ## Considered options
 
@@ -48,8 +45,16 @@ and what is written in it ends in a store everyone on the machine can read.
   updates would be outside the system's configuration.
 - *`MemoryDenyWriteExecute`, `RestrictNamespaces`, `PrivateUsers`*: they break Node.js or the sandbox of
   Chromium, which MCP servers and personas run.
-- *Accepting any file owned by root*: a file open to a group would pass.
+- *Accepting any file owned by root*: a file open to a group would pass. The code does let one pass in mode
+  0440: see the open question below.
 - *Options for models, personas or the time zone*: the page changes them all the time.
+
+## Open question (2026-12-30, not decided)
+
+The first version accepted only the access rule systemd writes, for Bosco's own user. The code no longer
+reads it, so a file of root in mode 0440 that a whole group may read is accepted as a private credential.
+This is what the option above set aside. The owner has yet to choose: keep the simpler check and accept that
+option, or read the access rule again.
 
 ## Consequences
 

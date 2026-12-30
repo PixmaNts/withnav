@@ -1,10 +1,38 @@
-# Agents extérieurs
+# Agents extérieurs et serveurs MCP
 
-Un **agent extérieur** est un programme qui sait coder ou travailler sur une machine, comme nav, Claude Code ou Codex. Le Coordinateur peut lui confier un travail, que vous suivez comme une tâche. Bosco lui parle avec ACP (Agent Client Protocol).
+Deux façons d’étendre ce que Bosco sait faire.
+
+| | C’est | Exemple |
+|---|---|---|
+| **Serveur MCP** | Un programme qui apporte des outils à vos personas | une recherche web, vos mails |
+| **Agent extérieur** | Un autre programme qui mène un travail avec son propre modèle et ses propres outils | nav, Claude Code, Codex |
+
+N’ajoutez que ceux auxquels vous faites confiance : ils s’exécutent avec votre compte.
+
+## Ajouter un serveur MCP
+
+1. Ouvrez « Administration », puis « Serveurs MCP ».
+2. Cliquez sur « Ajouter un serveur HTTP » ou « Ajouter une commande locale ».
+3. Remplissez le formulaire, puis « Enregistrer ». Le champ « Jeton » range le jeton dans le coffre à votre place.
+4. Dans « Personas », cochez ses outils pour un persona et enregistrez.
+
+Il n’y a rien à redémarrer. Si Bosco ne joint pas la nouvelle adresse d’un serveur, il le dit et garde l’ancienne connexion.
+
+**Ou demandez à Bosco** : `ajoute camofox, à l’adresse https://camofox.example/mcp`. Il le propose.
+
+1. Saisissez le jeton dans le champ de la proposition, puis « Enregistrer dans le coffre ».
+2. Cliquez sur « Tester », cochez les outils à accorder.
+3. Cliquez sur « Enregistrer ». Si vous écartez la proposition, le jeton est effacé.
+
+- Bosco ne propose que des serveurs HTTP. Les connexions OAuth ne sont pas prises en charge.
+- Remplacer un serveur retire les droits donnés sur l’ancien, sauf les outils cochés.
+- Ne collez jamais un jeton dans la conversation. Si c’est fait, renouvelez-le chez le service.
+
+## Confier un travail à un agent extérieur
 
 Écrivez par exemple « demande à Claude Code de corriger les tests qui échouent, et dis-moi ce qu’il a changé ».
 
-## Déclarer un agent
+### Déclarer un agent
 
 L’agent doit déjà marcher, avec son modèle et son compte, sur la machine où il tourne. Bosco le lance avec le compte qui fait tourner Bosco.
 
@@ -30,9 +58,9 @@ SSH_AUTH_SOCK={env:SSH_AUTH_SOCK}
 
 **Les secrets.** Une variable s’écrit `NOM={secret:nom}` (un secret de Bosco) ou `NOM={env:NOM_CHEZ_BOSCO}`. N’écrivez jamais un jeton dans les arguments.
 
-**Le demander au Coordinateur.** Écrivez par exemple « prépare un agent Codex dans /home/moi/projet ». Il prépare une fiche dans la conversation. Vérifiez la commande, cliquez sur « Essayer », puis sur « Enregistrer », ou sur « Écarter ». Rien n’est lancé avant que vous appuyiez. S’il dit ne pas pouvoir, ouvrez « Personas », « Coordinator », « Droits (outils) », et cochez `acp_agent_draft` dans « Connexions ».
+**Ou demandez à Bosco** : « prépare un agent Codex dans /home/moi/projet ». Il le propose. Vérifiez la commande (« Corriger » ouvre le formulaire, où « Essayer » la lance), puis cliquez sur « Enregistrer » ou « Écarter ». Rien n’est lancé avant.
 
-## Choisir le mode
+### Choisir le mode
 
 Le champ « Mode » est réglé sur « Bypass : il agit sans demander ». L’agent écrit des fichiers et lance des commandes sans vous consulter. Bosco active pour cela le mode correspondant de l’agent : `bypass` pour nav, `bypassPermissions` pour Claude Code, `agent-full-access` pour Codex.
 
@@ -41,23 +69,23 @@ Pour changer, cliquez sur « Modifier », choisissez, puis « Enregistrer »
 - « Son propre mode » : l’agent garde ses réglages à lui. Il ne demande votre accord que si ces réglages le prévoient.
 - un des modes qu’il a annoncés pendant l’essai, sous son nom d’origine.
 
-Un agent qui ne propose pas le bypass garde son propre mode, et la fiche le dit. La tâche indique le mode réellement utilisé.
+Un agent qui ne propose pas le bypass garde son propre mode, et « Agents extérieurs » le dit. La tâche indique le mode réellement utilisé.
 
-## Autoriser le Coordinateur
+### Autoriser Bosco
 
 Déclarer un agent ne suffit pas.
 
-1. Ouvrez « Personas », puis « Coordinator ».
+1. Ouvrez « Personas », puis Bosco.
 2. Dans « Droits (outils) », sous « Agents extérieurs », cochez l’agent.
 3. Cliquez sur « Enregistrer ».
 
-Seul le Coordinateur peut avoir ce droit. Si « N’utiliser que ce modèle » est coché pour lui, rien n’est confié : l’agent appelle son propre modèle.
+Bosco le voit dans les conversations ouvertes ensuite, pas dans celles déjà ouvertes. Lui seul peut avoir ce droit. Si « N’utiliser que ce modèle » est coché pour lui, rien n’est confié : l’agent appelle son propre modèle.
 
-## Confier un travail et le suivre
+### Confier un travail et le suivre
 
-Demandez-le dans une conversation avec le Coordinateur. Une carte peut vous demander votre accord avant que le travail parte, selon vos règles et le modèle « Décision ». L’agent reçoit le but écrit par le Coordinateur et vos mots de ce message, rien d’autre de Bosco.
+Demandez-le dans une conversation avec Bosco. Une autorisation peut vous demander votre accord avant que le travail parte, selon vos règles et le modèle « Décision ». L’agent reçoit le but écrit par Bosco et vos mots de ce message, rien d’autre de Bosco.
 
-Le travail est une tâche dans « Travail » et continue en arrière-plan. La tâche montre ensuite la réponse de l’agent, les outils qu’il a utilisés, son mode et sa version. Cette réponse est un texte venu de l’extérieur : relisez avant de vous y fier. Si les [notifications Telegram](telegram.md#recevoir-les-alertes) sont activées, un message dit que la tâche est finie.
+Le travail est une tâche dans « Travail » et continue en arrière-plan. La tâche montre ensuite la réponse de l’agent, les outils qu’il a utilisés, son mode et sa version. Cette réponse est un texte venu de l’extérieur : relisez avant de vous y fier.
 
 - Un seul travail à la fois par agent. Pendant ce temps, une autre demande est refusée.
 - 30 minutes de travail au plus. L’attente de votre accord ne compte pas.
@@ -65,24 +93,22 @@ Le travail est une tâche dans « Travail » et continue en arrière-plan. La 
 
 Bosco **ne relance jamais** ce travail : l’agent a peut-être déjà modifié des fichiers ou envoyé quelque chose. Si Bosco redémarre, ou perd le lien avec l’agent pendant le travail, la tâche devient « Échouée » avec « Résultat inconnu ». Vérifiez ce qui a été fait, puis redemandez-le dans la conversation. La mention « L’agent n’a rien reçu » signifie que rien n’a commencé.
 
-## Répondre à une demande de l’agent
+### Répondre à une demande de l’agent
 
-Quand l’agent demande un accord, la tâche affiche « Attend votre accord », et « Aujourd’hui » la signale. Ouvrez-la : la demande montre l’appel, par exemple la commande et les dossiers touchés. Cliquez sur « Autoriser une fois » ou sur « Refuser ». Il n’y a pas de « Toujours ».
+Quand l’agent demande un accord, la tâche affiche « Attend votre accord » et « Aujourd’hui » la signale. La demande montre l’appel, par exemple la commande et les dossiers touchés. « Autoriser une fois » ou « Refuser » ; il n’y a pas de « toujours ». [Délais et Telegram](answering.md#si-vous-ne-répondez-pas).
 
-Avec [Telegram](telegram.md), la même demande arrive dans votre conversation privée avec le bot, avec les deux mêmes boutons. Une seule réponse suffit, d’un côté ou de l’autre. Un appel trop long, qui contient un secret masqué ou des caractères trompeurs, ne peut qu’être refusé depuis Telegram : répondez sur la page.
+Si l’agent change l’appel pendant que vous le lisez, rien n’est accordé.
 
-Sans réponse au bout d’une heure (comptée après les heures calmes), c’est un refus. La date limite est écrite sur la demande. Si l’agent change l’appel pendant que vous le lisez, c’est aussi un refus. Le travail, lui, continue.
+### Ce qu’il faut savoir
 
-## Ce qu’il faut savoir
-
-- L’agent suit ses propres règles. Bosco relaie ses demandes, mais **ne l’enferme pas** : le dossier choisi ne limite pas ce qu’il peut lire ou modifier. Les règles et droits de vos personas ne s’appliquent pas à lui.
+- L’agent suit ses propres règles. Bosco relaie ses demandes, mais **ne l’enferme pas** : le dossier choisi ne limite pas ce qu’il peut lire ou modifier. Les règles et les droits de vos personas ne s’appliquent pas à lui.
 - Il appelle son propre modèle, avec son propre compte, qui peut vous être facturé.
 - Par SSH, un arrêt peut ne pas arrêter le travail sur l’autre machine. La tâche le dit quand l’agent n’a pas confirmé.
 - Retirer le droit ou mettre l’agent « En pause » ne coupe pas un travail en cours.
 
-## Quand ça ne marche pas
+### Quand ça ne marche pas
 
-La fiche de l’agent montre le résultat du dernier essai, souvent suivi du message du programme.
+L’agent, dans « Agents extérieurs », montre le résultat du dernier essai, souvent suivi du message du programme.
 
 | Vous lisez | Que faire |
 |---|---|
@@ -95,4 +121,4 @@ La fiche de l’agent montre le résultat du dernier essai, souvent suivi du mes
 | `has no usable model` (nav) | Réglez d’abord un modèle dans nav, sur la machine où il tourne. |
 | `Permission denied (publickey` (SSH) | La clé n’est pas acceptée, ou elle est tenue par un agent SSH : voyez la variable ci-dessus. |
 
-Suite : [ce que Bosco retient de vous](memory.md).
+Suite : [sauvegarder, restaurer, mettre à jour](backup-update.md).

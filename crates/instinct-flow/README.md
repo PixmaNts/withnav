@@ -17,7 +17,7 @@ It never applies actions, reads WithNav settings, resolves credentials or stores
    Failed runs discard all ordinary actions. The host decides whether the event is still
    current before applying fallback proposals.
 5. Combine only blocking outcomes with `combine_verdicts`, then apply selected actions
-   through the host's `ActionExecutor`. Capture application results in `RunRecord`.
+   in the host, which answers with an `ApplyReport` or an `ApplyError`. Capture application results in `RunRecord`.
 6. `replay` uses captured context/questions/answers only and returns no outcome if a newly
    reached decision cannot be compared honestly. It does not invoke any trait callbacks.
    Version 1 records optionally add `NodeRecord.selected_inputs` (alias → reference and

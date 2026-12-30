@@ -46,13 +46,13 @@ cd webui && npm ci && npm run dev
 
 After a change, run `npm run build` there and commit `webui/dist/` with the source.
 
-**Bosco** (`crates/assistant`, Linux only). The personal assistant is a second product on the same
-engine; its [README](https://github.com/PixmaNts/withnav/blob/develop/crates/assistant/README.md) says how to run it. Its web page is in
-`crates/assistant/web`, and its build output `dist-single/` is committed and embedded in the same way.
+**Bosco** (`crates/bosco`, Linux only). The personal assistant is a second product on the same
+engine; its [README](https://github.com/PixmaNts/withnav/blob/develop/crates/bosco/README.md) says how to run it. Its web page is in
+`crates/bosco/web`, and its build output `dist-single/` is committed and embedded in the same way.
 
 ```sh
-cargo build -p assistant -p assistant-n1-worker
-cd crates/assistant/web && npm ci && npm run build
+cargo build -p bosco -p bosco-n1-worker
+cd crates/bosco/web && npm ci && npm run build
 ```
 
 **VS Code extension** (`vscode-withnav/`).
@@ -111,13 +111,13 @@ cd webui && npm run typecheck && npm test
 If you changed Bosco's page:
 
 ```sh
-cd crates/assistant/web && npm run typecheck && npm test
+cd crates/bosco/web && npm run typecheck && npm test
 ```
 
 [`docs/testing.md`](https://github.com/PixmaNts/withnav/blob/develop/docs/testing.md) says what each
 level of tests covers and what a release needs on top. CI runs more than the commands above: also nav
 alone (`cargo test -p withnav --features test-support`), the crate boundaries
-(`python scripts/ci/check_assistant_boundaries.py`) and release builds. The full list is
+(`python scripts/ci/check_bosco_boundaries.py`) and release builds. The full list is
 [`.github/workflows/ci.yml`](https://github.com/PixmaNts/withnav/blob/develop/.github/workflows/ci.yml).
 
 In the description, say what changed for the user and how you verified it.
@@ -125,11 +125,9 @@ In the description, say what changed for the user and how you verified it.
 ### Known traps of the test suite
 
 - **Build the N1 worker before testing Bosco alone.** Its tests start the
-  `bosco-n1-worker` binary, which `cargo test -p assistant` does not build. Run
-  `cargo build -p assistant-n1-worker` first; without it they stop with "the built bosco-n1-worker
+  `bosco-n1-worker` binary, which `cargo test -p bosco` does not build. Run
+  `cargo build -p bosco-n1-worker` first; without it they stop with "the built bosco-n1-worker
   was not found".
-- **Use umask 022.** A test of Bosco's update expects an installed binary with mode 0755. A
-  stricter umask, such as 077, removes those bits and the test fails.
 - **Test from a clean clone or worktree.** Some Navigator tests run without a workspace root, so they
   read the `.withnav/` folder of the checkout itself. That folder is ignored by git: what you keep
   there, such as your own intent record, can change the result on your machine only.

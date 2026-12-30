@@ -7,67 +7,15 @@ use std::time::Duration;
 use withnav::bus::ResumeOutcome;
 use withnav::error::ServerError;
 use withnav::secrets::{SecretScope, SecretSubmission, SecretTtl, SecretView};
-use withnav::session::{Service, SessionId};
+use withnav::session::Service;
 
 mod common;
-use common::server::TestServerConfig;
-
-/// Submits a secret value to `session` with the chosen `scope` and `ttl`.
-async fn submit_secret(
-    service: &Service,
-    session: SessionId,
-    name: &str,
-    value: &str,
-    scope: SecretScope,
-    ttl: SecretTtl,
-) {
-    service
-        .submit_secret(
-            session,
-            &format!("req-{}", ulid::Ulid::generate()),
-            SecretSubmission {
-                name: Some(name.to_string()),
-                value: Some(value.to_string()),
-                ttl,
-                scope,
-                decline: false,
-            },
-        )
-        .await
-        .expect("submit_secret must succeed");
-}
+use common::secrets::store_secret;
+use common::server::{TestServerConfig, clients, temp_workspace};
+use common::talk::Talk;
 
 fn secret_names(views: &[SecretView]) -> Vec<&str> {
     views.iter().map(|v| v.name.as_str()).collect()
-}
-
-/// Stores `name`=`value` for `session`'s conversation tree, with the chosen
-/// scope and ttl, through the same entry point the Captain's "Provide anyway"
-/// uses (no request waits).
-async fn store_secret(
-    service: &Service,
-    session: SessionId,
-    name: &str,
-    value: &str,
-    scope: SecretScope,
-    ttl: SecretTtl,
-) -> SecretView {
-    service
-        .submit_secret(
-            session,
-            &format!("late-{}", ulid::Ulid::generate()),
-            SecretSubmission {
-                name: Some(name.to_string()),
-                value: Some(value.to_string()),
-                ttl,
-                scope,
-                decline: false,
-            },
-        )
-        .await
-        .expect("store secret")
-        .secret
-        .expect("stored view")
 }
 
 fn names(views: &[SecretView]) -> Vec<&str> {
@@ -82,28 +30,20 @@ fn names(views: &[SecretView]) -> Vec<&str> {
 //      and session B's own session secret is unaffected
 #[tokio::test]
 async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
-    let session_a = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session A");
-    let session_b = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session B");
+    let session_a = service.open(&ws).await;
+    let session_b = service.open(&ws).await;
 
     // Session A stores both a session-scoped secret (lasts as long as the conversation)
     // and a workspace-scoped secret (persisted across conversations in the workspace).
-    submit_secret(
+    store_secret(
         &service,
         session_a,
         "A_SESSION_SECRET",
@@ -112,7 +52,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
         SecretTtl::Session,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         session_a,
         "SHARED_WS_SECRET",
@@ -123,7 +63,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     .await;
 
     // Session B stores its own session-scoped secret in the same workspace.
-    submit_secret(
+    store_secret(
         &service,
         session_b,
         "B_SESSION_SECRET",
@@ -174,10 +114,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     // Close session A.
     // In src/session/lifecycle.rs:69-72, Service::close_session invokes
     // self.secrets.end_session(id) when parent_session_id.is_none().
-    service
-        .close_session(session_a)
-        .await
-        .expect("close session A");
+    service.close(session_a).await;
 
     // While closed, listing secrets on A requires a resume because the handle is gone from memory.
     assert!(matches!(
@@ -186,10 +123,7 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
     ));
 
     // The event log for A terminates with `session.end`.
-    let sub = service
-        .subscribe(session_a, None)
-        .await
-        .expect("subscribe to closed A");
+    let sub = service.follow(session_a).await;
     assert!(
         sub.live.is_none(),
         "a closed session has no live event channel"
@@ -256,26 +190,18 @@ async fn close_session_purges_session_secrets_and_preserves_workspace_secrets() 
 //      the workspace-scoped secret and session B's session secret remain
 #[tokio::test]
 async fn delete_session_removes_session_and_preserves_workspace_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
-    let session_c = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session C");
-    let session_b = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create session B");
+    let session_c = service.open(&ws).await;
+    let session_b = service.open(&ws).await;
 
-    submit_secret(
+    store_secret(
         &service,
         session_c,
         "C_SESSION_SECRET",
@@ -284,7 +210,7 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
         SecretTtl::Session,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         session_c,
         "SHARED_WS_SECRET_2",
@@ -293,7 +219,7 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
         SecretTtl::Day,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         session_b,
         "B_SESSION_SECRET",
@@ -351,22 +277,17 @@ async fn delete_session_removes_session_and_preserves_workspace_secrets() {
 //      secrets.end_session, preserving all root session secrets
 #[tokio::test]
 async fn closing_child_session_does_not_purge_root_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
-    let parent = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create parent session");
+    let parent = service.open(&ws).await;
 
-    submit_secret(
+    store_secret(
         &service,
         parent,
         "PARENT_SESSION_SECRET",
@@ -375,7 +296,7 @@ async fn closing_child_session_does_not_purge_root_secrets() {
         SecretTtl::Session,
     )
     .await;
-    submit_secret(
+    store_secret(
         &service,
         parent,
         "PARENT_WS_SECRET",
@@ -482,24 +403,16 @@ async fn closing_child_session_does_not_purge_root_secrets() {
 //      workspace secret survives for B
 #[tokio::test]
 async fn delete_session_ends_conversation_secrets_and_keeps_timed_workspace_ones() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
-    let a = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create A");
-    let b = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create B");
+    let a = service.open(&ws).await;
+    let b = service.open(&ws).await;
 
     store_secret(
         &service,
@@ -592,20 +505,15 @@ async fn delete_session_ends_conversation_secrets_and_keeps_timed_workspace_ones
 //      the secret was given to, and a child owns none
 #[tokio::test]
 async fn deleting_a_child_keeps_the_roots_secrets() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let ws = tmp.path().join("ws");
-    std::fs::create_dir_all(&ws).expect("workspace");
+    let (tmp, ws) = temp_workspace();
 
     let service = Service::new(
         TestServerConfig::unreachable(tmp.path()).config().split().0,
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
     .expect("service");
 
-    let root = service
-        .create_session(&ws, None, false)
-        .await
-        .expect("create root");
+    let root = service.open(&ws).await;
     store_secret(
         &service,
         root,
@@ -625,10 +533,7 @@ async fn deleting_a_child_keeps_the_roots_secrets() {
     )
     .await;
 
-    let child = service
-        .create_child_session(root, "vigie", "check the build")
-        .await
-        .expect("create child");
+    let child = service.child(root, "vigie", "check the build").await;
 
     service.delete(child).await.expect("delete child");
 

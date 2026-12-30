@@ -2,8 +2,8 @@
 
 Date: 2026-12-16
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4.7;
-[03-definitions.md](../architecture/assistant-tech/03-definitions.md) §5. Related:
+Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.md) §4.7;
+[03-definitions.md](../architecture/bosco-tech/03-definitions.md) §5. Related:
 [0020](0020-workflow-closes-its-own-task.md), [0023](0023-task-steps-composable.md).
 Implemented on `feat/workflow-modify`.
 
@@ -66,3 +66,10 @@ the web app consequently treated every card as a new workflow and refused any re
   workflow is `invalid` or its version is gone.
 - The owner can withdraw a tool right, or a persona's right to execute, in Administration › Droits. The
   withdrawal covers every version of the workflow.
+
+2026-12-30. The card is now a proposal (table `proposal`), which the owner accepts or refuses on the page and
+which does not expire. It names the version it offers and the one it is based on; `definition_change`, the
+stored request and its binding are gone. The difference, the rights and the checks are made again each time it
+is read and when it is accepted (`acceptable`, in `store/definitions/mod.rs`). A proposal whose base is no
+longer the active version is not withdrawn: it says why it cannot be accepted (`stale_base`). `CardChange` is
+now `DefinitionChange`.

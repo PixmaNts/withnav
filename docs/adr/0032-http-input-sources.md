@@ -18,8 +18,8 @@ be revoked, and N2 is not declared done because MCP exists.
 
 ## Decision
 
-- **A definition kind `source`, stored as an extension target, approved on a change card.** One
-  schedule, one fixed `https` URL, an N1 program, one declared event. The card shows the exact URL as
+- **A definition kind `source`, stored under its own target kind, accepted as a proposal.** One
+  schedule, one fixed `https` URL, an N1 program, one declared event. The proposal shows the exact URL as
   its network access (`net:<origin>` in the rights delta). Approval installs `source.<id>@1`; a later
   version must keep the same event shape, because workflows subscribe to it.
 - **The host fetches; the program never has network.** One `GET` per occurrence through a broker:

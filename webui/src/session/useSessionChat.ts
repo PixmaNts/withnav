@@ -237,6 +237,10 @@ export function useSessionChat(
   // An answer is bound to the call and turn the card shows; "hold" stops the parallel review.
   const permissions = view.permissions;
   const labels = useChatLabels();
+  // An answer may resume a conversation that was not running: its stream is then read again.
+  const answered = useCallback(async () => {
+    if (stopped) await refreshSummary();
+  }, [stopped, refreshSummary]);
   const answerCard = useCallback(
     async (requestId: string, decision: PermissionDecision, message?: string) => {
       if (!sessionId) return;
@@ -246,17 +250,29 @@ export function useSessionChat(
       } catch (e) {
         throw permissionAnswerError(e, labels);
       }
+      await answered();
     },
-    [sessionId, permissions, client, labels],
+    [sessionId, permissions, client, labels, answered],
   );
-  const holdCard = useMemo(() => ({ hold: (requestId: string) => answerCard(requestId, "hold") }), [answerCard]);
+  const cardActions = useMemo(() => {
+    const ignore = client.ignoreQuestion;
+    return {
+      hold: (requestId: string) => answerCard(requestId, "hold"),
+      ignore: ignore && (async (questionId: string) => {
+        if (!sessionId || readOnly) return;
+        await ignore(sessionId, questionId).catch((e) => { throw permissionAnswerError(e, labels); });
+        await answered();
+      }),
+    };
+  }, [client, sessionId, readOnly, labels, answerCard, answered]);
 
   const answerQuestion = useCallback(
     async (answer: AskAnswer) => {
       if (!sessionId || readOnly) throw new Error(words.composer.readOnly);
       await client.answerQuestion(sessionId, answer);
+      await answered();
     },
-    [sessionId, readOnly, client, words],
+    [sessionId, readOnly, client, words, answered],
   );
 
   return {
@@ -289,7 +305,7 @@ export function useSessionChat(
     backToConfig,
     variantsOf,
     answerCard,
-    holdCard,
+    cardActions,
     answerQuestion,
   };
 }

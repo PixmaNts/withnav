@@ -28,6 +28,7 @@ use withnav::tools::native::ReadTool;
 use withnav::tools::{Registry, ToolContext};
 
 mod common;
+use common::server::clients;
 use common::sse::{
     MockProvider, http_sse, spawn_mock_provider, sse_body, text_response, tool_call_chunk,
 };
@@ -359,7 +360,7 @@ fn make_actor(base_url: String, ws: std::path::PathBuf) -> AgentActor {
         ReasoningHistory::Preserve,
         Some(256),
         cancel_placeholder(),
-        std::sync::Arc::new(withnav_provider::openai::ClientCache::new()),
+        clients(),
     )
 }
 

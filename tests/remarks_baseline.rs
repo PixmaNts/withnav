@@ -167,7 +167,7 @@ async fn diagnostics_update_context_without_a_builtin_trigger_or_log_record() {
 
 #[tokio::test]
 async fn conversation_silence_logs_one_question_and_leaves_the_edit_for_save() {
-    let (feed, _, session) = feed_with_session(Ok(())).await;
+    let (feed, session) = feed_with_session().await;
     let model = Arc::new(ScriptedDecision::new(vec![
         BTreeMap::from([(
             "code_contradicts_conversation".into(),

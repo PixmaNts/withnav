@@ -316,17 +316,6 @@ pub async fn serve(
     serve_state_on(AppState::with_hooks(config, hooks, client_cache)?, listener).await
 }
 
-/// The serve body over an already-bound listener with a fresh shared state —
-/// the testable seam for the real-socket acceptance test (ephemeral
-/// `127.0.0.1:0` bind).
-pub async fn serve_on(
-    config: ServerConfig,
-    listener: tokio::net::TcpListener,
-    client_cache: Arc<ClientCache>,
-) -> Result<(), ServerError> {
-    serve_state_on(AppState::new(config, client_cache)?, listener).await
-}
-
 /// The serve body over an already-bound listener and a CALLER-SUPPLIED
 /// state: the real graceful-shutdown path (`with_graceful_shutdown` +
 /// `shutdown_signal`) runs against the same registry the caller holds, so a
@@ -347,23 +336,13 @@ pub async fn serve_state_on(
     Ok(())
 }
 
-/// Serve until an EXTERNAL shutdown future resolves (the navigator drives it
-/// with its LSP exit), then close every session the same way a signal
-/// would: each one's fence emits `session.end`, then the server drains.
-/// Unlike [`serve_state_on`] there is no signal handler — the caller owns
-/// the shutdown condition.
-pub async fn serve_until(
-    state: AppState,
-    listener: tokio::net::TcpListener,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<(), ServerError> {
-    serve_wrapped_until(state, listener, |router| router, shutdown).await
-}
-
-/// [`serve_until`] with the host's own outer layer around [`app`]: a host that serves the same
-/// routes under a narrower policy (one workspace, no bypass) wraps them here instead of
-/// re-implementing them. A layer `wrap` adds runs before the routes' own host, origin and token
-/// checks, so it may only refuse a request, never admit one those checks would refuse.
+/// Serve until an EXTERNAL shutdown future resolves, with the host's own outer layer around
+/// [`app`]: a host that serves the same routes under a narrower policy (one workspace, no
+/// bypass) wraps them here instead of re-implementing them. A layer `wrap` adds runs before the
+/// routes' own host, origin and token checks, so it may only refuse a request, never admit one
+/// those checks would refuse. When `shutdown` resolves, every session's fence emits
+/// `session.end` before the server drains; unlike [`serve_state_on`] there is no signal handler,
+/// the caller owns the shutdown condition.
 pub async fn serve_wrapped_until(
     state: AppState,
     listener: tokio::net::TcpListener,
@@ -1277,7 +1256,6 @@ mod tests {
                 bind: "127.0.0.1:0".parse().expect("loopback bind"),
                 models_path: None,
                 config_dir: dir.path().join("cfg"),
-                allow_non_loopback: false,
                 bearer_token: None,
                 history_db: dir.path().join("history.db"),
                 data_dir: dir.path().join("data"),
@@ -1668,7 +1646,7 @@ mod tests {
             "500 {\"error\":\"the secret could not be saved; see the server log\",\"reason\":\"secret_not_saved\"}",
             "500 {\"error\":\"the attachment store failed; see the server log\",\"reason\":\"attachments_failed\"}",
             "400 {\"error\":\"message content must be text\"}",
-            "500 {\"error\":\"non-loopback bind refused: 0.0.0.0:1 (pass --allow-non-loopback to override)\"}",
+            "500 {\"error\":\"nav listens on this machine only: use 127.0.0.1 or ::1\"}",
             "500 {\"error\":\"invalid models.json: x\"}",
             "500 {\"error\":\"model resolution error: no API key found for provider\"}",
             "400 {\"error\":\"malformed request body: x\"}",

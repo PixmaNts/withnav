@@ -28,7 +28,7 @@ export interface SecretRequest { name: string; label: string; reason: string; de
 /** How the server settled a secret request (`message.received.secret`). */
 export interface SecretNote { requestId?: string; name: string; outcome: "stored" | "declined"; scope?: SecretScope; ttl?: SecretTtl; expiresAt?: string }
 export type Question = {
-  type: "question"; text: string; questionCallId?: string; choices?: AskChoices; answer?: AskAnswer;
+  type: "question"; text: string; questionCallId?: string; choices?: AskChoices; answer?: AskAnswer; ignored?: boolean;
   /** Set for a `request_secret`: the card asks for a value instead of an answer. */
   secret?: SecretRequest; secretNote?: SecretNote; agent?: string | null;
 };
@@ -85,6 +85,8 @@ export interface Turn {
 }
 
 export interface Permission {
+  /** What the call will do, in the host's words, when it says. */
+  summary?: string;
   alwaysLabel?: string;
   skillName?: string;
   requestId: string;
@@ -95,6 +97,8 @@ export interface Permission {
   scope: { kind: string; value: string };
   arguments: string;
   childSessionId?: string;
+  /** The server keeps this request when it stops, and takes its answer after a restart. */
+  kept?: boolean;
   /** `allow_once` | `allow_folder` | `deny` | `cancelled` | `expired`, absent while waiting. */
   resolution?: string;
   /** What a denial told the model, or why an Always answer was not saved. */
@@ -243,7 +247,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       next.currentTurn = null;
       next.pause = null;
       next.items = next.items.map((item) => (item.kind === "turn" && item.status === "running" ? { ...item, status: "interrupted" } : item));
-      next.permissions = mapRecord(next.permissions, (perm) => (perm.resolution ? perm : { ...perm, resolution: "cancelled" }));
+      next.permissions = mapRecord(next.permissions, (perm) => (perm.resolution || perm.kept ? perm : { ...perm, resolution: "cancelled" }));
       next.tools = mapRecord(next.tools, (call) => (call.status === "running" ? { ...call, status: "interrupted" } : call));
       return next;
     case "message.received": {
@@ -268,10 +272,14 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           if (!settled) return notice(next, envelope.seq, note.outcome === "stored" ? `Secret $${note.name} provided for ${note.scope === "workspace" ? "this workspace" : "this session"}.` : `Secret $${note.name} declined.`, "info");
           return next;
         }
-        // A written answer settles a waiting secret request: the agent reads the text instead.
-        next.items = next.items.map((item) => item.kind === "turn" && item.parts.some((part) => part.type === "question" && part.secret && !part.secretNote) ? {
-          ...item, parts: item.parts.map((part) => part.type === "question" && part.secret && !part.secretNote ? { ...part, secretNote: { name: part.secret.name, outcome: "declined" as const, requestId: part.questionCallId } } : part),
-        } : item);
+        // A written message settles what waits: the agent reads it in place of a secret, or as the
+        // answer to a choice.
+        next.items = next.items.map((item) => item.kind === "turn" ? { ...item, parts: item.parts.map((part) => {
+          if (part.type !== "question") return part;
+          if (part.secret && !part.secretNote) return { ...part, secretNote: { name: part.secret.name, outcome: "declined" as const, requestId: part.questionCallId } };
+          if (part.choices && !part.answer && !part.ignored && !p.answer) return { ...part, answer: { question_call_id: part.questionCallId!, selected: [] } };
+          return part;
+        }) } : item);
         if (p.answer?.question_call_id) {
           next.items = next.items.map((item) => item.kind === "turn" ? {
             ...item, parts: item.parts.map((part) => part.type === "question" && part.questionCallId === p.answer.question_call_id ? { ...part, answer: p.answer as AskAnswer } : part),
@@ -396,10 +404,13 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           scope: { kind: str(p.scope?.kind), value: str(p.scope?.value) },
           arguments: str(p.arguments),
           alwaysLabel: typeof p.always_label === "string" ? p.always_label : undefined,
+          summary: typeof p.summary === "string" ? p.summary : undefined,
           skillName: typeof p.skill_script?.skill === "string" ? p.skill_script.skill : undefined,
           childSessionId: typeof p.child_session_id === "string" ? p.child_session_id : undefined,
           callDigest: typeof p.call_digest === "string" ? p.call_digest : undefined,
           turnId: typeof p.turn_id === "string" ? p.turn_id : undefined,
+          // A subagent's request ends with the server, whatever its copy here says.
+          kept: p.resume && !p.child_session_id ? true : undefined,
         },
       };
       // Shown where it happened: inside the running turn, else on its own.
@@ -476,7 +487,13 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     case "command.result": {
       const name = str(p.name);
-      // Not a command: what the watchdog says, as the terminal client shows it.
+      // Not commands: a question ignored, and what the watchdog says, as the terminal client shows it.
+      if (name === "question") {
+        next.items = next.items.map((item) => item.kind === "turn" ? {
+          ...item, parts: item.parts.map((part) => part.type === "question" && part.questionCallId === p.data?.ignored ? { ...part, ignored: true } : part),
+        } : item);
+        return next;
+      }
       if (name === "watchdog") return p.data?.captain_committed || !str(p.data?.message) ? next : notice(next, envelope.seq, str(p.data.message), "info");
       if (p.ok !== false && ["goal_check", "remember", "forget", "memory"].includes(name)) next.sessionEpoch += 1;
       if (p.ok !== false && name === "goal_check") {

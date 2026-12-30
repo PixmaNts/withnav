@@ -10,8 +10,9 @@ use withnav::server::AppState;
 
 mod common;
 use common::TestEnv as Env;
-use common::server::{TestServerConfig, captain_command};
+use common::server::TestServerConfig;
 use common::sse::{http_sse, spawn_capturing_provider, sse_body, text_chunk};
+use common::talk::Talk;
 
 fn text(reply: &str) -> Vec<u8> {
     http_sse(&sse_body(&[&text_chunk(reply)]))
@@ -33,7 +34,7 @@ fn offered(body: &str) -> Vec<String> {
 async fn turns_ended(state: &AppState, id: ulid::Ulid, count: usize) {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let sub = state.subscribe(id, None).await.unwrap();
+            let sub = state.follow(id).await;
             let ended = match sub.replay {
                 withnav::bus::ResumeOutcome::Replay(all) => {
                     all.iter().filter(|e| e.kind == "turn.end").count()
@@ -69,12 +70,9 @@ async fn the_advertised_tools_are_the_next_requests_and_none_once_stopped() {
         "---\ndescription: No shell\nmode: primary\nmodel: mock/mock-model\ntools:\n  bash: false\n---\nWork without a shell.",
     )
     .unwrap();
-    let id = state.create_session(&env.ws, None, false).await.unwrap();
+    let id = state.open(&env.ws).await;
     let before = state.advertised_tools(id).expect("live");
-    state
-        .send(captain_command(id, "first".into()))
-        .await
-        .unwrap();
+    state.say(id, "first").await;
     turns_ended(&state, id, 1).await;
     assert_eq!(before, offered(&provider.bodies()[0]));
     assert!(before.iter().any(|t| t == "write"), "{before:?}");
@@ -84,21 +82,15 @@ async fn the_advertised_tools_are_the_next_requests_and_none_once_stopped() {
     let mut expected = before.clone();
     expected.retain(|t| t != "bash");
     assert_eq!(narrowed, expected);
-    state
-        .send(captain_command(id, "second".into()))
-        .await
-        .unwrap();
+    state.say(id, "second").await;
     turns_ended(&state, id, 2).await;
     assert_eq!(narrowed, offered(&provider.bodies()[1]));
 
-    state.close_session(id).await.unwrap();
-    let seq = state.session_summary(id).await.unwrap().current_seq;
+    state.close(id).await;
+    let seq = state.summary(id).await.current_seq;
     assert_eq!(state.advertised_tools(id), None);
-    assert_eq!(state.session_summary(id).await.unwrap().current_seq, seq);
-    assert_eq!(
-        state.session_summary(id).await.unwrap().actor_state,
-        "stopped"
-    );
+    assert_eq!(state.summary(id).await.current_seq, seq);
+    assert_eq!(state.summary(id).await.actor_state, "stopped");
     assert_eq!(state.advertised_tools(ulid::Ulid::generate()), None);
     assert_eq!(provider.bodies().len(), 2);
 }

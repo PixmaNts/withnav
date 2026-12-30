@@ -44,7 +44,7 @@ Ouvrez le lien dans votre navigateur dans les 5 minutes. Il sert une fois. Si vo
 
 ## Le coffre
 
-Sans clé, le [coffre des secrets](first-start.md) reste verrouillé : la page ne peut garder aucun secret, et vous ne pouvez pas régler de fournisseur d’identité.
+Sans clé, le [coffre des secrets](install.md#6-créer-le-coffre-des-secrets) reste verrouillé : la page ne peut garder aucun secret, et vous ne pouvez pas régler de fournisseur d’identité.
 
 1. Créez la clé, une seule fois :
 
@@ -183,7 +183,7 @@ Après un premier `nixos-rebuild switch`, l’utilisateur `authelia-main` existe
    sudo systemctl restart authelia-main
    ```
 
-Si vous avez déjà Authelia, ajoutez seulement le client. La page [Se connecter](sign-in.md#se-connecter-avec-authelia-ou-un-autre-fournisseur) dit comment créer le secret et son empreinte.
+Si vous avez déjà Authelia, ajoutez seulement le client. La page [Accès](sign-in.md#se-connecter-avec-authelia-ou-un-autre-fournisseur) dit comment créer le secret et son empreinte.
 
 Ensuite :
 
@@ -218,7 +218,7 @@ Pour un [agent extérieur](outside-agents.md) sur ce serveur, le programme doit 
 
 ### Lui ouvrir une autre machine
 
-Bosco tourne sous son propre compte, `bosco`, qui n’a aucune clé SSH. Créez-lui la sienne, puis affichez-la :
+Bosco tourne sous son propre compte, `bosco`, qui n’a aucune clé SSH. Créez-lui la sienne, puis affichez-la :
 
 ```bash
 sudo -u bosco mkdir -p -m 700 /var/lib/bosco/.ssh
@@ -226,19 +226,19 @@ sudo -u bosco ssh-keygen -t ed25519 -N '' -C bosco -f /var/lib/bosco/.ssh/id_ed2
 sudo cat /var/lib/bosco/.ssh/id_ed25519.pub
 ```
 
-Ajoutez cette ligne au fichier `~/.ssh/authorized_keys` du compte choisi sur l’autre machine, de préférence un compte sans droits d’administration. Relevez l’empreinte de cette machine, sur la machine elle-même :
+Ajoutez cette ligne au fichier `~/.ssh/authorized_keys` du compte choisi sur l’autre machine, de préférence un compte sans droits d’administration. Relevez l’empreinte de cette machine, sur la machine elle-même :
 
 ```bash
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Puis connectez-vous une fois depuis le serveur de Bosco. N’acceptez que si l’empreinte affichée est la même :
+Puis connectez-vous une fois depuis le serveur de Bosco. N’acceptez que si l’empreinte affichée est la même :
 
 ```bash
 sudo -u bosco ssh vous@machine true
 ```
 
-Si vous avez changé `stateDir`, remplacez `/var/lib/bosco` par votre dossier. Cette clé n’a pas de mot de passe : qui la copie a le même accès que Bosco. Les sauvegardes faites par Bosco ne la contiennent pas ; après une restauration ailleurs, créez-en une nouvelle. Pour retirer l’accès, effacez la ligne de `authorized_keys`.
+Si vous avez changé `stateDir`, remplacez `/var/lib/bosco` par votre dossier. Cette clé n’a pas de mot de passe : qui la copie a le même accès que Bosco. Les sauvegardes faites par Bosco ne la contiennent pas ; après une restauration ailleurs, créez-en une nouvelle. Pour retirer l’accès, effacez la ligne de `authorized_keys`.
 
 ## Les sauvegardes
 
@@ -279,19 +279,24 @@ nix flake update withnav
 sudo nixos-rebuild switch --flake .#server
 ```
 
-La page ne propose pas de mise à jour ici : elle dit la version installée et « Installé par NixOS ».
+La version installée est écrite en bas d’« Administration » (« Version installée »).
 
 Avant le premier démarrage d’une nouvelle version, une sauvegarde est écrite. Si elle échoue, faute de place par exemple, Bosco démarre quand même et le journal le dit : `journalctl -u bosco`. Elle s’appelle `backup-…-before-…`, et c’est vous qui la supprimez dans la page.
 
-### Revenir en arrière
-
-`nixos-rebuild switch --rollback` ramène l’ancien programme, pas les anciennes données. Si la nouvelle version avait changé la base, l’ancienne ne démarre pas, et ne change rien. Le journal dit `database version … is newer than supported version …` :
+**La 0.16.1 refuse les données et les sauvegardes de la 0.16.0, et les laisse telles quelles.** Elle ne démarre pas, et le journal dit `comes from another version of Bosco`. [Revenez en arrière](#revenir-en-arrière), ou partez d’un dossier vide, où tout ce que règle la page est à refaire :
 
 ```sh
-journalctl -u bosco -n 20
+sudo systemctl stop bosco
+sudo mv -T /var/lib/bosco /var/lib/bosco.before
+sudo systemd-tmpfiles --create --prefix=/var/lib/bosco
+sudo systemctl start bosco
 ```
 
-Restaurez la sauvegarde `backup-…-before-…`, comme ci-dessus. Ce qui s’est passé depuis est perdu.
+Demandez ensuite [le premier lien](#le-premier-lien).
+
+### Revenir en arrière
+
+`nixos-rebuild switch --rollback` ramène l’ancien programme. Si la nouvelle version avait refusé les données, elle n’y a rien changé : l’ancienne les retrouve telles quelles. Si vous étiez parti d’un dossier vide, arrêtez d’abord Bosco et remettez `/var/lib/bosco.before` à sa place.
 
 ## Sans authentification (dangereux)
 

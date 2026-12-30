@@ -1,9 +1,10 @@
-use crate::agent::actor::{AgentActor, AgentState, PendingInteraction};
+use crate::agent::actor::{AgentActor, AgentState};
 use crate::agent::authorize::{self, Authorized};
 use crate::agent::context::Breakdown;
 use crate::agent::host::GatePoint;
 use crate::agent::permissions::{PermissionDecision, PermissionError, PermissionRequest, Scope};
 use crate::agent::prompt::{assistant_history_message, build_request_with_contract};
+use crate::agent::question::Question;
 use crate::agent::response::{HumanRequest, StepOutcome};
 use crate::error::{AgentError, ProviderError};
 use crate::permission::decisions::Outcome;
@@ -12,7 +13,7 @@ use crate::provider::openai::ChatMessage;
 use crate::provider::{AssistantMessage, StreamDelta, ToolCall};
 use std::path::{Path, PathBuf};
 
-use crate::tools::{ToolResult, ToolStatus};
+use crate::tools::{Approval, ToolResult, ToolStatus};
 
 /// Children retain their renewable step budget.
 pub const DEFAULT_MAX_STEPS: usize = 50;
@@ -228,7 +229,7 @@ async fn run_steps_inner(
         });
         match run_skill(actor, &call, observe, None, None).await {
             One::Ask(request, destination) => {
-                actor.pending = Some(PendingInteraction::Permission {
+                actor.pending = Some(Question::Permission {
                     request: request.clone(),
                     call,
                     remaining_calls: vec![],
@@ -575,6 +576,26 @@ async fn run_steps_inner(
                     reject_call(actor, call, reason, observe);
                     continue;
                 }
+                // The same decision as a conversation's, with nobody to ask. Nothing is published,
+                // so a call that runs carries no permission evidence into what the model reads.
+                match authorize::authorize_bound(actor, call, 1, None, false, target.as_deref())
+                    .await
+                {
+                    Authorized::Run(_) => {}
+                    Authorized::Denied { message, note } => {
+                        deny_call(actor, call, message, note, observe);
+                        continue;
+                    }
+                    Authorized::Refused(message) => {
+                        reject_call(actor, call, message, observe);
+                        continue;
+                    }
+                    Authorized::Ask(request) => {
+                        reject_call(actor, call, request.reason, observe);
+                        continue;
+                    }
+                    Authorized::Interrupted => return Ok(RunOutcome::Interrupted),
+                }
                 let result = execute_call_observed(
                     actor,
                     call,
@@ -636,9 +657,7 @@ async fn run_steps_inner(
                         append_interrupted(actor, id);
                     }
                 }
-                actor.pending = Some(PendingInteraction::Ask {
-                    tool_call_id: request.tool_call_id.clone(),
-                });
+                actor.pending = Some(Question::about(request.clone()));
                 actor.state = AgentState::Yielded;
                 return Ok(RunOutcome::Yielded(request));
             }
@@ -724,7 +743,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     if actor.cancel.is_cancelled() {
         return None;
     }
-    let Some(PendingInteraction::Permission { request, call, .. }) = &actor.pending else {
+    let Some(Question::Permission { request, call, .. }) = &actor.pending else {
         return None;
     };
     // On a host that gates every action, a skill validation's Always is settled here, before
@@ -763,7 +782,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
             },
         };
         let error = outcome.as_ref().err().cloned();
-        if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
+        if let Some(Question::Permission { request, .. }) = &mut actor.pending {
             request.always_saved = Some(outcome.map(|()| Vec::new()));
         }
         return error;
@@ -780,12 +799,12 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     let always = request.always.clone();
     let call = call.clone();
     let target = match &actor.pending {
-        Some(PendingInteraction::Permission { destination, .. }) => destination.clone(),
+        Some(Question::Permission { destination, .. }) => destination.clone(),
         _ => None,
     };
     let saved = authorize::save_always(actor, &call, &always, target.as_deref()).await;
     let error = saved.as_ref().err().cloned();
-    if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
+    if let Some(Question::Permission { request, .. }) = &mut actor.pending {
         request.always_saved = Some(saved);
     }
     error
@@ -796,7 +815,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
 pub fn pending_bypass_eligible(actor: &AgentActor) -> bool {
     matches!(
         &actor.pending,
-        Some(PendingInteraction::Permission { request, .. })
+        Some(Question::Permission { request, .. })
             if !request.requires_captain && (request.tool != "skill" || request.skill_rule)
     )
 }
@@ -810,26 +829,26 @@ pub async fn resolve_permission_with_origin(
 ) -> Result<RunOutcome, ResolveError> {
     let decision = decision.current();
     if decision == PermissionDecision::AllowAlways
-        && matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. })
+        && matches!(&actor.pending, Some(Question::Permission { request, .. })
             if request.id == request_id && !request.reusable_approval)
     {
         return Err(PermissionError::Stale.into());
     }
     if origin == super::permissions::PermissionOrigin::Metacognition
         && (decision != PermissionDecision::AllowOnce
-            || !matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. })
+            || !matches!(&actor.pending, Some(Question::Permission { request, .. })
                 if request.id == request_id && request.review.is_some()))
     {
         return Err(PermissionError::Stale.into());
     }
-    if matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. }) if request.id == request_id && request.tool == "skill" && !request.skill_rule)
+    if matches!(&actor.pending, Some(Question::Permission { request, .. }) if request.id == request_id && request.tool == "skill" && !request.skill_rule)
     {
         return resolve_skill(actor, decision, origin, observe).await;
     }
     let bypass = origin == super::permissions::PermissionOrigin::Bypass;
     let reviewed = origin == super::permissions::PermissionOrigin::Metacognition;
     match &actor.pending {
-        Some(PendingInteraction::Permission { request, .. }) if request.id == request_id => {
+        Some(Question::Permission { request, .. }) if request.id == request_id => {
             // The review may only allow once, and only a request it was given.
             if (reviewed && (request.review.is_none() || decision != PermissionDecision::AllowOnce))
                 || (bypass
@@ -842,7 +861,7 @@ pub async fn resolve_permission_with_origin(
         }
         _ => return Err(PermissionError::Stale.into()),
     }
-    let Some(PendingInteraction::Permission {
+    let Some(Question::Permission {
         mut request,
         call,
         remaining_calls,
@@ -859,17 +878,36 @@ pub async fn resolve_permission_with_origin(
         if let Some(id) = request.decision_id {
             authorize::update(actor, id, Outcome::Cancelled, answer.as_ref(), None);
         }
-        append_interrupted(actor, &call.id);
-        for rest in &remaining_calls {
-            append_interrupted(actor, &rest.id);
-        }
-        actor.state = AgentState::Idle;
+        stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
         return Ok(RunOutcome::Interrupted);
     }
+    // A kept request may be answered days later: what it was about is read again.
+    let late = actor.host.keeps_questions
+        && matches!(
+            decision,
+            PermissionDecision::AllowOnce | PermissionDecision::AllowAlways
+        );
+    // `write` replaces the whole file: an approval given before the owner changed it would
+    // erase that change, whatever the gate says of the call now.
+    let overwrites = late
+        && call.name == "write"
+        && destination
+            .as_deref()
+            .is_some_and(|file| written_since(file, request.id));
+    let changed = late
+        && !overwrites
+        && (rebind(actor, &call, destination.clone()).is_err()
+            || authorize::denied_now(actor, &call, destination.as_deref()).await);
     let one = match decision {
+        _ if overwrites => {
+            request.id = ulid::Ulid::generate();
+            request.reason = FILE_CHANGED.into();
+            request.always_saved = None;
+            One::Ask(request, destination)
+        }
         // Bypass decides the call again under its own control level, so a
         // deny rule written since the question still stops it.
-        PermissionDecision::AllowOnce if bypass => {
+        _ if changed || bypass => {
             run_decided(actor, &call, observe, request.repeats, request.decision_id).await
         }
         // The review answered a question raised earlier: the rules and the floor are read again
@@ -948,7 +986,7 @@ pub async fn resolve_permission_with_origin(
     match one {
         One::Settled => {}
         One::Ask(fresh, destination) => {
-            actor.pending = Some(PendingInteraction::Permission {
+            actor.pending = Some(Question::Permission {
                 request: fresh.clone(),
                 call,
                 remaining_calls,
@@ -959,11 +997,7 @@ pub async fn resolve_permission_with_origin(
             return Ok(RunOutcome::PermissionRequired(*fresh));
         }
         One::Interrupted => {
-            append_interrupted(actor, &call.id);
-            for rest in &remaining_calls {
-                append_interrupted(actor, &rest.id);
-            }
-            actor.state = AgentState::Idle;
+            stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
             return Ok(RunOutcome::Interrupted);
         }
     }
@@ -973,6 +1007,17 @@ pub async fn resolve_permission_with_origin(
         Calls::Permission(request) => return Ok(RunOutcome::PermissionRequired(*request)),
     }
     Ok(run_steps(actor, observe, steps_left).await?)
+}
+
+/// Why a request is asked again for a file written since it was first asked.
+const FILE_CHANGED: &str =
+    "the file was changed after this was asked: allowing it now replaces what it holds";
+
+/// Whether `file` was written after the request `asked` was raised: its id carries that time.
+fn written_since(file: &Path, asked: ulid::Ulid) -> bool {
+    std::fs::metadata(file)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|written| written > asked.datetime())
 }
 
 /// Rejects the held call and every call held behind it with the Captain's words.
@@ -1009,7 +1054,7 @@ async fn resolve_skill(
     {
         return Err(PermissionError::Stale.into());
     }
-    let Some(PendingInteraction::Permission {
+    let Some(Question::Permission {
         request,
         call,
         remaining_calls,
@@ -1031,10 +1076,7 @@ async fn resolve_skill(
     });
     if actor.cancel.is_cancelled() {
         actor.end_skill_turn();
-        append_interrupted(actor, &call.id);
-        for rest in &remaining_calls {
-            append_interrupted(actor, &rest.id);
-        }
+        stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
         return Ok(RunOutcome::Interrupted);
     }
     if let PermissionDecision::Reject { message } = decision {
@@ -1070,10 +1112,7 @@ async fn resolve_skill(
             Admission::Run(note) => gate = Some(note),
             Admission::Done(One::Interrupted) => {
                 actor.end_skill_turn();
-                append_interrupted(actor, &call.id);
-                for rest in &remaining_calls {
-                    append_interrupted(actor, &rest.id);
-                }
+                stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
                 return Ok(RunOutcome::Interrupted);
             }
             // Refused by a rule: the refusal is in the transcript.
@@ -1242,6 +1281,18 @@ async fn skill_admission(
             Admission::Done(One::Settled)
         }
     }
+}
+
+/// Reads the skill a `skill` call names and binds the call to that content.
+pub(super) async fn snapshot_skill(actor: &AgentActor, call: &mut ToolCall) -> Result<(), String> {
+    let skills = actor.skills.clone();
+    let name = call.args["name"].as_str().unwrap_or("").to_owned();
+    let snapshot = tokio::task::spawn_blocking(move || skills.snapshot(&name))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))?;
+    call.args["snapshot_id"] = serde_json::json!(snapshot.id);
+    call.args["location"] = serde_json::json!(snapshot.location);
+    Ok(())
 }
 
 /// How a pass over a message's tool calls ended.
@@ -1452,28 +1503,13 @@ async fn run_calls(
                 reject_call(actor, &call, message, observe);
                 continue;
             }
-            let skills = actor.skills.clone();
-            let name = call.args["name"].as_str().unwrap_or("").to_owned();
-            let snapshot = tokio::task::spawn_blocking(move || skills.snapshot(&name))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            match snapshot {
-                Ok(snapshot) => {
-                    call.args["snapshot_id"] = serde_json::json!(snapshot.id);
-                    call.args["location"] = serde_json::json!(snapshot.location);
-                }
-                Err(error) => {
-                    reject_call(actor, &call, error, observe);
-                    continue;
-                }
+            if let Err(error) = snapshot_skill(actor, &mut call).await {
+                reject_call(actor, &call, error, observe);
+                continue;
             }
         }
         if actor.cancel.is_cancelled() {
-            append_interrupted(actor, &call.id);
-            for rest in &calls {
-                append_interrupted(actor, &rest.id);
-            }
-            actor.state = AgentState::Idle;
+            stop_calls(actor, std::iter::once(&call).chain(&calls));
             return Calls::Interrupted;
         }
         let progresses = actor
@@ -1494,7 +1530,7 @@ async fn run_calls(
         match run_decided(actor, &call, observe, repeats, None).await {
             One::Settled => {}
             One::Ask(request, destination) => {
-                actor.pending = Some(PendingInteraction::Permission {
+                actor.pending = Some(Question::Permission {
                     request: request.clone(),
                     call,
                     remaining_calls: calls.into(),
@@ -1505,11 +1541,7 @@ async fn run_calls(
                 return Calls::Permission(request);
             }
             One::Interrupted => {
-                append_interrupted(actor, &call.id);
-                for rest in &calls {
-                    append_interrupted(actor, &rest.id);
-                }
-                actor.state = AgentState::Idle;
+                stop_calls(actor, std::iter::once(&call).chain(&calls));
                 return Calls::Interrupted;
             }
         }
@@ -1602,13 +1634,36 @@ async fn run_decided(
         }
         return one;
     }
+    let (one, dispatched) = decide_and_run(actor, call, observe, repeats, previous).await;
+    if let Some(id) = previous {
+        // A question answered by bypass must not stay pending when the call's
+        // own path never settled it: the call is now a free read inside the
+        // roots, or it was refused or interrupted before running.
+        authorize::settle_bypass_answer(actor, id, dispatched);
+    }
+    one
+}
+
+/// Runs a non-skill call and reports whether it was dispatched, so a bypass
+/// answer can still settle the question it resolved on every exit path.
+async fn decide_and_run(
+    actor: &mut AgentActor,
+    call: &ToolCall,
+    observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
+    repeats: usize,
+    previous: Option<i64>,
+) -> (One, bool) {
     // A gated host decides on the target the call names now, and runs it on that one alone.
     let bound = bind_target(actor, call);
     if let Err(message) = preflight(actor, call, bound.as_deref()) {
         reject_call(actor, call, message, observe);
-        return One::Settled;
+        return (One::Settled, false);
     }
-    if actor.yolo {
+    let approval = actor
+        .registry
+        .get(&call.name)
+        .map_or(Approval::Decided, |tool| tool.approval());
+    if actor.yolo && approval != Approval::Asked {
         // Nothing was decided, so the decision table gets no row; the call's own
         // events still say `approved_by: yolo`.
         return run_yolo(actor, call, observe).await;
@@ -1617,17 +1672,24 @@ async fn run_decided(
     // children, never on files, commands or the network: no rule covers them.
     // Each child's own calls go through the decision.
     // Native memory controls enforce their own scope and confirmation rules.
-    if actor
-        .registry
-        .get(&call.name)
-        .is_some_and(|tool| tool.is_memory_scope_control())
+    if approval == Approval::Own
         || (actor.permission_store.is_some()
             && matches!(
                 call.name.as_str(),
                 "task" | "steer_subagent" | "decide_subagent" | "intent" | "reveal"
             ))
     {
-        return execute_and_settle(actor, call, None, None, observe).await;
+        return (
+            execute_and_settle(actor, call, None, None, observe).await,
+            true,
+        );
+    }
+    if matches!(approval, Approval::Decided | Approval::Asked)
+        && let Some(tool) = actor.registry.get(&call.name)
+        && let Some(refused) = tool.refusal(&call.args).await
+    {
+        settle_unrun(actor, call, refused, observe);
+        return (One::Settled, false);
     }
     let note =
         match authorize::authorize_bound(actor, call, repeats, previous, false, bound.as_deref())
@@ -1636,7 +1698,7 @@ async fn run_decided(
             Authorized::Run(note) => note,
             Authorized::Denied { message, note } => {
                 deny_call(actor, call, message, note, observe);
-                return One::Settled;
+                return (One::Settled, false);
             }
             Authorized::Ask(mut request) => {
                 request.repeats = repeats;
@@ -1650,30 +1712,33 @@ async fn run_decided(
                                 authorize::update(actor, id, Outcome::Cancelled, None, None);
                             }
                             reject_call(actor, call, message, observe);
-                            return One::Settled;
+                            return (One::Settled, false);
                         }
                     },
                     None => decided_target(actor, call),
                 };
-                return One::Ask(request, target);
+                return (One::Ask(request, target), false);
             }
-            Authorized::Interrupted => return One::Interrupted,
+            Authorized::Interrupted => return (One::Interrupted, false),
             Authorized::Refused(message) => {
                 reject_call(actor, call, message, observe);
-                return One::Settled;
+                return (One::Settled, false);
             }
         };
     if actor.cancel.is_cancelled() {
-        return One::Interrupted;
+        return (One::Interrupted, false);
     }
     let destination = match rebind(actor, call, bound) {
         Ok(destination) => destination,
         Err(message) => {
             reject_call(actor, call, message, observe);
-            return One::Settled;
+            return (One::Settled, false);
         }
     };
-    execute_and_settle(actor, call, destination.as_deref(), Some(note), observe).await
+    (
+        execute_and_settle(actor, call, destination.as_deref(), Some(note), observe).await,
+        true,
+    )
 }
 
 /// Runs a call the Captain allowed, on the target the request named.
@@ -1824,28 +1889,31 @@ async fn run_yolo(
     actor: &mut AgentActor,
     call: &ToolCall,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
-) -> One {
+) -> (One, bool) {
     if call.name == "skill" {
-        return run_skill(actor, call, observe, None, None).await;
+        return (run_skill(actor, call, observe, None, None).await, true);
     }
     let target = bind_target(actor, call);
     if let Err(message) = preflight(actor, call, target.as_deref()) {
         reject_call(actor, call, message, observe);
-        return One::Settled;
+        return (One::Settled, false);
     }
     if actor.cancel.is_cancelled() {
-        return One::Interrupted;
+        return (One::Interrupted, false);
     }
     // Searches get their target too, so the host tells the tool the root is trusted.
     let destination = decided_target(actor, call);
-    execute_and_settle(
-        actor,
-        call,
-        destination.as_deref(),
-        Some(yolo_approval()),
-        observe,
+    (
+        execute_and_settle(
+            actor,
+            call,
+            destination.as_deref(),
+            Some(yolo_approval()),
+            observe,
+        )
+        .await,
+        true,
     )
-    .await
 }
 
 /// Dispatches `call` and appends its result to the transcript.
@@ -1869,6 +1937,21 @@ fn reject_call(
     message: String,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
 ) {
+    settle_unrun(
+        actor,
+        call,
+        ToolResult::error("tool_error", message),
+        observe,
+    );
+}
+
+/// Settles a call that is not dispatched with `result`.
+fn settle_unrun(
+    actor: &mut AgentActor,
+    call: &ToolCall,
+    mut result: ToolResult,
+    observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
+) {
     // In yolo the refusal carries the same evidence as a run: nothing was asked.
     let approval = actor.yolo.then(yolo_approval);
     observe_pre_call(
@@ -1879,7 +1962,6 @@ fn reject_call(
             .and_then(|note| note.get("permission_gate")),
         observe,
     );
-    let mut result = ToolResult::error("tool_error", message);
     if let Some(note) = &approval {
         merge_approval_metadata(&mut result.metadata, note);
     }
@@ -1913,6 +1995,37 @@ fn bounded_refusal(code: &str) -> AgentError {
     })
 }
 
+/// Runs `call`, and again while it gets no answer, the host lets it leave again and still admits it.
+async fn run_until_answered(
+    actor: &AgentActor,
+    call: &ToolCall,
+    destination: Option<&Path>,
+    cx: &crate::tools::ToolContext,
+) -> Result<ToolResult, crate::error::ToolError> {
+    let only_reads = actor.only_reads(&call.name);
+    let mut sent = 0;
+    loop {
+        let cancel = actor.cancel.child_token();
+        let result = actor
+            .registry
+            .dispatch(&call.name, call.args.clone(), cancel, cx)
+            .await?;
+        sent += 1;
+        let again = actor.host.gate.as_ref().filter(|_| result.unanswered);
+        let Some(pause) = again.and_then(|gate| gate.leaves_again(only_reads, sent)) else {
+            return Ok(result);
+        };
+        tokio::select! {
+            () = tokio::time::sleep(pause) => {}
+            () = actor.cancel.cancelled() => return Ok(result),
+        }
+        // The tool may have been withdrawn meanwhile. The call is already noted as leaving.
+        if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, destination) {
+            return Ok(ToolResult::error("tool_error", message));
+        }
+    }
+}
+
 async fn execute_call_observed(
     actor: &AgentActor,
     call: &ToolCall,
@@ -1943,12 +2056,12 @@ async fn execute_call_observed(
         Some(message) => Ok(ToolResult::error("tool_error", message)),
         None => {
             if let Some(observer) = observer {
-                if !observer.dispatched(&call.id, &call.name).await {
+                let only_reads = actor.only_reads(&call.name);
+                if !observer.dispatched(&call.id, &call.name, only_reads).await {
                     return Err(bounded_refusal("bounded_call_not_recorded"));
                 }
                 recorded = true;
             }
-            let args = call.args.clone();
             let mut cx = actor.tool_context.clone();
             if actor.yolo {
                 // No root confinement either: yolo is the Captain's word for the whole machine.
@@ -1964,10 +2077,7 @@ async fn execute_call_observed(
                 destination: destination.to_path_buf(),
                 yolo: actor.yolo,
             });
-            actor
-                .registry
-                .dispatch(&call.name, args, actor.cancel.child_token(), &cx)
-                .await
+            run_until_answered(actor, call, destination, &cx).await
         }
     };
     let mut result = match dispatched {
@@ -1975,7 +2085,7 @@ async fn execute_call_observed(
         Err(e) => ToolResult::error("tool_error", e.to_string()),
     };
     if let Some(observer) = observer.filter(|_| recorded)
-        && !observer.settled(&call.id, &call.name, result.status).await
+        && !observer.settled(&call.id, &call.name, &result).await
     {
         return Err(bounded_refusal("bounded_call_not_recorded"));
     }
@@ -2159,20 +2269,20 @@ pub(crate) fn append_tool_result(actor: &mut AgentActor, tool_call_id: &str, res
 }
 
 /// Settles a call that never started.
-fn append_interrupted(actor: &mut AgentActor, tool_call_id: &str) {
+pub(crate) fn append_interrupted(actor: &mut AgentActor, tool_call_id: &str) {
     append_tool_result(actor, tool_call_id, &ToolResult::not_started());
 }
 
-#[cfg(test)]
-#[path = "loop_permission_tests.rs"]
-mod permission_tests;
+/// Settles the calls a stopped turn leaves unrun.
+fn stop_calls<'a>(actor: &mut AgentActor, calls: impl IntoIterator<Item = &'a ToolCall>) {
+    for call in calls {
+        append_interrupted(actor, &call.id);
+    }
+    actor.state = AgentState::Idle;
+}
 
 #[cfg(test)]
-#[path = "loop_image_tests.rs"]
-mod image_tests;
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::agent::actor::AgentActor;
     #[cfg(unix)]
@@ -2318,12 +2428,12 @@ mod tests {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
-    pub(super) struct MockServer {
-        pub(super) url: String,
-        pub(super) requests: Arc<Mutex<Vec<String>>>,
+    pub(crate) struct MockServer {
+        pub(crate) url: String,
+        pub(crate) requests: Arc<Mutex<Vec<String>>>,
     }
 
-    pub(super) async fn spawn_mock(responses: Vec<Vec<u8>>) -> MockServer {
+    pub(crate) async fn spawn_mock(responses: Vec<Vec<u8>>) -> MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -2346,22 +2456,22 @@ mod tests {
         }
     }
 
-    pub(super) struct KeepAliveMockServer {
-        pub(super) url: String,
-        pub(super) requests: Arc<Mutex<Vec<String>>>,
-        pub(super) accept_count: Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) struct KeepAliveMockServer {
+        pub(crate) url: String,
+        pub(crate) requests: Arc<Mutex<Vec<String>>>,
+        pub(crate) accept_count: Arc<std::sync::atomic::AtomicUsize>,
         shutdown: CancellationToken,
         server_handle: tokio::task::JoinHandle<()>,
     }
 
     impl KeepAliveMockServer {
-        pub(super) async fn stop(self) {
+        pub(crate) async fn stop(self) {
             self.shutdown.cancel();
             let _ = self.server_handle.await;
         }
     }
 
-    pub(super) async fn spawn_keep_alive_mock(responses: Vec<String>) -> KeepAliveMockServer {
+    pub(crate) async fn spawn_keep_alive_mock(responses: Vec<String>) -> KeepAliveMockServer {
         use std::collections::VecDeque;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2532,7 +2642,7 @@ mod tests {
         server.stop().await;
     }
 
-    pub(super) fn make_actor(
+    pub(crate) fn make_actor(
         base_url: String,
         registry: Registry,
         cancel: CancellationToken,
@@ -2571,7 +2681,7 @@ mod tests {
     }
 
     /// Loop tests that are not about permissions run under one rule that allows everything.
-    pub(super) fn allow_everything(actor: &AgentActor) {
+    pub(crate) fn allow_everything(actor: &AgentActor) {
         actor
             .permission_store
             .as_ref()
@@ -2586,7 +2696,7 @@ mod tests {
             .unwrap();
     }
 
-    pub(super) fn registry_all() -> Registry {
+    pub(crate) fn registry_all() -> Registry {
         let mut r = Registry::new();
         r.register(Box::new(ReadTool));
         r.register(Box::new(BashTool));
@@ -3225,7 +3335,7 @@ mod tests {
     }
 
     /// One assistant message holding the given `(id, tool, arguments)` calls.
-    pub(super) fn calls_chunk(calls: &[(&str, &str, serde_json::Value)]) -> String {
+    pub(crate) fn calls_chunk(calls: &[(&str, &str, serde_json::Value)]) -> String {
         let calls: Vec<serde_json::Value> = calls
             .iter()
             .enumerate()
@@ -3245,7 +3355,7 @@ mod tests {
         .to_string()
     }
 
-    pub(super) fn text_chunk(text: &str) -> String {
+    pub(crate) fn text_chunk(text: &str) -> String {
         serde_json::json!({"choices": [{
             "index": 0,
             "delta": {"content": text},
@@ -3254,14 +3364,14 @@ mod tests {
         .to_string()
     }
 
-    pub(super) fn registry_gated() -> Registry {
+    pub(crate) fn registry_gated() -> Registry {
         let mut r = registry_all();
         r.register(Box::new(WriteTool));
         r.register(Box::new(GrepTool));
         r
     }
 
-    pub(super) fn as_build(actor: &mut AgentActor) {
+    pub(crate) fn as_build(actor: &mut AgentActor) {
         actor.role = Some(
             crate::agent::definitions::Agents::builtin()
                 .get("build")
@@ -3270,7 +3380,7 @@ mod tests {
         );
     }
 
-    pub(super) fn tool_result_of(actor: &AgentActor, id: &str) -> Option<String> {
+    pub(crate) fn tool_result_of(actor: &AgentActor, id: &str) -> Option<String> {
         actor.transcript.iter().find_map(|m| match m {
             ChatMessage::Tool {
                 tool_call_id,
@@ -3348,7 +3458,7 @@ mod tests {
         assert!(tool_result_of(&actor, "g1").unwrap().contains("needle"));
         assert_eq!(tool_result_of(&actor, "w1"), None);
         assert_eq!(tool_result_of(&actor, "r1"), None);
-        let Some(PendingInteraction::Permission {
+        let Some(Question::Permission {
             call,
             remaining_calls,
             ..
@@ -3387,7 +3497,7 @@ mod tests {
     /// A build actor with a scripted provider, yielded on a pending `write`
     /// of `a.txt` followed by a second `write` of `b.txt` in the same message.
     /// Returns the two targets and the mock server.
-    pub(super) async fn yielded_on_two_writes(
+    pub(crate) async fn yielded_on_two_writes(
         then: Vec<Vec<u8>>,
     ) -> (
         AgentActor,
@@ -3425,7 +3535,7 @@ mod tests {
         (actor, a, b, server)
     }
 
-    pub(super) fn pending_id(actor: &AgentActor) -> ulid::Ulid {
+    pub(crate) fn pending_id(actor: &AgentActor) -> ulid::Ulid {
         actor.pending_permission().unwrap().id
     }
 
@@ -3556,9 +3666,7 @@ mod tests {
         .await;
         assert!(matches!(idle, Err(ResolveError::Rejected(_))));
 
-        actor.pending = Some(PendingInteraction::Ask {
-            tool_call_id: "ask_1".into(),
-        });
+        actor.pending = Some(Question::ask("ask_1"));
         let asked = resolve_permission(
             &mut actor,
             ulid::Ulid::generate(),
@@ -3567,10 +3675,7 @@ mod tests {
         )
         .await;
         assert!(matches!(asked, Err(ResolveError::Rejected(_))));
-        assert!(matches!(
-            actor.pending,
-            Some(PendingInteraction::Ask { .. })
-        ));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
     }
 
     #[tokio::test]
@@ -3591,7 +3696,7 @@ mod tests {
     #[tokio::test]
     async fn a_stop_settles_every_held_call_as_interrupted() {
         let (mut actor, a, b, _server) = yielded_on_two_writes(vec![]).await;
-        actor.interrupt_pending_permission();
+        actor.end_question(NOT_RUN);
         assert!(!actor.has_pending());
         assert!(!a.exists() && !b.exists());
         // The model reads that nothing ran, never an empty success.
@@ -3970,7 +4075,7 @@ mod tests {
                 args: serde_json::json!({"path":path}),
                 args_valid: true,
             };
-            let flows = Arc::new(super::permission_tests::FakeFlows::new(mode));
+            let flows = Arc::new(crate::agent::tests::permission::FakeFlows::new(mode));
             actor.tool_flows = Some(flows.clone());
             let mut approved = Vec::new();
             let one = run_decided(

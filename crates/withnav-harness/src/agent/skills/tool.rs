@@ -4,8 +4,8 @@
 //! directory, then the relative paths of the files next to it (the model
 //! opens them with `read`/`grep`, which accept skill roots for reading
 //! only). Failures are structured errors with a stable `code`:
-//! `skill_unknown`, `skill_ambiguous`, `skill_disabled`, `skill_unreadable`
-//! and `skill_oversized`.
+//! `skill_unknown`, `skill_ambiguous`, `skill_disabled`,
+//! `skill_not_validated` and `skill_unreadable`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -20,8 +20,6 @@ use crate::tools::{Tool, ToolContext, ToolResult};
 
 /// The largest body the tool returns; a bigger one is an error, not a cut.
 pub const MAX_BODY_BYTES: usize = 32 * 1024;
-/// The most resource paths listed.
-pub const MAX_RESOURCES: usize = 64;
 
 pub struct SkillTool {
     skills: Arc<Skills>,
@@ -34,6 +32,10 @@ impl SkillTool {
 }
 
 impl Tool for SkillTool {
+    fn only_reads(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "skill"
     }

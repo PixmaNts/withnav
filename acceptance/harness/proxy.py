@@ -24,7 +24,7 @@ def missing():
 
 
 class Proxy:
-    """Listens on a free port at once; `upstream` is set to the assistant's port once known."""
+    """Listens on a free port at once; `upstream` is set to Bosco's port once known."""
 
     def __init__(self, folder):
         self.errors = []

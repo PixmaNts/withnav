@@ -14,7 +14,7 @@ import urllib.request
 from types import SimpleNamespace
 
 from harness.fakes import Call, Model
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 MODEL_PORT = 8900
 COOKIES = pathlib.Path.home() / ".bosco-cookies"
@@ -69,7 +69,7 @@ def serve_model():
     http.server.ThreadingHTTPServer(("127.0.0.1", MODEL_PORT), Handler).serve_forever()
 
 
-class Browser(Assistant):
+class Browser(Bosco):
     """The harness's client, with cookies that outlive the command."""
 
     def __init__(self, url):
@@ -84,17 +84,17 @@ class Browser(Assistant):
         self.jar.save(ignore_discard=True)
 
     def shell(self, command):
-        """The result of `command` in the Coordinator's shell, allowed once."""
-        groups = self.get("personas/coordinator/definition")["tools"]
+        """The result of `command` in Bosco's shell, allowed once."""
+        groups = self.get("personas/bosco/definition")["tools"]
         shell = next(group for group in groups if group["id"] == "shell")
         if not any(tool["granted"] for tool in shell["tools"]):
-            self.grant("coordinator", tool_group=("shell", "bash"))
-        asked, results = self.say("coordinator", SHELL + json.dumps(command))
+            self.grant("bosco", tool_group=("shell", "bash"))
+        asked, results = self.say("bosco", SHELL + json.dumps(command))
         return {"asked": asked, "result": results.get("bash")}
 
     def count(self):
         """When each piece of a slow answer arrived, in seconds after the first."""
-        route = "personas/coordinator/conversations"
+        route = "personas/bosco/conversations"
         route += "/" + self.request("POST", route, {})["session_id"]
         body = {"content": [{"type": "text", "text": COUNT}]}
         arrived = []

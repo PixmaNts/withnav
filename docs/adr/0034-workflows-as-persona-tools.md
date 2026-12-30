@@ -53,8 +53,8 @@ and the run writes as the persona, not for the owner. An owner's "Always" allow 
 `workflow_call` (or on a pinned tool) only skips the permission question; each workflow still
 needs its own execute grant, so the rule never widens what a persona may call.
 
-This decision refines the [product model](../architecture/assistant-engine.md) and
-[call semantics](../architecture/assistant-tech/01-execution-core.md). It supersedes the
+This decision refines the [product model](../architecture/bosco-engine.md) and
+[call semantics](../architecture/bosco-tech/01-execution-core.md). It supersedes the
 proposal to run a full agent inside a workflow. It neither removes the existing one-shot
 `agent` step nor claims that all of the above is already implemented.
 
@@ -64,7 +64,7 @@ proposal to run a full agent inside a workflow. It neither removes the existing 
   grants none.
 - 2026-12-22: implemented. A persona sees its pinned workflows as tools, finds the others with
   `workflow_search` and calls them with `workflow_call`. The Coordinator proposes `allow` and `pin`, and the
-  owner approves them on the card. The set is fixed when a conversation starts.
+  owner approves them with the proposal. The set is fixed when a conversation starts.
 - 2026-12-22: the `agent` step is no longer one-shot only. It may list tools and take up to 20 turns
-  ([execution core, section 6.4](../architecture/assistant-tech/01-execution-core.md#64-the-agent-step)). It is still
+  ([execution core, section 6.4](../architecture/bosco-tech/01-execution-core.md#64-the-agent-step)). It is still
   a bounded call, not a persona session.

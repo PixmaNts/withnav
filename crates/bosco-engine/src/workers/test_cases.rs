@@ -1,0 +1,766 @@
+//! Test cases for a workflow proposal: each case runs one synthetic event through the production
+//! driver in a private in-memory store, with every external port answered from the case's
+//! fixtures. A step with no fixture ends the case as `fixture_missing` before any port is
+//! reached, so nothing outside the private store is ever called or sent; tool calls and effects
+//! are recorded in the private store only.
+
+use bosco_core::time::instant;
+use bosco_core::time::zone::OwnerZone;
+use std::collections::BTreeMap;
+use std::future::ready;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bosco_core::api::web::{
+    ExpectedTask, TestCase, TestCaseReport, TestEvent, TestMismatch, TestPartial, TestVerdict,
+};
+use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{Answer, Step, StepKind, Workflow};
+use bosco_core::n0::{schema, value};
+use serde_json::{Value, json};
+
+use crate::Permit;
+use crate::engine::EngineError;
+use crate::ports::actuator::{ActuatorFuture, EffectOutcome};
+use crate::ports::agents::{
+    AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
+};
+use crate::ports::clock::{Clock, Wait};
+use crate::ports::models::{
+    CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
+};
+use crate::ports::tools::{
+    PersonaTools, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
+};
+use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
+use crate::store::Store;
+use crate::store::claim::Limits;
+use crate::store::effects::ToolTarget;
+use crate::store::test_cases::{CaseEvent, CaseRun, CreatedTask, ProposalSnapshot};
+use crate::workers::drive::{self, CannedSteps, Driven, HostPorts};
+
+/// The claim owner of a test-case run; private to the in-memory store.
+const OWNER: &str = "test-case-driver";
+/// The most step ids one case's report lists.
+const MAX_STEPS_LISTED: usize = 40;
+/// The longest `expected` or `got` text of a mismatch, in characters.
+const MAX_TEXT: usize = 240;
+
+/// Why the run was stopped before a step.
+enum Stop {
+    Missing(String),
+    Invalid(String, &'static str),
+    Unsupported(String),
+}
+
+/// What the hook and the canned ports share during one case.
+#[derive(Default)]
+struct Trace {
+    current: String,
+    steps: Vec<String>,
+    truncated: bool,
+    stop: Option<Stop>,
+}
+
+/// The canned ports of one case: every answer is a fixture of the step being run.
+struct Canned {
+    fixtures: BTreeMap<String, Value>,
+    trace: Mutex<Trace>,
+}
+
+impl Canned {
+    fn fixture(&self) -> Option<Value> {
+        let trace = self.trace.lock().unwrap_or_else(|e| e.into_inner());
+        self.fixtures.get(&trace.current).cloned()
+    }
+}
+
+impl crate::ports::actuator::Actuator for Canned {
+    type Request = ToolRequest;
+    type Response = ToolAnswer;
+    type Error = ToolFailure;
+
+    fn perform(
+        &self,
+        _permit: Permit,
+        _request: ToolRequest,
+    ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
+        let outcome = match self.fixture() {
+            Some(structured) => EffectOutcome::Succeeded(ToolAnswer {
+                structured: Some(structured),
+                is_error: false,
+            }),
+            None => EffectOutcome::Failed(ToolFailure::Unavailable("no canned result".into())),
+        };
+        Box::pin(ready(outcome))
+    }
+}
+
+impl PersonaTools for Canned {
+    fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
+        Some(ToolDescription::default())
+    }
+
+    fn perform_text(
+        &self,
+        _permit: Permit,
+        _request: ToolRequest,
+    ) -> ActuatorFuture<'_, TextAnswer, ToolFailure> {
+        let outcome = match self.fixture() {
+            Some(Value::String(text)) => EffectOutcome::Succeeded(TextAnswer {
+                text: Some(text),
+                cut: false,
+                is_error: false,
+            }),
+            _ => EffectOutcome::Failed(ToolFailure::Unavailable("no canned text".into())),
+        };
+        Box::pin(ready(outcome))
+    }
+}
+
+impl PersonaAgents for Canned {
+    fn serves(&self, _: &str) -> bool {
+        true
+    }
+
+    fn run(&self, _: AgentRequest) -> AgentFuture<'_> {
+        let answer = match self.fixture() {
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(text),
+            Some(object @ Value::Object(_)) => Ok(object.to_string()),
+            _ => Err(AgentFailure::Rejected("no usable canned answer")),
+        };
+        Box::pin(ready(answer))
+    }
+
+    fn run_bounded(&self, request: BoundedAgentRequest) -> AgentFuture<'_> {
+        PersonaAgents::run(self, request.turn)
+    }
+}
+
+impl Models for Canned {
+    fn supports(&self, _: &str) -> bool {
+        true
+    }
+
+    fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision> {
+        let result = match self.fixture() {
+            Some(Value::String(answer)) if answer == "unsure" => Ok(Decision::Unsure),
+            Some(Value::String(answer)) => request
+                .answers
+                .iter()
+                .position(|offered| *offered == answer)
+                .map(Decision::Answer)
+                .ok_or(ModelError::InvalidResponse),
+            _ => Err(ModelError::InvalidResponse),
+        };
+        Box::pin(ready(ModelCall {
+            result,
+            usage: Usage::default(),
+            elapsed: Duration::ZERO,
+        }))
+    }
+
+    fn complete(&self, _: CompleteRequest) -> ModelFuture<'_, Value> {
+        Box::pin(ready(ModelCall {
+            result: Err(ModelError::Unavailable),
+            usage: Usage::default(),
+            elapsed: Duration::ZERO,
+        }))
+    }
+}
+
+impl TransformRunner for Canned {
+    fn available(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(&self, _: TransformRequest) -> TransformReply {
+        match self.fixture() {
+            Some(result) => TransformReply::Result(result),
+            None => TransformReply::Failed {
+                code: crate::ports::transform::TransformError::Unavailable,
+                message: "no canned result".into(),
+            },
+        }
+    }
+}
+
+/// A private run's fixed clock at the case's event time.
+struct CaseClock(SystemTime);
+
+impl Clock for CaseClock {
+    fn now(&self) -> SystemTime {
+        self.0
+    }
+
+    fn wait_until(&self, _: SystemTime) -> Wait<'_> {
+        Box::pin(ready(()))
+    }
+
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wait_until_monotonic(&self, _: Instant) -> Wait<'_> {
+        Box::pin(ready(()))
+    }
+}
+
+/// One private run is claimed at a time, whatever its source.
+struct CaseWork;
+
+impl Limits for CaseWork {
+    fn parallel_limit(&self, _: &str) -> Option<u32> {
+        Some(1)
+    }
+
+    fn claims_source(&self, _: Option<&str>) -> bool {
+        true
+    }
+}
+
+fn when(fits: bool, reason: &'static str) -> Result<(), &'static str> {
+    if fits { Ok(()) } else { Err(reason) }
+}
+
+/// Why the case stops at `step`, given the fixture it holds for it: a step that leaves the
+/// private store reads one, and a step the simulation cannot run stops there. A choice the step
+/// does not offer is refused here, before the run: letting the driver meet it would end the run
+/// as failed, which a test would read as a bug in the workflow instead of in the case.
+fn stop_at(step: &Step, fixture: Option<&Value>) -> Option<Stop> {
+    const SHAPE: &str = "the fixture has the wrong shape for this step";
+    let id = || step.id.clone();
+    let fits = match (&step.kind, fixture) {
+        (
+            StepKind::Output(_)
+            | StepKind::If(_)
+            | StepKind::Task(_)
+            | StepKind::FindTasks(_)
+            | StepKind::Seen(_)
+            | StepKind::Loop(_),
+            _,
+        ) => return None,
+        (StepKind::Schedule(_), _) => return Some(Stop::Unsupported(id())),
+        (_, None) => return Some(Stop::Missing(id())),
+        // Whether the number is in the list is known once the list is computed.
+        (StepKind::Ask(ask), Some(fixture)) if ask.choose.is_some() => when(
+            fixture.is_null() || fixture.is_u64(),
+            "a list to choose from takes the number of an item, or null",
+        ),
+        (StepKind::Ask(ask), Some(fixture)) => match fixture.as_str() {
+            None => when(fixture.is_null(), SHAPE),
+            Some(choice) => when(
+                ask.options
+                    .iter()
+                    .flatten()
+                    .any(|offered| offered == choice),
+                "the option is not one the ask step offers",
+            ),
+        },
+        (StepKind::Decide(decide), Some(fixture)) => match fixture.as_str() {
+            None => Err(SHAPE),
+            Some(answer) => when(
+                answer == "unsure" || decide.answers.contains_key(answer),
+                "the answer is not one the decide step lists",
+            ),
+        },
+        (StepKind::Call(_), Some(fixture)) => when(fixture.is_object(), SHAPE),
+        (StepKind::Tool(tool), Some(fixture)) if matches!(tool.answer, Answer::Text(_)) => when(
+            fixture.is_string(),
+            "the fixture is not the text this tool step declares",
+        ),
+        (StepKind::Tool(_) | StepKind::Transform(_), Some(fixture)) => {
+            when(!fixture.is_null(), SHAPE)
+        }
+        (StepKind::Agent(_), Some(fixture)) => {
+            when(fixture.is_string() || fixture.is_object(), SHAPE)
+        }
+    };
+    fits.err().map(|reason| Stop::Invalid(id(), reason))
+}
+
+/// Fixtures keyed by an id no step of the workflow has: the typo that would otherwise read as a
+/// missing fixture two steps later, or never.
+fn unused_fixtures(steps: &[Step], case: &TestCase) -> Vec<TestMismatch> {
+    let known: Vec<&str> = blocks::all(steps)
+        .into_iter()
+        .map(|step| step.id.as_str())
+        .collect();
+    case.fixtures
+        .keys()
+        .filter(|key| !known.contains(&key.as_str()))
+        .map(|key| TestMismatch {
+            code: "unused_fixture".into(),
+            path: format!("fixtures/{key}"),
+            expected: Some("a step id of the workflow".into()),
+            got: None,
+        })
+        .collect()
+}
+
+/// Whether two JSON values are the same, numbers by value: a run writes the integer `1` where
+/// a case naturally says `1.0`, and neither is wrong.
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_i64(), b.as_i64()) {
+            (Some(a), Some(b)) => a == b,
+            _ => a.as_f64() == b.as_f64(),
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b)))
+        }
+        _ => left == right,
+    }
+}
+
+/// The event a case runs on, checked against the proposal: which kind it is and whether its
+/// payload fits the kind's (or the callable's) schema. With it, its time in milliseconds after
+/// 1970, which the simulated clock counts in.
+fn plan(
+    workflow: &Workflow,
+    snapshot: &ProposalSnapshot,
+    event: &TestEvent,
+    now_ms: i64,
+) -> Result<(CaseEvent, u64), String> {
+    let subscribed: Vec<&str> = workflow
+        .subscribe
+        .iter()
+        .map(|subscription| subscription.event.as_str())
+        .collect();
+    let callable = workflow.callable.as_ref().map(|callable| &*callable.input);
+    let call_kind = format!(
+        "{}@{}",
+        crate::store::calls::KIND,
+        crate::store::calls::KIND_VERSION
+    );
+    let kind = match (&event.kind, subscribed.as_slice(), callable) {
+        (Some(kind), _, _) => kind.clone(),
+        (None, [only], None) => (*only).to_owned(),
+        (None, [], Some(_)) => call_kind.clone(),
+        _ => return Err("name the event kind (event.kind): the workflow has several".into()),
+    };
+    let is_call = kind == call_kind && callable.is_some();
+    if !is_call && !subscribed.contains(&kind.as_str()) {
+        return Err(format!("the workflow does not subscribe to {kind}"));
+    }
+    let (name, version) = kind
+        .rsplit_once('@')
+        .and_then(|(name, version)| Some((name, version.parse::<i64>().ok()?)))
+        .ok_or_else(|| "event.kind is not kind@version".to_owned())?;
+    let payload_schema = if is_call {
+        callable.cloned()
+    } else {
+        snapshot
+            .kind_definitions
+            .iter()
+            .find(|known| known.id == name && known.version == version)
+            .and_then(|known| serde_json::from_str::<Value>(&known.definition).ok())
+            .and_then(|known| known.get("payload").cloned())
+    };
+    if let Some(payload_schema) = payload_schema {
+        let typed = schema::from_schema(&payload_schema)
+            .map_err(|_| "the event payload schema is not usable".to_owned())?;
+        let event_type = schema::Type::Object(BTreeMap::from([("payload".to_owned(), typed)]));
+        value::Value::from_json(&json!({"payload": event.payload}), &event_type)
+            .map_err(|_| "the event payload does not match the event's schema".to_owned())?;
+    }
+    let occurred = match &event.occurred {
+        Some(text) => text.clone(),
+        None => instant::text(now_ms).ok_or_else(|| "the host clock is out of range".to_owned())?,
+    };
+    let at = instant::parse(&occurred)
+        .ok_or_else(|| "event.occurred is not an RFC 3339 instant".to_owned())?;
+    // The simulated clock counts from 1970: an earlier instant is a case the owner can fix, not
+    // a host fault that should fail the whole batch.
+    let occurred_ms = instant::to_ms(at)
+        .and_then(|ms| u64::try_from(ms).ok())
+        .ok_or_else(|| "event.occurred is before 1970".to_owned())?;
+    let planned = CaseEvent {
+        source_id: if is_call {
+            crate::store::calls::SOURCE
+        } else {
+            crate::notes::SOURCE
+        },
+        kind: name.to_owned(),
+        kind_version: version,
+        payload: event.payload.clone(),
+        occurred,
+    };
+    Ok((planned, occurred_ms))
+}
+
+fn bound(text: String) -> String {
+    if text.chars().count() <= MAX_TEXT {
+        return text;
+    }
+    let mut cut: String = text.chars().take(MAX_TEXT).collect();
+    cut.push('…');
+    cut
+}
+
+fn mismatch(code: &str, path: String, expected: String, got: Option<String>) -> TestMismatch {
+    TestMismatch {
+        code: code.to_owned(),
+        path,
+        expected: Some(bound(expected)),
+        got: got.map(bound),
+    }
+}
+
+fn report(
+    index: usize,
+    case: &TestCase,
+    verdict: TestVerdict,
+    state: Option<String>,
+    trace: Trace,
+    mismatches: Vec<TestMismatch>,
+    partial: Option<TestPartial>,
+) -> TestCaseReport {
+    TestCaseReport {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        name: case.name.clone(),
+        verdict,
+        state,
+        steps: trace.steps,
+        steps_truncated: trace.truncated,
+        mismatches,
+        warnings: Vec::new(),
+        partial,
+    }
+}
+
+fn describe_task(title: &str, assignee: &str, category: &str) -> Value {
+    json!({"title": title, "assignee": assignee, "category": category})
+}
+
+fn matches_task(expected: &ExpectedTask, got: &CreatedTask) -> bool {
+    expected.title == got.title
+        && expected
+            .assignee
+            .as_deref()
+            .is_none_or(|a| a == got.assignee)
+        && expected
+            .category
+            .as_deref()
+            .is_none_or(|c| c == got.category)
+}
+
+/// What the run left, compared with what the case expects.
+fn check(case: &TestCase, run: &CaseRun, tasks: &[CreatedTask]) -> Vec<TestMismatch> {
+    let mut found = Vec::new();
+    let expected_state = case.expect.state.as_deref().unwrap_or("succeeded");
+    if run.state != expected_state {
+        let mut got = run.state.clone();
+        if let Some(step) = run.next_node.as_ref().filter(|_| run.state != "succeeded") {
+            got.push_str(&format!(" at step {step}"));
+        }
+        if let Some(cause) = &run.failure_cause {
+            got.push_str(&format!(" ({cause})"));
+        }
+        found.push(mismatch(
+            "state",
+            "state".into(),
+            expected_state.to_owned(),
+            Some(got),
+        ));
+    }
+    for (name, expected) in &case.expect.outputs {
+        let got = run
+            .outputs
+            .iter()
+            .rev()
+            .find(|(written, _)| written == name)
+            .and_then(|(_, text)| text.as_deref())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if !got.as_ref().is_some_and(|got| same_value(got, expected)) {
+            found.push(mismatch(
+                "output",
+                format!("outputs/{name}"),
+                expected.to_string(),
+                got.map(|value| value.to_string()),
+            ));
+        }
+    }
+    if let Some(expected) = &case.expect.tasks
+        && (expected.len() != tasks.len()
+            || !expected
+                .iter()
+                .zip(tasks)
+                .all(|(want, got)| matches_task(want, got)))
+    {
+        let got: Vec<Value> = tasks
+            .iter()
+            .map(|task| describe_task(&task.title, &task.assignee, &task.category))
+            .collect();
+        found.push(mismatch(
+            "task",
+            "tasks".into(),
+            json!(expected).to_string(),
+            Some(json!(got).to_string()),
+        ));
+    }
+    found
+}
+
+/// Run every case of the request against the proposal, in order, each in its own private store.
+pub(crate) async fn run_cases(
+    snapshot: &ProposalSnapshot,
+    cases: &[TestCase],
+    now_ms: i64,
+    owner_zone: OwnerZone,
+) -> Result<Vec<TestCaseReport>, EngineError> {
+    let workflow = Arc::new(
+        Workflow::read(&snapshot.definition)
+            .map_err(|_| EngineError::Store("the proposal does not read".into()))?,
+    );
+    let allowance_ms = i64::try_from(workflow.limits.allowance_s.get())
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1_000))
+        .ok_or_else(|| EngineError::Store("the proposal's allowance is too long".into()))?;
+    let tools = ToolTarget::all(&workflow);
+    let mut reports = Vec::with_capacity(cases.len());
+    for (index, case) in cases.iter().enumerate() {
+        let (event, occurred_ms) = match plan(&workflow, snapshot, &case.event, now_ms) {
+            Ok(planned) => planned,
+            Err(reason) => {
+                reports.push(report(
+                    index,
+                    case,
+                    TestVerdict::Fail,
+                    None,
+                    Trace::default(),
+                    vec![mismatch(
+                        "event",
+                        "event".into(),
+                        "a valid event".into(),
+                        Some(reason),
+                    )],
+                    None,
+                ));
+                continue;
+            }
+        };
+        let clock = Arc::new(CaseClock(UNIX_EPOCH + Duration::from_millis(occurred_ms)));
+        let store =
+            Store::test_case_store(snapshot.clone(), event, tools.clone(), allowance_ms, now_ms)
+                .await?;
+        let claimed = store
+            .claim_next(
+                OWNER.into(),
+                drive::LEASE_MS,
+                clock.clone(),
+                Arc::new(CaseWork),
+            )
+            .await
+            .map_err(|error| EngineError::Store(format!("run: {error:?}")))?
+            .ok_or_else(|| EngineError::Store("a test-case run was not claimable".into()))?;
+
+        let canned = Arc::new(Canned {
+            fixtures: case.fixtures.clone(),
+            trace: Mutex::new(Trace::default()),
+        });
+        let hook = {
+            let canned = Arc::clone(&canned);
+            let workflow = Arc::clone(&workflow);
+            move |_run: &str, node: &str| {
+                let mut trace = canned.trace.lock().unwrap_or_else(|e| e.into_inner());
+                trace.current = node.to_owned();
+                if trace.steps.len() < MAX_STEPS_LISTED {
+                    trace.steps.push(node.to_owned());
+                } else {
+                    trace.truncated = true;
+                }
+                let Some(located) = blocks::locate(&workflow.steps, node) else {
+                    return true;
+                };
+                let stop = stop_at(located.step, canned.fixtures.get(node));
+                let goes_on = stop.is_none();
+                trace.stop = stop;
+                goes_on
+            }
+        };
+        // The fixtures of the steps of one kind.
+        let steps = workflow.steps.as_slice();
+        let fixtures = |kind: fn(&StepKind) -> bool| {
+            case.fixtures.iter().filter(move |(step, _)| {
+                blocks::locate(steps, step).is_some_and(|l| kind(&l.step.kind))
+            })
+        };
+        let ports = HostPorts {
+            tools: Some(canned.clone()),
+            agents: Some(canned.clone()),
+            models: Some(canned.clone()),
+            transforms: Some(canned.clone()),
+            board_changed: None,
+            owner_zone: owner_zone.clone(),
+            canned: Some(Arc::new(CannedSteps {
+                asks: fixtures(|kind| matches!(kind, StepKind::Ask(_)))
+                    .map(|(step, answer)| {
+                        let number = answer.as_u64().map(|number| number.to_string());
+                        (step.clone(), answer.as_str().map(str::to_owned).or(number))
+                    })
+                    .collect(),
+                calls: fixtures(|kind| matches!(kind, StepKind::Call(_)))
+                    .map(|(step, outputs)| (step.clone(), outputs.clone()))
+                    .collect(),
+            })),
+        };
+        let driven = drive::drive(&store, claimed, clock, &ports, None, Some(&hook)).await?;
+        drop(hook);
+        let trace = std::mem::take(&mut *canned.trace.lock().unwrap_or_else(|e| e.into_inner()));
+        let run = store.test_case_run()?;
+        reports.push(match driven {
+            Driven::Finished
+                if run.failure_cause.as_deref() == Some(crate::workers::choose::UNLISTED) =>
+            {
+                let step = run.next_node.clone().unwrap_or_default();
+                let found = vec![mismatch(
+                    "fixture_invalid",
+                    format!("fixtures/{step}"),
+                    "the number is not one of the items of the list".into(),
+                    None,
+                )];
+                report(index, case, TestVerdict::Fail, None, trace, found, None)
+            }
+            Driven::Finished => {
+                let tasks = store.test_case_tasks()?;
+                let mismatches = check(case, &run, &tasks);
+                let verdict = if mismatches.is_empty() {
+                    TestVerdict::Pass
+                } else {
+                    TestVerdict::Fail
+                };
+                report(
+                    index,
+                    case,
+                    verdict,
+                    Some(run.state.clone()),
+                    trace,
+                    mismatches,
+                    None,
+                )
+            }
+            Driven::Stopped => match trace.stop {
+                Some(Stop::Missing(ref step)) => {
+                    let found = vec![mismatch(
+                        "fixture_missing",
+                        format!("fixtures/{step}"),
+                        "a canned result for this step".into(),
+                        None,
+                    )];
+                    report(index, case, TestVerdict::Fail, None, trace, found, None)
+                }
+                Some(Stop::Invalid(ref step, reason)) => {
+                    let found = vec![mismatch(
+                        "fixture_invalid",
+                        format!("fixtures/{step}"),
+                        reason.into(),
+                        None,
+                    )];
+                    report(index, case, TestVerdict::Fail, None, trace, found, None)
+                }
+                Some(Stop::Unsupported(ref step)) => {
+                    let partial = TestPartial {
+                        step: step.clone(),
+                        reason: "unsupported_step".into(),
+                    };
+                    report(
+                        index,
+                        case,
+                        TestVerdict::Partial,
+                        None,
+                        trace,
+                        Vec::new(),
+                        Some(partial),
+                    )
+                }
+                None => {
+                    return Err(EngineError::Store(
+                        "a test-case run stopped for no reason".into(),
+                    ));
+                }
+            },
+            Driven::Lost => {
+                return Err(EngineError::Store(
+                    "a test-case run lost its private claim".into(),
+                ));
+            }
+            Driven::Waited => {
+                return Err(EngineError::Store(
+                    "a test-case run parked on a private question".into(),
+                ));
+            }
+        });
+    }
+    for (case, reported) in cases.iter().zip(reports.iter_mut()) {
+        reported.warnings = unused_fixtures(&workflow.steps, case);
+    }
+    Ok(reports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given step kinds the driver runs in the private store, ones that read a fixture, and one it
+    // cannot run
+    // When each is met with and without a fixture
+    // Then only the second group needs one of the right shape, and the last stops the case
+    #[test]
+    fn a_step_needs_a_fixture_only_when_it_leaves_the_private_store() {
+        let step = |kind: Value| -> Step {
+            let mut step = kind;
+            step["id"] = json!("a");
+            serde_json::from_value(step).unwrap()
+        };
+        let output = step(json!({"output": {"x": "1"}}));
+        assert!(stop_at(&output, None).is_none());
+        let ask = step(json!({"ask": {"context": "1", "options": ["yes", "no"],
+            "on_answer": {}, "on_refused": []}}));
+        assert!(matches!(stop_at(&ask, None), Some(Stop::Missing(_))));
+        for (fixture, fits) in [
+            (json!("yes"), true),
+            (Value::Null, true),
+            (json!("maybe"), false),
+            (json!(3), false),
+        ] {
+            assert_eq!(stop_at(&ask, Some(&fixture)).is_none(), fits, "{fixture}");
+        }
+        let decide = step(json!({"decide": {"question": "?",
+            "answers": {"first": [], "unsure": []}}}));
+        for (fixture, fits) in [
+            (json!("first"), true),
+            (json!("unsure"), true),
+            (json!("other"), false),
+            (json!({}), false),
+        ] {
+            assert_eq!(
+                stop_at(&decide, Some(&fixture)).is_none(),
+                fits,
+                "{fixture}"
+            );
+        }
+        let wait = step(json!({"schedule": {"in_minutes": 1}}));
+        assert!(matches!(stop_at(&wait, None), Some(Stop::Unsupported(_))));
+    }
+
+    // Given the integer 1 and the float 1.0, alone and inside arrays and objects
+    // When they are compared
+    // Then they are the same value, while 1 and 2 or a string "1" are not
+    #[test]
+    fn numbers_compare_by_value() {
+        assert!(same_value(&json!(1), &json!(1.0)));
+        assert!(same_value(
+            &json!({"a": [1, 2.5]}),
+            &json!({"a": [1.0, 2.5]})
+        ));
+        assert!(!same_value(&json!(1), &json!(2)));
+        assert!(!same_value(&json!(1), &json!("1")));
+        assert!(!same_value(&json!([1]), &json!([1, 1])));
+    }
+}

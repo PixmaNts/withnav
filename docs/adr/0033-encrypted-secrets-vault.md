@@ -11,7 +11,7 @@ Status: Accepted. Related: [0031](0031-named-secrets.md),
 [ADR 0031](0031-named-secrets.md) put the owner's named secrets in `config/secrets.json`, plain
 text protected only by its Unix mode. A copy of the home, a backup of it or any process running
 as its user could read every value; §6 of
-[the rights, guard and secrets specification](../architecture/assistant-tech/06-rights-guard-secrets.md)
+[the rights, guard and secrets specification](../architecture/bosco-tech/06-rights-guard-secrets.md)
 decided instead that secrets at rest are encrypted, that the host tells a missing key from a
 wrong one, and that a locked vault pauses only what needs a secret. The key is delivered by the
 service's own channel (a systemd encrypted credential on the deployment, a private key file
@@ -34,16 +34,15 @@ outside the backed-up home as the fallback), never stored beside the vault.
 - **Key delivery.** The key is 32 raw random bytes. It is read from
   `$CREDENTIALS_DIRECTORY/vault-key` when that systemd credential exists, otherwise from the
   file named by `BOSCO_VAULT_KEY_FILE`, otherwise from
-  `~/.config/bosco/vault.key`. A key file must be a regular file owned by the
-  service's user in an owner-only mode (0400 or 0600; systemd delivers credentials as 0400) and
-  outside the assistant home that backups copy; any other permissions, owner, length or location
-  is refused, naming the path and never the bytes.
+  `~/.config/bosco/vault.key`. A key file must be a regular file in an owner-only mode (0400 or
+  0600; systemd delivers credentials as 0400) and outside the assistant home that backups copy;
+  any other permissions, length or location is refused, naming the path and never the bytes.
 - **Service credentials.** The host bearer token, the Telegram bot token and the provider keys
   are delivered to the service as systemd encrypted credentials (`LoadCredentialEncrypted=`) in
   `$CREDENTIALS_DIRECTORY`, named `host-token`, `telegram-bot-token` and each provider's
   `api_key_env`; the vault key is the `vault-key` credential above. A credential file must be a
-  regular file (never a symlink), owned by the service's user, owner-only (0400 or 0600), and
-  reads with one trailing newline trimmed; any other shape, permission or owner is refused,
+  regular file (never a symlink), owner-only (0400 or 0600) or, in a system service, root's file
+  in mode 0440, and reads with one trailing newline trimmed; any other shape or permission is refused,
   naming the path and never the value, and no value is logged. A credential wins over the
   environment variable of the same name, which stays as a fallback: `serve` reads `host-token`
   before `BOSCO_TOKEN` (still validated), `telegram-bot-token` before
@@ -71,14 +70,8 @@ outside the backed-up home as the fallback), never stored beside the vault.
   secret (an MCP `{secret:NAME}` declaration, the Telegram bot-token fallback) refuses what
   names it, naming the secret and the locked vault; a declaration with no secret reference is
   unaffected, so the host still starts and serves the screen.
-- **Migration.** At host start or `bosco vault init`, when `config/secrets.json` exists and
-  a valid key is available, every entry is encrypted into the vault, written atomically, the
-  vault is read back and every value decrypted and compared, and only then is `secrets.json`
-  deleted. Any failure keeps `secrets.json` and is reported. After migration no code path reads
-  a value from the plaintext file; without a key the host starts locked and says
-  `secrets.json present; run bosco vault init`.
 - **Commands.** `bosco vault init` creates the key (never overwriting; parent directory
-  0700, file 0600) and an empty or migrated vault, and refuses to create a new key for an
+  0700, file 0600) and an empty vault, and refuses to create a new key for an
   existing vault. `bosco vault status` prints the state and where the key is looked for.
 - **Backups and restore.** A backup copies the vault ciphertext with the configuration and
   never the key file (the key file is skipped even if misplaced in the home). Restore restores
@@ -108,8 +101,9 @@ outside the backed-up home as the fallback), never stored beside the vault.
 - The host remains diagnosable while locked: it starts, health reports the state, and the
   screen disables edits; the owner can run `bosco vault init` on an uninitialised home,
   supply the right key, or read why from the error naming the key path.
-- Named secrets move out of `secrets.json`; until the provider keys and launcher files follow,
-  `auth.json` remains plain-text 0600 and its compromise is still a full provider-key compromise.
+- Named secrets are out of `secrets.json`, which is no longer read; until the provider keys and
+  launcher files follow, `auth.json` remains plain-text 0600 and its compromise is still a
+  full provider-key compromise.
 - The Telegram bot token stays outside the vault so a locked vault does not silence Telegram;
   sealing it, the host token and the provider keys as systemd encrypted credentials means the
   home and its backups hold no copy of them, while an unsealed env file or vault key file still

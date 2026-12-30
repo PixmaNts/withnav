@@ -1,9 +1,6 @@
 // Typed client of the flows routes (contracts §5). Every call carries `?workspace=<path>`.
-// `studioApi()` picks the real server, or the in-memory mock (`mock/server.ts`) when the page
-// asks for it (`?mock=1` in the route) or when the server does not have the routes yet.
 
 import { HttpError, request } from "../api/http";
-import { createMockApi } from "./mock/server";
 import type {
   Catalogue,
   Content,
@@ -22,7 +19,6 @@ import type {
 } from "./types";
 
 export interface StudioApi {
-  readonly mocked: boolean;
   list(): Promise<{ flows: FlowSummary[]; errors?: Diagnostic[] }>;
   get(name: string, location: Location): Promise<FlowDocument>;
   create(body: { name: string; location: "workspace" | "global"; content: Content }): Promise<FlowDocument>;
@@ -57,7 +53,6 @@ export function httpStudioApi(workspace: string): StudioApi {
   const n = encodeURIComponent;
   const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) });
   return {
-    mocked: false,
     list: () => request(url("")),
     get: (name, location) => request(url(`/${n(name)}`, `&location=${location}`)),
     create: (body) => request(url(""), json("POST", body)),
@@ -76,25 +71,9 @@ export function httpStudioApi(workspace: string): StudioApi {
   };
 }
 
-const mocks = new Map<string, StudioApi>();
-function mockFor(workspace: string): StudioApi {
-  let api = mocks.get(workspace);
-  if (!api) mocks.set(workspace, (api = createMockApi(workspace)));
+/** The API of a workspace, once its catalogue has answered: a server that refuses it is told on the page. */
+export async function studioApi(workspace: string): Promise<StudioApi> {
+  const api = httpStudioApi(workspace);
+  await api.catalogue();
   return api;
-}
-
-/**
- * The API the Studio uses for a workspace. The catalogue route is probed once: a 404 or 405 means
- * the server predates the flows routes, and the mock takes over (the page says so).
- */
-export async function studioApi(workspace: string, forceMock: boolean): Promise<StudioApi> {
-  if (forceMock) return mockFor(workspace);
-  const real = httpStudioApi(workspace);
-  try {
-    await real.catalogue();
-    return real;
-  } catch (error) {
-    if (error instanceof HttpError && (error.status === 404 || error.status === 405)) return mockFor(workspace);
-    throw error;
-  }
 }

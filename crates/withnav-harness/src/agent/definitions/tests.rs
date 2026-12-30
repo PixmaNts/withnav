@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::tests::WorkspaceFixture;
+use crate::agent::tests::workspace::WorkspaceFixture;
 use std::fs;
 
 struct Fixture {

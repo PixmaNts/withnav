@@ -1,0 +1,176 @@
+# States: the machines the code runs
+
+Two kinds of source: a pure function (the task board), and the states the store actually writes in
+SQL (runs, effects, questions and the rest). Each section says which.
+
+## Task (board) — written in `bosco-engine/src/store/kanban/`
+
+The labels say who makes the move. The **owner** edits an ordinary task that is not running to
+`Todo`, `Waiting` (from `Todo` only), `Done` or `Cancelled`; a failed persona task is relaunched,
+not put back to `Todo`. A **workflow** makes only the moves `workflow_may_move`
+(`bosco-core/src/kanban.rs`) allows.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Todo
+    [*] --> Waiting : created by a workflow
+    Todo --> Running : engine (a turn starts)
+    Todo --> Done : Owner, or the workflow that created it
+    Todo --> Waiting : Owner
+    Todo --> Cancelled : Owner
+    Running --> Done : the turn ends
+    Running --> Blocked : the turn ends
+    Running --> Failure : the turn ends or is lost
+    Running --> Cancelled : the turn is stopped
+    Waiting --> Done : Workflow, Owner
+    Waiting --> Todo : Workflow, Owner
+    Waiting --> Cancelled : Owner
+    Blocked --> Todo : Owner
+    Blocked --> Done : Owner
+    Failure --> Running : Owner (relaunch)
+    Done --> Todo : Owner
+    Cancelled --> Todo : Owner
+```
+
+A failed task never waits in `todo` on its way to a relaunch, where the automatic dispatcher could
+take it before the owner confirms. Incidents are opened by the engine alone: a lost turn, a call
+of unknown outcome, a workflow that keeps failing, a restored home.
+
+## Workflow run — the SQL writes in `bosco-engine/src/store/`
+
+```mermaid
+stateDiagram-v2
+    [*] --> held : event admitted, workflow or persona not ready
+    [*] --> queued : event admitted
+    held --> queued : persona resumed (persona.rs)
+    queued --> running : claimed (claim/)
+    running --> queued : claim released or expired
+    running --> waiting : question, call or schedule (run_questions/)
+    waiting --> queued : question answered or expired, call ended, time due
+    running --> succeeded : runs/
+    running --> failed : runs/
+    running --> timed_out : runs/
+    running --> cancelled : runs/
+    running --> stopped : outcome of a call unknown (effects.rs)
+    held --> cancelled : cancel.rs
+    queued --> cancelled : cancel.rs
+    waiting --> cancelled : cancel.rs
+    held --> stopped : restored home
+    queued --> stopped : restored home
+    running --> stopped : restored home
+    waiting --> stopped : restored home
+```
+
+A cancel of a run that a worker holds, or with a call in doubt, only sets `cancel_requested`.
+## External call of a run (effect) — the SQL writes in `store/effects.rs`, `claim/`, `restored.rs`
+
+```mermaid
+stateDiagram-v2
+    [*] --> dispatching : written before the call leaves
+    dispatching --> sent : answered
+    dispatching --> failed : definite failure, or a read in a restored home
+    dispatching --> refused : refused
+    dispatching --> unknown : outcome unknown
+    dispatching --> intent : a read without an answer, or recovery of a read or idempotent call
+    intent --> dispatching : sent again
+    intent --> failed : a read already sent three times
+```
+
+Recovery uses the class stored with the effect (`Store::reclaim_expired`): a read or idempotent call
+is sent again, a non-idempotent one ends `unknown` with an incident. `attempt` counts the times a call
+left again, across restarts: a read leaves three times at most.
+
+## Question of a run — `store/run_questions/`
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> approved : an option is chosen
+    pending --> refused : the owner refuses
+    pending --> ignored : the owner ignores it
+    pending --> expired : deadline passed
+    pending --> withdrawn : run cancelled
+```
+
+A question takes one answer, only with the `binding` the surface showed (`Changed` otherwise), from
+`telegram` or `web`.
+
+## Proposal — `store/proposals.rs`, `crates/bosco/src/proposals.rs`
+
+```mermaid
+stateDiagram-v2
+    [*] --> open
+    open --> accepted : the owner accepts and it is applied
+    open --> refused : the owner refuses
+    open --> replaced : a newer proposal for the same thing, or one that names it
+    open --> withdrawn : the model replacement that prepared it is undone
+```
+
+An answer names the version shown (`409 proposal_changed` otherwise), and is applied once.
+
+## nav session and turn — `withnav-harness`
+
+A live session is `Active`, then `Stopping` while it is torn down (`session/service.rs`); new
+commands and subscriptions are refused from then on.
+
+The agent's state (`AgentState`, `agent/actor.rs`, written by `agent/loop.rs` and `bus/runtime.rs`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Running : turn starts
+    Running --> Idle : done, interrupted, error
+    Running --> Yielded : ask, permission, step budget spent
+    Yielded --> Running : answer, decision or new message
+    Idle --> Stopped : runtime ends
+    Yielded --> Stopped : runtime ends
+```
+
+A pending `ask` is answered by the next user text. A pending permission is only approved by a typed
+decision: user text instead settles the call as interrupted and follows as an ordinary message.
+For Bosco's restart dialog, a persona's turn is `Working` or `WaitingForYou`
+(`crates/bosco/src/restart.rs`).
+
+## Outside agent work — `crates/bosco/src/agent_work.rs`, `engine/delegation.rs`
+
+The work is a board task, created already running under a lock that the run renews.
+
+```mermaid
+stateDiagram-v2
+    [*] --> running : agent_delegate
+    running --> done : the agent finished with an answer
+    running --> failure : refused, timed out, unknown, lock lost
+    running --> cancelled : stop asked
+```
+
+## App — `app.state`, `store/apps.rs`
+
+```mermaid
+stateDiagram-v2
+    [*] --> enabled : owner accepts the proposal
+    enabled --> suspended : taken out of service, with a reason
+    suspended --> enabled : check passes, or new approval
+    enabled --> removed : removal approved
+    suspended --> removed : removal approved
+    removed --> enabled : approved again
+```
+
+## Request sent by an app's button — `store/app_actions.rs`
+
+```mermaid
+stateDiagram-v2
+    [*] --> sent : written before it leaves
+    sent --> done : answered
+    sent --> error : the other side reports a failure
+    sent --> [*] : it never left, row deleted
+```
+
+A row left at `sent` reads as `Unknown` and is never sent again.
+
+A redirection stays `sent`, with its status.
+
+The question asked before it leaves (`app_question`) waits until the owner ignores it, what
+came of his « yes » is known, or it is 24 h old: a run that sent nothing and failed leaves it
+waiting. One question per button and content: pressed again, it replaces the one before. A new
+version, a removal or a restored home withdraws it. A press that carried a file that is no text
+cannot be replayed after a restart: the owner is asked to drop the file again.

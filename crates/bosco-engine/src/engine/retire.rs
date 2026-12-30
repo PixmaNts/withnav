@@ -1,0 +1,68 @@
+//! The owner retires a workflow and brings it back, as a host offers it: a read of what the
+//! action would act on, then a confirmation naming the state and version read
+//! ([`crate::store::retire`]).
+
+use bosco_core::api::web::{WorkflowRetirement, WorkflowRetirementRequest};
+
+use super::{Engine, EngineError};
+
+/// What the owner confirms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkflowRetirementAction {
+    Retire,
+    Restore,
+}
+
+/// What the owner's confirmation came to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkflowRetirementOutcome {
+    /// Committed: the workflow's state now.
+    Applied(String),
+    /// Nothing written: `already_retired`, `not_retired`, `workflow_changed`, `persona_missing`,
+    /// `assignee_missing`, `capability_missing` or `paused_with_waiting_runs`.
+    Refused(&'static str),
+    /// Nothing written: no such workflow (or not a workflow id).
+    Missing,
+}
+
+impl Engine {
+    /// What retiring `workflow` (or, when it is retired, bringing it back) would act on now;
+    /// `None` when no such workflow exists. A blocking read.
+    pub fn workflow_retirement(
+        &self,
+        workflow: &str,
+    ) -> Result<Option<WorkflowRetirement>, EngineError> {
+        Ok(self.store.workflow_retirement(
+            workflow.to_owned(),
+            self.host(),
+            self.clock_now_ms()?,
+        )?)
+    }
+
+    /// Retires `workflow` or brings it back, if it still is as `read` says. A retired workflow
+    /// starts no new run; runs already admitted finish. Coming back does not catch up on the
+    /// occurrences that passed meanwhile.
+    pub async fn apply_workflow_retirement(
+        &self,
+        workflow: &str,
+        action: WorkflowRetirementAction,
+        read: WorkflowRetirementRequest,
+    ) -> Result<WorkflowRetirementOutcome, EngineError> {
+        let outcome = self
+            .store
+            .apply_workflow_retirement(
+                workflow.to_owned(),
+                action,
+                read,
+                self.host(),
+                self.clock.clone(),
+            )
+            .await?;
+        if action == WorkflowRetirementAction::Restore
+            && matches!(outcome, WorkflowRetirementOutcome::Applied(_))
+        {
+            self.clocks.notify_one();
+        }
+        Ok(outcome)
+    }
+}

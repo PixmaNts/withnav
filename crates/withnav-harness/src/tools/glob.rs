@@ -34,6 +34,10 @@ fn denied(code: &str, message: impl Into<String>) -> ToolError {
 }
 
 impl Tool for GlobTool {
+    fn only_reads(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "glob"
     }

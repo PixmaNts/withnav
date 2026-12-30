@@ -4,22 +4,21 @@
 #   scripts/sign-bosco-release.sh <version> <target> <archive> [secret key]
 #
 # Writes <archive>.minisig next to the archive, with the same trusted comment the release
-# workflow uses: "version:<version> target:<target> file:<archive name>". Bosco's
-# updater reads the version and target from that comment, which the global signature covers.
+# workflow uses: "version:<version> target:<target> file:<archive name>". The global
+# signature covers that comment.
 #
 # Generating the key pair, once:
 #
 #   minisign -G -p minisign.pub -s ~/.minisign/assistant.key
 #
-# - minisign.pub replaces crates/assistant/release.pub, which binaries embed at build time.
-#   Until it does, builds report "no release key configured" and never offer updates.
+# - minisign.pub replaces crates/bosco/release.pub, the key downloads are checked against.
 # - The secret key and its password never enter the repository. For the release workflow they
 #   go into the repository secrets ASSISTANT_MINISIGN_KEY (the secret key file's content) and
 #   ASSISTANT_MINISIGN_PASSWORD.
 #
 # Checking a signature by hand:
 #
-#   minisign -Vm <archive> -p crates/assistant/release.pub
+#   minisign -Vm <archive> -p crates/bosco/release.pub
 set -euo pipefail
 
 if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then

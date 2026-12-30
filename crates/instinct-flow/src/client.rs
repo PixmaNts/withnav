@@ -318,29 +318,32 @@ impl DecisionClient for SystemOneClient {
                     .send().await.map_err(|_| DecisionError::ProviderError)?;
                 if !response.status().is_success() {
                     let status = response.status();
-                    return Err(if status.is_client_error() {
-                        let mut body = Vec::new();
-                        while body.len() < REJECTION_BODY_BYTES {
-                            match response.chunk().await {
-                                Ok(Some(chunk)) => {
-                                    let room = REJECTION_BODY_BYTES - body.len();
-                                    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    // 408 and 429 are about timing and quota, not about what was asked.
+                    return Err(
+                        if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+                            let mut body = Vec::new();
+                            while body.len() < REJECTION_BODY_BYTES {
+                                match response.chunk().await {
+                                    Ok(Some(chunk)) => {
+                                        let room = REJECTION_BODY_BYTES - body.len();
+                                        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                                    }
+                                    Ok(None) | Err(_) => break,
                                 }
-                                Ok(None) | Err(_) => break,
                             }
-                        }
-                        // The endpoint URL holds no credential to add here:
-                        // `new` refuses a URL with userinfo or a query.
-                        let credentials: Vec<&str> = std::iter::once(self.key.as_str())
-                            .chain(self.header_values.iter().map(String::as_str))
-                            .collect();
-                        DecisionError::ProviderRejected {
-                            status: status.as_u16(),
-                            reason: rejection_reason(&body, &credentials),
-                        }
-                    } else {
-                        DecisionError::ProviderStatus(status.as_u16())
-                    });
+                            // The endpoint URL holds no credential to add here:
+                            // `new` refuses a URL with userinfo or a query.
+                            let credentials: Vec<&str> = std::iter::once(self.key.as_str())
+                                .chain(self.header_values.iter().map(String::as_str))
+                                .collect();
+                            DecisionError::ProviderRejected {
+                                status: status.as_u16(),
+                                reason: rejection_reason(&body, &credentials),
+                            }
+                        } else {
+                            DecisionError::ProviderStatus(status.as_u16())
+                        },
+                    );
                 }
                 if response
                     .content_length()

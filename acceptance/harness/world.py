@@ -1,4 +1,4 @@
-"""One journey's surroundings: its folder, its processes, its fakes, and the assistant it drives."""
+"""One journey's surroundings: its folder, its processes, its fakes, and Bosco, which it drives."""
 
 import http.cookiejar
 import json
@@ -100,7 +100,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value))
 
 
-class Assistant:
+class Bosco:
     """`bosco serve` on one home, and the owner's paired browser as an HTTP client."""
 
     def __init__(self, world, home, env=None):
@@ -110,6 +110,7 @@ class Assistant:
         self.log = world.folder / f"{home}.log"
         self.child = None
         self.url = None
+        self.configured = False
         # No proxy, whatever the caller's settings: every address here is loopback.
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
@@ -139,6 +140,20 @@ class Assistant:
             return found and found[1]
 
         self.url = wait_for("serve listens", address)
+        fixture = self.home / "acceptance-model.json"
+        if fixture.exists() and not self.configured:
+            self.pair()
+            state = self.get("admin")
+            if not state["catalogue"]["models"]:
+                provider = json.loads(fixture.read_text())
+                catalogue = {"version": 1, "providers": {"fake": provider}, "models": [
+                    {"provider": "fake", "model": "chat", "api": "chat", "supports_tools": True, "context_window": 128000},
+                    {"provider": "fake", "model": "decision", "api": "systemone"},
+                ]}
+                state = self.request("POST", "admin/catalogue", {"revision": state["revision"], "catalogue": catalogue, "confirm_redirect": True})
+                assignments = {"version": 1, "default_agent": "bosco", "agents": {"bosco": {"model": "fake/chat"}}, "layers": {"instinct": {"model": "fake/decision"}}}
+                self.request("POST", "admin/assignments", {"revision": state["revision"], "assignments": assignments})
+            self.configured = True
         return self
 
     def stop(self):
@@ -164,7 +179,7 @@ class Assistant:
             method=method,
             headers={
                 "Origin": self.url,
-                "X-Assistant-Request": "1",
+                "X-Bosco-Request": "1",
                 "Content-Type": "application/json",
                 **(headers or {}),
             },
@@ -195,7 +210,7 @@ class Assistant:
         return self.get(route)["items"]
 
     def add_personas(self, *personas):
-        """Adds built-in personas, as the owner does in Personas: a new home has the Coordinator
+        """Adds built-in personas, as the owner does in Personas: a new home has Bosco
         alone, and serves one added from its next start."""
         for persona in personas:
             self.request("POST", f"personas/{persona}/restore")
@@ -244,8 +259,8 @@ class Assistant:
             ready,
         )
 
-    def say(self, persona, text, decision="allow_once"):
-        """Sends `text` in a new conversation, answers each permission card with `decision`, and
+    def say(self, persona, text, decision="allow_once", before_answer=None):
+        """Sends `text` in a new conversation, answers each permission question with `decision`, and
         returns `(the tools it was asked about, {tool: result})` once the turn ended."""
         route = f"personas/{persona}/conversations"
         route += "/" + self.request("POST", route, {})["session_id"]
@@ -262,12 +277,15 @@ class Assistant:
                 payload = event.get("payload") or {}
                 if event["kind"] == "permission.requested":
                     asked.append(payload["tool"])
+                    if before_answer:
+                        before_answer(payload)
                     answer = {
+                        "kind": "permission",
                         "decision": decision,
                         "call_digest": payload["call_digest"],
                         "turn_id": payload["turn_id"],
                     }
-                    self.request("POST", f"{route}/permissions/{payload['request_id']}", answer)
+                    self.request("POST", f"{route}/questions/{payload['request_id']}", answer)
                 elif event["kind"] == "tool.post_call":
                     results[payload["name"]] = payload
                 elif event["kind"] == "turn.end" and payload.get("outcome") != "yielded":
@@ -275,22 +293,22 @@ class Assistant:
         raise AssertionError(f"the events of « {text} » stopped before the end of the turn")
 
     def propose(self, model, definition):
-        """Has the Coordinator propose `definition`; returns the card the owner then sees."""
+        """Has Bosco propose `definition`; returns the question the owner then sees."""
         from .fakes import Call
 
         workflow = definition["id"]
         sentence = f"Propose le workflow {workflow}."
         model.replies[sentence] = Call("workflow_propose", {"definition": json.dumps(definition)})
-        _, results = self.say("coordinator", sentence)
-        cards = self.items("cards?state=pending")
-        card = next((c for c in cards if (c.get("change") or {}).get("target_id") == workflow), None)
-        if card is None:
-            raise AssertionError(f"no card for {workflow}: {results}")
-        return card
+        _, results = self.say("bosco", sentence)
+        proposals = self.get("proposals")["proposals"]
+        proposal = next((p for p in proposals if p.get("target") == workflow), None)
+        if proposal is None:
+            raise AssertionError(f"no proposal for {workflow}: {results}, {proposals}")
+        return self.get(f"proposals/{proposal['id']}")
 
-    def approve(self, card):
-        body = {"binding": card["binding"], "option": "approve"}
-        return self.request("POST", f"cards/{card['id']}/answer", body)
+    def approve(self, proposal):
+        body = {"shown": proposal["shown"], "choice": "approve" if proposal["kind"] == "app" else "accept"}
+        return self.request("POST", f"proposals/{proposal['id']}/answer", body)
 
 
 def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
@@ -303,13 +321,14 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
         "connect_timeout_ms": 2000,
         "request_timeout_ms": 30000,
     }
+    write_json(home / "acceptance-model.json", provider)
     chat = {"provider": "fake", "model": "chat", "api": "chat", "supports_tools": True}
     decision = {"provider": "fake", "model": "decision", "api": "systemone"}
     models = {"fake/chat": {**chat, "context_window": 128000}, "fake/decision": decision}
     write_json(config / "models.json", {"providers": {"fake": provider}, "models": models})
     roles = {
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "fake/chat"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "fake/chat"}},
         "layers": {"instinct": "fake/decision"},
     }
     write_json(config / "config.json", roles)
@@ -322,10 +341,7 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
         channel = {
             "owner_user_id": telegram.OWNER,
             "chat_id": telegram.OWNER,
-            "notify": {"enabled": True, "max_per_hour": 60},
             "web_url": "https://bosco.example",
-            # The morning summary would arrive or not depending on the time of the test.
-            "digest_at": None,
         }
         write_json(config / "telegram.json", channel)
         env["BOSCO_TELEGRAM_BOT_TOKEN"] = telegram.TOKEN

@@ -31,12 +31,11 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
   };
 
   # Bosco and the worker it looks for beside its own file. Its page is embedded from
-  # the committed bundle. Without a release version in its environment the program knows it is not a
-  # release, and never offers to replace itself: the system's configuration does that.
+  # the committed bundle.
   bosco = rustPlatform.buildRustPackage {
     pname = "bosco";
     inherit version;
-    # What `bosco --version` says; not the release version, which would offer updates.
+    # What `bosco --version` says.
     env.BOSCO_PACKAGE_VERSION = version;
     # Only what Cargo reads, so that a change of the module or of a document compiles nothing again.
     src = lib.fileset.toSource {
@@ -53,8 +52,8 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
     };
     cargoLock.lockFile = ../Cargo.lock;
     cargoBuildFlags = [
-      "--package=assistant"
-      "--package=assistant-n1-worker"
+      "--package=bosco"
+      "--package=bosco-n1-worker"
     ];
     # Several tests need the network or a systemd session, which the Nix sandbox has not.
     doCheck = false;

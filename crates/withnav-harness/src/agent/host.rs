@@ -99,6 +99,9 @@ pub struct GateQuery<'a> {
     /// The provider's call id; `None` for a Captain's skill selection, which has no call yet.
     pub call_id: Option<&'a str>,
     pub tool: &'a str,
+    /// The tool says that its calls change nothing ([`crate::tools::Tool::only_reads`]); false
+    /// while there is no call yet.
+    pub only_reads: bool,
     pub args: &'a serde_json::Value,
     /// The canonical target a file tool (`read`, `write`, `edit`) or a search (`grep`, `glob`)
     /// is bound to before its decision: the same at [`GatePoint::Admission`],
@@ -182,6 +185,11 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// What a call of `tool` will do, in a sentence for the question that asks to allow it.
+    fn summary(&self, _tool: &str) -> Option<String> {
+        None
+    }
+
     /// The request of `session`'s turn; `None` leaves what the transcript says.
     fn request(&self, _session: &str) -> Option<SuppliedRequest> {
         None
@@ -191,6 +199,13 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     /// no tool, and nothing it calls in that answer runs.
     fn closed(&self, _session: &str) -> bool {
         false
+    }
+
+    /// How long to wait before a call left without an answer
+    /// ([`crate::tools::ToolResult::unanswered`]) leaves again by itself, having left `sent` times;
+    /// `None`: it does not, and the model reads that no answer came.
+    fn leaves_again(&self, _only_reads: bool, _sent: u32) -> Option<std::time::Duration> {
+        None
     }
 
     /// Observes a tool result before the runtime publishes it. A result can
@@ -222,12 +237,13 @@ pub trait BoundedCallObserver: Send + Sync {
         None
     }
 
-    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
+    /// `only_reads` is what the tool says of itself ([`crate::tools::Tool::only_reads`]).
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str, only_reads: bool) -> CallRecord<'a>;
     fn settled<'a>(
         &'a self,
         id: &'a str,
         tool: &'a str,
-        status: crate::tools::ToolStatus,
+        result: &'a crate::tools::ToolResult,
     ) -> CallRecord<'a>;
 }
 
@@ -258,6 +274,10 @@ pub struct HostComposition {
     pub only_model: Option<String>,
     /// The host's policy on every action; `None` is WithNav's: no check at all.
     pub gate: Option<Arc<dyn ToolGate>>,
+    /// Whether the sessions' questions are kept for the owner: a written message then ignores a
+    /// permission or secret request, and the model reads that it got no answer. WithNav's `false`
+    /// cancels the request, and takes the text as the answer to a secret request.
+    pub keeps_questions: bool,
 }
 
 static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
@@ -271,6 +291,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         tool_change_note: false,
         only_model: None,
         gate: None,
+        keeps_questions: false,
     })
 });
 

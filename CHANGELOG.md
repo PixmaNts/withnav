@@ -6,6 +6,224 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-30
+
+**Bosco 0.16.1 does not read the data of 0.16.0.** It refuses to start on it, leaves it untouched, and
+converts nothing: Bosco has no migration before 1.0.0. A backup made by 0.16.0 is refused too. Bosco starts
+again from an empty home, to be set up again. **nav is not concerned**: it keeps its conversations and its
+settings.
+
+### Before updating Bosco
+
+1. Note what you want to keep. Conversations, tasks, reminders, workflows and apps stay in the old home,
+   which only 0.16.0 can read.
+2. Do not use « Mises à jour » in 0.16.0: 0.16.1 would not start on the old data, and 0.16.0 would come back.
+3. Set the old home aside without deleting it, and start 0.16.1 in an empty one: the commands are in the
+   guide, [with systemd](https://withnav.dev/docs/bosco/en/backup-update.html#from-0160-to-0161) or
+   [on NixOS](https://withnav.dev/docs/bosco/en/nixos.html#update). The vault's key, the service and its token
+   are outside the home and stay. On NixOS, the backup written by itself before the new version does not
+   help here: 0.16.1 writes it, and neither version can restore it.
+4. Pair each browser again.
+
+Then set up again, from the page:
+
+- the providers, their keys, the models and the roles;
+- the named secrets;
+- the time zone, the hour and the number of backups;
+- the public address, the password and the identity provider;
+- Telegram: its token, its places and the web address its messages link to;
+- the MCP servers and the outside agents;
+- the personas, with their model, rights and folder, and the « Toujours » and written rules;
+- the workflows, sources, scheduled tasks, reminders and apps: ask Bosco to prepare them again.
+
+To go back, stop Bosco and give the old home its name again, with 0.16.0 as the program.
+
+### Removed
+
+- Bosco: its memory. It no longer learns from finished conversations, and `memory_remember`, each persona's
+  « Mémoire » and the memory settings are gone. nav's memory does not change.
+- Bosco: the demonstration, with `bosco seed-demo` and the sample invoice.
+- Bosco: the page no longer updates it. Administration › Mises à jour, the notice in the header, the
+  daily check of GitHub and the `update-apply` command are gone: Bosco no longer downloads,
+  replaces or rolls back itself. NixOS updates the module; elsewhere, unpack the release into
+  `<home>/bin/<version>/`, point `<home>/bin/current` at it and restart the service. The installed
+  version is at the foot of Administration, and `version` in the health facts now names it (`release`
+  is gone). A service unit that starts a fixed program path instead of `bin/current` must be
+  moved aside and written again with `bosco install-service`, giving its options.
+- Bosco: `bosco app check` and `bosco app propose` are removed. Bosco writes and proposes apps
+  itself (`app_write`, `app_propose`).
+- Bosco: a waiting change of a workflow no longer offers « Prévisualiser sur les derniers
+  événements », which stopped before the first tool, model or persona. Bosco's test cases run the
+  whole workflow with simulated answers.
+- Bosco: the webhook source is removed, with `bosco webhook provision`, `POST /api/v1/events` and
+  the `webhook.wake@1` trigger. A workflow starts on a schedule, a date, a finished task, an HTTP source, a note or a
+  call.
+- Bosco: the « Relancer les cas » button of a proposed workflow is removed, with its route. The
+  report of the cases Bosco ran stays on the proposal; ask Bosco to run them again.
+- Bosco: the boxes of a workflow's graph can no longer be moved by hand (« Réinitialiser les
+  positions » goes too): they are placed automatically.
+- Bosco: the « À voir » list and the « Personne » and « Suggestion » filters of the tasks, which nothing
+  could fill.
+- Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models from
+  Administration, which writes both files.
+- Bosco: the import of the plain `config/secrets.json` by `bosco vault init`.
+
+### Added
+
+- Bosco: a persona can ask you for a secret (`request_secret`, held by Bosco by default): you type
+  it on Bosco's page, it goes to the vault and the model learns its name only.
+- Bosco: a permission or a choice has « Ignorer »: neither a yes nor a no, nothing runs and the conversation
+  goes on.
+- Bosco: one list of questions for workflows, apps, personas and outside agents, on Aujourd'hui.
+
+### Changed
+
+- Bosco: one word, one meaning, on screen, in the routes and in the tools. « Carte » is now a question, a
+  proposal or a widget, « mission » a tâche programmée, « rendez-vous » a déclencheur, « canal » Telegram,
+  and the Coordinator is Bosco. The tools `persona_draft`, `mission_draft`, `settings_draft`,
+  `acp_agent_draft` and `mcp_draft` are now `persona_propose`, `scheduled_task_propose`,
+  `settings_propose`, `acp_agent_propose` and `mcp_propose`; an app declares `[triggers.<name>]`. A persona
+  definition or an app that uses an old name is refused. Bosco's own routes demand the header
+  `X-Bosco-Request`.
+- Bosco: a persona, a scheduled task, a settings change, an outside agent or an MCP server the
+  Coordinator prepared on a card is now a proposal, kept by Bosco. You accept, correct or refuse it under
+  the message that prepared it or in Aujourd'hui, after a restart and from another device too; it is
+  applied once. The token of a proposed server goes to the
+  vault as soon as you type it, and is erased if you refuse the proposal.
+- Bosco: a workflow or a source to accept is a proposal, under the message that prepared it, in
+  Aujourd'hui and under the versions of a workflow. It does not expire: one that can no longer be
+  accepted says why.
+- Bosco: a nightly backup is due when none succeeded since the chosen hour last passed, so a night
+  missed while the machine was off can give two backups that day. A failed one is tried again every
+  hour, and the free space is no longer measured first. A restore refuses a backup with bytes missing;
+  file checksums are no longer kept or checked.
+- Bosco: installing, updating, removing an app and going back to an earlier version are proposals too,
+  accepted on the web page only; Telegram announces each once, with a link. They do not expire. The data
+  of an app in service can no longer be swapped for data set aside: it is taken back when the app is
+  installed again, or the app starts from zero.
+- Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
+  is listed before the confirmation, and a deletion cut short is finished by the next start.
+- Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
+  and no sentence names a full disk. It shows as the error of the write that met it.
+- Bosco: the purge of finished runs follows the machine's date and no longer suspends itself or asks
+  to confirm it.
+- Bosco: a written « ask » or « deny » rule now also stops a workflow's persona step and an app in
+  service. A persona step's command that names a credential is refused.
+- Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
+  refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
+  does not send again a call that may have acted and whose answer never came.
+- Bosco: a read cut before its answer (a web page, or an MCP tool its server declares as only
+  reading) is made again by itself, three times at most, in a workflow, a task or a conversation;
+  then it says that no answer came. It no longer stops a workflow with an incident. A call that may
+  have acted is still never sent again by itself.
+- Bosco no longer checks who owns the vault key or a service credential: their mode says who
+  reads them.
+- Bosco: Administration › Serveurs MCP edits a server's headers and variables as they are, with the
+  references they name, instead of adding and ticking off. Your own servers may set any variable,
+  `PATH` included; an agent a model proposes still may not.
+- Bosco asks no permission for what stays with it: reading its own data, drawing an answer and
+  proposing. A new home with no decision model asks you one thing for a new persona: the proposal.
+  A written rule still asks or denies.
+- Bosco: a call that could only fail is refused before asking you. A permission says in French
+  what the call will do, the exact call below. A secret a conversation asks for is told in French
+  on Aujourd'hui and shows beside the conversation, as does an open question.
+- Bosco: pausing or resuming a workflow is one press. The page says beforehand what it does, without
+  a confirmation window or an acknowledgement; pressing twice does nothing more. A pause is no
+  longer refused for a long backlog or an older version still running, and a resume is accepted
+  while the persona is paused (nothing starts before the persona resumes).
+- Bosco, Telegram: a permission button answers after a restart too; a message written while a
+  request waits is delivered and sets the request aside, instead of being refused; a persona's
+  question shows with its options, and your next message answers it.
+- Bosco, Telegram: the chat follows the conversation. The rest of a turn arrives whether you
+  answered on the page, the automatic review allowed the call or the work took long, and after a
+  restart too. Telegram only says what calls for you: questions, permissions still open,
+  displays and the last text of the turn; comments made while the persona works stay on the
+  page, and a call the automatic review allows does not ring. A question settled elsewhere loses its
+  buttons. A message written while a turn runs is no longer refused: it waits its turn.
+- Bosco: the web interface's address that Telegram messages link to is now set in « Configurer
+  Telegram » and saved with the channel; « Lien dans Telegram » is gone.
+- Bosco: `install-service --force` no longer overwrites a line changed or added by hand: it shows
+  those lines and leaves the unit as it is.
+
+### Fixed
+
+- Bosco: when the connection drops or a gateway fails after a click, the page no longer says that it
+  failed: it may already be done, and says so. A message whose reply is lost stays typed and says it
+  may have left, before it is sent a second time. A refusal from Bosco keeps its words.
+- Bosco: the apps in service are tried again after another version is installed. Bosco compared a
+  number that never changed from one release to the next, so they never were.
+- Bosco: a workflow step could never read a web page, as it waited for a rule nothing writes.
+  Accepting the workflow now lets it read the public sites its `url` writes in plain, shown among
+  its rights; `+` joins two texts, so a path or a query can come from data.
+- nav and Bosco: a long conversation can be compacted even when one round of tool results is
+  larger than a summary chunk, the estimate counts what is really sent, and a subagent's report no
+  longer reads as your own message in the summary.
+- nav: reloading flows applies the global ones in every open project; a flow run that left the rule
+  in force says « not applied » and is no longer counted in « Fallbacks applied »; and an Instinct
+  provider answering 408 or 429 is treated as not answering instead of as a configuration error.
+- Bosco: a failed task of a persona starts again only through « Relancer », now on the board too,
+  which warns when the first attempt may already have acted; a display the model wrote wrongly no
+  longer closes the conversation; a persona's turn that ends without a word is a failure, also for
+  Bosco and for a scheduled task; a finished task no longer says why it was blocked; a program
+  ending in `None` is no longer reported as crashed; a workflow's graph names its `call` and
+  `schedule` steps; the proposal of a workflow test no longer offers « Toujours autoriser »; and an
+  outside agent you turned off is no longer offered to its persona.
+- Bosco: after a restore, a script in a persona's folder can still be run, and what you allowed
+  « Toujours » still holds when the home is restored into another folder.
+- Bosco, Telegram: fewer messages are lost to a network cut, a question Telegram refuses is no longer
+  sent again and again, and the failures of a workflow you retired or paused are no longer recalled
+  every six hours; a task that ends long after it was created is announced even when fifty newer
+  ones ended before it; a question that expired or was withdrawn says so when you press it; and
+  the channel no longer rewrites its state file every few seconds when nothing happened.
+- Bosco, apps: the page says why « Lancer maintenant » did not run, a refused button keeps the
+  file you dropped, a draft survives a stop while it is saved, and proposals and
+  Bosco write hours in your time zone.
+- nav and Bosco: a file changed by `write` or `edit` keeps its permissions, so a script stays
+  executable and a new file follows the umask; deleting a conversation removes a subagent being
+  created; a host without the `skill` tool lists no skills; a subagent's watchdog survives a
+  failed read of the history database; after a restart an invalid `request_secret` is no longer
+  restored as an empty question; and a permission question answered by bypass no longer stays
+  pending in the history.
+- nav and Bosco: a command that leaves a program running, or that exceeds its time limit, gives the
+  agent what it had written, and the program it left goes on writing (on Windows it still ends with
+  the command); a search in a large project no longer waits for a second walk of the tree; a
+  conversation opened with an image is named after the next message, and one opened with a server's
+  prompt after its command, not the server's text.
+- nav and Bosco: stopping a command no longer always takes five seconds, only the time the command
+  needs to end; the command of a Bosco workflow step that exceeds its time limit is killed instead of
+  going on after the step has failed; and a model you add at your provider is found within a minute,
+  not the next day.
+- nav: `nav doctor` reads the provider's model list when only a model's image support is left to it,
+  and no longer reports `skills` in `config.json` and `images` in `models.json` as unknown keys.
+- nav, VS Code: the conversation tabs come back when nav's server restarts, and are no longer
+  forgotten when the window closes before the server answers; a conversation stopped from another
+  client resumes with your next message instead of refusing it; your favorite models and agents show
+  their star again when VS Code reopens, and a click no longer removes one that looked empty; opening
+  a tab no longer makes the answered questions of the others clickable; and a read-only archive opens
+  as one instead of an error.
+- nav: the goal check calls a criterion contradicted only on a quoted command or file change, and
+  takes no status for a criterion it did not send; with several folders open, the remark model reads
+  a file of any of them; `nav acp` says when a permission answer or a cancel failed; in the terminal,
+  an answer you typed stays in the field until the server takes it.
+- Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
+  day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
+
+## [0.16.0] - 2026-12-25
+
+### After updating
+
+- Bosco: a persona that already holds « Shell » or `fetch` can now use them with nobody there: in work
+  the Coordinator hands it, in a task you start, and in an automatic task if they are on for it.
+  A task you wrote counts as your request, so what it asks for may run without a card, a deletion
+  included. To prevent it, untick the right or write a `deny` rule; turning off its automatic tasks
+  stops only those.
+  With no model set for « Décision » (Administration › Rôles), only your written rules let such a call
+  run.
+- Bosco: version 0.15.0 cannot open the database once 0.16.0 has started. Make a backup
+  first: going back needs it, and what happened since is lost. The NixOS module makes one itself.
+- Bosco: new permissions of the Coordinator are offered on Aujourd'hui. To let it entrust work to an
+  outside agent, tick the agent in its sheet, then open a new conversation.
+
 ### Added
 
 - Bosco: the Coordinator can entrust a work to a declared outside agent you tick in its sheet

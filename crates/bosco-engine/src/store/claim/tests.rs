@@ -1,0 +1,390 @@
+#![allow(clippy::disallowed_macros)]
+use super::*;
+use crate::ports::clock::Wait;
+use crate::store::{
+    checkpoint::{Checkpoint, CheckpointOutcome},
+    open_reader, open_writer,
+};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+struct Time(AtomicI64);
+impl Clock for Time {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(self.0.load(Ordering::SeqCst) as u64)
+    }
+    fn wait_until(&self, _: SystemTime) -> Wait<'_> {
+        Box::pin(std::future::pending())
+    }
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait_until_monotonic(&self, _: Instant) -> Wait<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+struct Limit;
+impl Limits for Limit {
+    fn parallel_limit(&self, _: &str) -> Option<u32> {
+        Some(2)
+    }
+}
+
+fn fixture() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch("INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,next_node) VALUES ('r1','wf',1,'queued',1,100,'first'),('r2','wf',1,'queued',2,100,'first'),('r3','wf',1,'queued',3,100,'first');").unwrap();
+    let store = Store::start_writer(path, db, 8).unwrap();
+    (dir, store)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claim_generation_fences_superseded_worker() {
+    let (_dir, store) = fixture();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let limits = Arc::new(Limit);
+    let (a, b) = tokio::join!(
+        store.claim_next("a".into(), 10, clock.clone(), limits.clone()),
+        store.claim_next("b".into(), 10, clock.clone(), limits.clone())
+    );
+    let mut claims = [a.unwrap().unwrap(), b.unwrap().unwrap()];
+    claims.sort_by(|a, b| a.token.run_id().cmp(b.token.run_id()));
+    assert_eq!(
+        (claims[0].token.run_id(), claims[1].token.run_id()),
+        ("r1", "r2")
+    );
+    assert!(
+        store
+            .claim_next("c".into(), 10, clock.clone(), limits.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let old = claims[0].clone();
+    assert_eq!((old.token.generation(), old.expires_at), (1, 20));
+    clock.0.store(11, Ordering::SeqCst);
+    assert_eq!(
+        store
+            .renew_claim(old.token.clone(), 5, clock.clone())
+            .await
+            .unwrap(),
+        20
+    );
+    assert_eq!(
+        open_reader(&store.path)
+            .unwrap()
+            .query_row("SELECT claim_expiry FROM run WHERE id='r1'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        20
+    );
+    assert_eq!(
+        store
+            .renew_claim(old.token.clone(), 20, clock.clone())
+            .await
+            .unwrap(),
+        31
+    );
+    assert_eq!(
+        open_reader(&store.path)
+            .unwrap()
+            .query_row("SELECT claim_expiry FROM run WHERE id='r1'", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        31
+    );
+    clock.0.store(31, Ordering::SeqCst);
+    assert_eq!(
+        store
+            .renew_claim(old.token.clone(), 20, clock.clone())
+            .await,
+        Err(RunError::StaleClaim)
+    );
+    store
+        .reclaim_expired("r1".into(), clock.clone(), "bosco".into())
+        .await
+        .unwrap();
+    let new = store
+        .claim_next("a".into(), 10, clock.clone(), limits.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((new.token.run_id(), new.token.generation()), ("r1", 2));
+    assert_eq!(
+        store
+            .renew_claim(old.token.clone(), 20, clock.clone())
+            .await,
+        Err(RunError::StaleClaim)
+    );
+    let checkpoint = |token: &ClaimToken| Checkpoint {
+        token: token.clone(),
+        node_id: "first".into(),
+        iteration: 0,
+        next_iteration: 0,
+        result: "{}".into(),
+        next_node: "second".into(),
+        remaining_ms: 90,
+        duration_ms: None,
+        outputs: vec![],
+        task: None,
+        task_update: None,
+        seen: None,
+    };
+    assert_eq!(
+        store
+            .checkpoint(checkpoint(&old.token), clock.clone())
+            .await
+            .unwrap(),
+        CheckpointOutcome::Moved
+    );
+    assert_eq!(
+        store
+            .checkpoint(checkpoint(&new.token), clock.clone())
+            .await
+            .unwrap(),
+        CheckpointOutcome::Committed("{}".into())
+    );
+    let reader = open_reader(&store.path).unwrap();
+    assert_eq!(
+        reader
+            .query_row(
+                "SELECT count(*) FROM node_result WHERE run_id='r1'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_run_with_no_limit_is_skipped() {
+    struct Selective;
+    impl Limits for Selective {
+        fn parallel_limit(&self, workflow: &str) -> Option<u32> {
+            (workflow != "wf").then_some(1)
+        }
+    }
+    let (_dir, store) = fixture();
+    store.write(|tx| {
+        tx.execute_batch("INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','wf2',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf2','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES ('other','wf2',1,'queued',4,100);")?;
+        Ok(())
+    }).await.unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let selected = store
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(Selective))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.token.run_id(), "other");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_renewal_samples_time_after_writer_lock() {
+    let (_dir, store) = fixture();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claimed = store
+        .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+        .unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let blocker_store = store.clone();
+    let blocker = tokio::spawn(async move {
+        blocker_store
+            .write(move |_| {
+                let _ = entered_tx.send(());
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .await
+    });
+    entered_rx.await.unwrap();
+    let queued_store = store.clone();
+    let queued_clock = clock.clone();
+    let queued = tokio::spawn(async move {
+        queued_store
+            .renew_claim(claimed.token, 10, queued_clock)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.sender.capacity() == store.sender.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    clock.0.store(20, Ordering::SeqCst);
+    release_tx.send(()).unwrap();
+    blocker.await.unwrap().unwrap();
+    assert_eq!(queued.await.unwrap(), Err(RunError::StaleClaim));
+}
+
+#[tokio::test]
+async fn a_busy_writer_is_reported_without_changing_the_claim() {
+    let (_dir, store) = fixture();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claimed = store
+        .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut competing = open_writer(&store.path).unwrap();
+    let tx = competing
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        store
+            .renew_claim(claimed.token.clone(), 10, clock.clone())
+            .await,
+        Err(RunError::StoreBusy)
+    );
+    drop(tx);
+    let expiry: i64 = open_reader(&store.path)
+        .unwrap()
+        .query_row("SELECT claim_expiry FROM run WHERE id='r1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(expiry, 20);
+}
+
+// Given queued runs without a position: one triggered by an event from source `demo`, one by an
+//   event from another source, and one no event started
+// When a caller scoped to the `demo` source claims
+// Then it gets the demo run alone, positioned at its pinned definition's first step, and the
+//   other two stay queued without a position
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
+    struct DemoOnly;
+    impl Limits for DemoOnly {
+        fn parallel_limit(&self, _: &str) -> Option<u32> {
+            Some(1)
+        }
+        fn claims_source(&self, source: Option<&str>) -> bool {
+            source == Some("demo")
+        }
+    }
+    let (_dir, store) = fixture();
+    store.write(|tx| {
+        tx.execute_batch(r#"
+            UPDATE run SET state='cancelled' WHERE id IN ('r1','r2','r3');
+            INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','steps',1,'fixture','{"steps":[{"id":"entry"},{"id":"later"}]}');
+            INSERT INTO workflow(id,mode,state,active_version) VALUES ('steps','parallel','enabled',1);
+            INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
+            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+              VALUES (1,'demo','e1','k',1,'2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'2026-12-01T00:00:00Z',1,11,'h');
+            INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+              VALUES ('from-mail',2,'steps',1,'queued',11,100),('from-demo',1,'steps',1,'queued',10,100),('no-event',NULL,'steps',1,'queued',12,100);
+        "#)?;
+        Ok(())
+    }).await.unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claimed = store
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(DemoOnly))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.token.run_id(), "from-demo");
+    assert_eq!(
+        store
+            .checkpoint_position(claimed.token, clock.clone())
+            .await
+            .unwrap()
+            .next_node,
+        "entry"
+    );
+    assert_eq!(
+        store
+            .claim_next("w".into(), 10, clock, Arc::new(DemoOnly))
+            .await
+            .unwrap(),
+        None
+    );
+    let reader = open_reader(&store.path).unwrap();
+    let others: Vec<(String, String, Option<String>)> = reader
+        .prepare(
+            "SELECT id,state,next_node FROM run WHERE id IN ('from-mail','no-event') ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        others,
+        [
+            ("from-mail".to_owned(), "queued".to_owned(), None),
+            ("no-event".to_owned(), "queued".to_owned(), None)
+        ]
+    );
+}
+
+// Given expired claims of a run from another source (expiring first) and of a demo-source run
+// When expired claims are listed for the demo source, one at a time
+// Then the demo run is found: another source's runs never fill the batch
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_claims_are_listed_by_source() {
+    let (_dir, store) = fixture();
+    store.write(|tx| {
+        tx.execute_batch(r#"
+            INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
+            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+              VALUES (1,'demo','e1','k',1,'2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'2026-12-01T00:00:00Z',1,11,'h');
+            UPDATE run SET state='running', claim_owner='w', claim_generation=1, claim_expiry=1, event_admission_id=2 WHERE id='r1';
+            UPDATE run SET state='running', claim_owner='w', claim_generation=1, claim_expiry=2, event_admission_id=1 WHERE id='r2';
+        "#)?;
+        Ok(())
+    }).await.unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    assert_eq!(
+        store
+            .expired_runs(1, Some("demo".to_owned()), clock.clone())
+            .await
+            .unwrap(),
+        ["r2"]
+    );
+    assert_eq!(
+        store.expired_runs(5, None, clock).await.unwrap(),
+        ["r1", "r2"]
+    );
+}
+
+// Given an event run of a running workflow, and a mail run and an eventless run of a paused one
+// When runs are claimed, then the workflow is resumed
+// Then the pause holds every run of its workflow, whatever started it, and only its own
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pause_barrier_holds_every_run_of_a_paused_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(r#"
+        INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','busy',1,'fixture','{}'),('workflow','free',1,'fixture','{}');
+        INSERT INTO workflow(id,mode,state,active_version) VALUES ('busy','parallel','enabled',1);
+        INSERT INTO workflow(id,mode,state,active_version,paused) VALUES ('free','parallel','enabled',1,1);
+        INSERT INTO source(id,kind) VALUES ('webhook','webhook'),('mail','mail');
+        INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash)
+          VALUES (1,'webhook','e1','k',1,'2026-12-01T00:00:00Z',1,1,'h'),(2,'mail','e2','k',1,'2026-12-01T00:00:00Z',1,2,'h');
+        INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+          VALUES ('hook',1,'busy',1,'queued',1,100),('mail',2,'free',1,'queued',2,100),('bare',NULL,'free',1,'queued',3,100);
+    "#).unwrap();
+    let store = Store::start_writer(path, db, 8).unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claim = async || {
+        store
+            .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
+            .await
+            .unwrap()
+            .map(|run| run.token.run_id().to_owned())
+    };
+    assert_eq!(claim().await.as_deref(), Some("hook"));
+    assert_eq!(claim().await, None);
+    store
+        .write(|tx| tx.execute("UPDATE workflow SET paused=0 WHERE id='free'", []))
+        .await
+        .unwrap();
+    assert_eq!(claim().await.as_deref(), Some("mail"));
+    assert_eq!(claim().await.as_deref(), Some("bare"));
+}

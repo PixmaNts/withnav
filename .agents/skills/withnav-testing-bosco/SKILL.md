@@ -74,12 +74,12 @@ window or another profile, or it replaces the owner's session.
 
 ## Short pass (about ten minutes, after an installation or an update)
 
-- **A1 Version.** `A --version`, and `release` in `GET /api/v1/health/detail` for the running
-  server; the owner reads « Version installée : » in Administration › Mises à jour. PASS when the
-  three name the expected version. For a local build, `--version` reads `<version> (dev)` and `release`
-  reads `dev`: record the commit the owner gives.
+- **A1 Version.** `A --version`, and `version` in `GET /api/v1/health/detail` for the running
+  server; the owner reads « Version installée : » at the foot of Administration. PASS when the
+  three name the expected version. For a local build they read `<version> (dev)`: record the commit
+  the owner gives.
 - **A2 Health.** `A health`. PASS on exit 0, `status` `ok`, `quick_check` `ok` (or `skipped`),
-  `migration_marker` false, `engine_schema` equal to `latest_schema`, and `telegram.running` true when
+  and `telegram.running` true when
   Telegram is configured. When a vault is used, read `vault.state` from `GET /api/v1/health/detail`:
   it must be `unlocked`. Your shell may lack the key that the service was given, so the command can
   say locked while the service is not. Record
@@ -112,7 +112,7 @@ window or another profile, or it replaces the owner's session.
 - **A9 Way back.** Record the version of A1, `engine_schema`, `readlink <home>/bin/current` and
   `ls <home>/bin` when the home has them, and the backup's date and folder (Administration ›
   Réglages shows it). PASS when an earlier release folder or archive and a backup are both named.
-  An older release cannot open a newer schema: going back after a migration means restoring the
+  A release of another schema refuses the database: going back then means restoring the
   backup (`bosco restore <backup-dir> --home <new-empty-home>`).
 
 ## Full pass (before a release)
@@ -154,10 +154,9 @@ throwaway home, except what needs Telegram.
   « Activer », let the question arrive and do not answer. « Exécutions » › the run › « Annuler cette
   exécution… » › « Confirmer l’annulation ». PASS when the run reads « annulée par vous », the card
   is gone, and tapping the old Telegram button changes nothing.
-- **F8 A run that fails ($, and T when notifications are on).** Ask for `wnst-<run id>-echec`: once
+- **F8 A run that fails ($).** Ask for `wnst-<run id>-echec`: once
   in 3 minutes, a transformation that divides by zero. « Activer » and wait. PASS when the run
-  reads « Échouée » with its failed step named, and, with notifications on, one Telegram line names
-  the workflow.
+  reads « Échouée » with its failed step named.
 - **F9 A task given to a persona ($).** « Travail » › « Ajouter une tâche »: title
   `wnst-<run id> : réponds « fait »`, « Pour » a persona whose « Tâches automatiques activées » is off
   (on, it would start by itself), « Ajouter ». Open it, « Lancer », and « Lancer » again in the dialog.
@@ -169,10 +168,9 @@ throwaway home, except what needs Telegram.
 - **F11 Automatic tasks ($).** On the test persona only: tick « Tâches automatiques activées »,
   « Enregistrer », then add a task `wnst-<run id> auto` for it. PASS when it starts without
   « Lancer » and ends « Terminée » (`GET /api/v1/auto-tasks` counts it). Untick and save.
-- **F12 Quiet hours ($ T).** Record « Début des heures calmes (HH:MM, votre fuseau) » and « Fin des
-  heures calmes (HH:MM, votre fuseau) », set them around now, « Enregistrer les réglages ». Ask for
-  one more one-off question `wnst-<run id>-calme` as in A8. PASS when the owner sees it arrive
-  without sound. Answer it, restore both values and save. SKIP without Telegram.
+- **F12 A task result on the phone ($ T).** Ask the Coordinator for a task `wnst-<run id>-resultat`
+  for a persona whose « Tâches automatiques activées » is on, whose result you want on Telegram.
+  PASS when the owner receives the answer as the task ends, with a sound. SKIP without Telegram.
 - **F13 Decision model « Tester » ($).** Administration › Rôles › « Tester » on the decision model.
   PASS on « Réponse correcte en <n> ms. »; record any other message. SKIP when none is configured.
 - **F14 Delete the test persona.** It cannot be undone. « Voir ce qui serait effacé », and check
@@ -205,6 +203,6 @@ In this order, keeping whatever predates the run:
    « Supprimer définitivement », or `rm -r`).
 7. Disconnect your browser (« Déconnecter ce navigateur »), then `A health` once more.
 
-The report ends with what was not covered (the update itself and its rollback, webhook and HTTP
+The report ends with what was not covered (the replacement of the program and going back, HTTP
 sources, providers and secrets screens, forum topics, reminders and missions), what was left behind,
 and the way back recorded in A9.

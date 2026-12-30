@@ -75,7 +75,6 @@ tokio = { workspace = true, features = [
 reqwest = { workspace = true, features = ["rustls", "query", "json", "stream", "gzip", "deflate", "brotli"] }
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 thiserror.workspace = true
 anyhow = "1.0.104"
 tracing.workspace = true
@@ -88,10 +87,8 @@ sha2.workspace = true
 hex.workspace = true
 getrandom = "0.2"
 time = { workspace = true, features = ["formatting", "parsing"] }
-directories = "6.0"
 tempfile = "3"
 regex = "1"
-bytes = "1"
 futures-util.workspace = true
 # Phase 2: event bus + local HTTP server (thin slice wrapping the Phase-1 loop).
 axum = { version = "0.8.9", features = ["macros"] }
@@ -100,28 +97,13 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 futures = "0.3"
 tower-lsp-server = "0.23.0"
 similar = "3.2"
-# Navigator pipeline branch conditions: builtin functions disabled at use sites.
-evalexpr.workspace = true
 # Conversation history (navigator): one SQLite file per user, bundled SQLite.
 rusqlite = { version = "0.42", features = ["bundled"] }
-serde-saphyr = "2.0"
-globset = "0.4"
 ignore = "0.4"
-htmd = "0.8"
 html2text = "0.17"
-encoding_rs = "0.8"
 include_dir = "0.7"
-# Image type and dimensions from the header alone, for uploaded attachments (never decodes pixels).
-imagesize = "0.15"
 # Decodes the base64 image blocks MCP tools return (screenshots), before they are stored.
 base64 = "0.23"
-# SVG attachments are rasterized to PNG on the server: no script, no network, no file access.
-resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
-# Full decode of an uploaded or tool-returned raster before it is stored: a truncated or corrupt file
-# is refused here, not at the provider on every later turn. Decoders only, no default codecs.
-# Frame headers of a GIF are scanned before decoding (a frame past the logical screen is refused).
-gif = { version = "0.14", default-features = false, features = ["std"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [features]
 # Exposes the deterministic test-point registry to integration tests: the

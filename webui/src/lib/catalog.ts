@@ -51,16 +51,6 @@ export function groupCatalog(models: ModelEntry[], filter: string, options: Grou
   return rows;
 }
 
-/** Every group key of a model list: to fold or unfold them all. */
-export function groupKeys(models: ModelEntry[]): string[] {
-  const keys = new Set<string>();
-  for (const m of models) {
-    keys.add(m.gateway);
-    keys.add(`${m.gateway}/${m.provider_group}`);
-  }
-  return [...keys];
-}
-
 /**
  * The canonical name without the `gateway/provider_group/` prefix the group headers already show
  * (`gateway/` for a direct gateway); the full name when the prefix does not match. Same rule as

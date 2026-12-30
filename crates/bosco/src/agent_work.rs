@@ -498,105 +498,42 @@ fn keep_end(text: &str, max: usize) -> &str {
 /// What the task records of `outcome`. `closing`: the host is stopping. `stopped`: a stop was
 /// asked for this run.
 fn conclude(outcome: Outcome, decided: &Record, closing: bool, stopped: bool) -> AgentEnd {
-    let mut notes: Vec<String> = Vec::new();
     let whole = decisions::redact_text(&outcome.answer);
     let answer = keep_end(&whole, MAX_ANSWER);
-    let (state, error) = match &outcome.end {
-        End::Finished if answer.trim().is_empty() => (
-            TaskState::Failure,
-            Some("L’agent a terminé sans réponse.".to_owned()),
-        ),
-        End::Finished => (TaskState::Done, None),
-        End::Refused => (
-            TaskState::Failure,
-            Some("L’agent a refusé le travail.".to_owned()),
-        ),
-        // Bosco's own stop is not the owner's: unless the agent had finished, nobody knows.
-        End::NotStarted { .. } if closing => {
-            (TaskState::Failure, Some(STOPPED_BEFORE_SENDING.to_owned()))
-        }
-        _ if closing => (
-            TaskState::Failure,
-            Some("Résultat inconnu : Bosco s’est arrêté pendant le travail.".to_owned()),
-        ),
-        End::NotStarted { .. } if stopped => (
-            TaskState::Cancelled,
-            Some("Arrêté avant l’envoi : l’agent n’a rien reçu.".to_owned()),
-        ),
-        End::Cancelled { .. } if !stopped => (
-            TaskState::Failure,
-            Some("L’agent a interrompu le travail.".to_owned()),
-        ),
-        End::Cancelled { .. } => (TaskState::Cancelled, Some("Arrêté.".to_owned())),
-        End::TimedOut { .. } => (
-            TaskState::Failure,
-            Some("Délai de travail dépassé.".to_owned()),
-        ),
-        End::Unknown { why } => (
-            TaskState::Failure,
-            Some(format!("Résultat inconnu : {}", line(why))),
-        ),
-        End::NotStarted { why } => (
-            TaskState::Failure,
-            Some(format!("L’agent n’a rien reçu : {}", line(why))),
-        ),
-    };
-    if matches!(
+    let answered = !answer.trim().is_empty();
+    let (state, error) = verdict(&outcome.end, answered, closing, stopped);
+    let (permissions, unlisted) = listed_permissions(decided);
+    let tools = within(
+        MAX_TOOL_BYTES,
+        outcome.tools.iter().take(MAX_TOOLS).map(|tool| {
+            json!({"title": line(&tool.title), "kind": line(&tool.kind), "status": line(&tool.status)})
+        }),
+    );
+
+    let may_go_on = matches!(
         outcome.end,
         End::Cancelled { confirmed: false }
             | End::TimedOut { confirmed: false }
             | End::Unknown { .. }
-    ) {
-        notes.push(MAY_GO_ON.into());
-    }
-    if let Some(note) = &outcome.mode_note {
-        notes.push(line(note));
-    }
-    // The latest first, so that the bytes left out are the oldest answers'.
-    let mut permissions: Vec<Value> = Vec::new();
-    let mut size = 0;
-    for (what, how) in decided.last.iter().rev() {
-        let permission = json!({"what": what, "allowed": how.allowed(), "by": how.by()});
-        size += permission.to_string().len() + 1;
-        if size > MAX_DECIDED_BYTES {
-            break;
-        }
-        permissions.push(permission);
-    }
-    permissions.reverse();
-    let listed = permissions.iter().filter(|p| p["allowed"] == true).count();
-    let allowed = decided.allowed - listed;
-    match decided.allowed + decided.refused - permissions.len() {
-        0 => {}
-        1 => notes.push(format!(
-            "1 autre demande d’autorisation n’est pas listée, dont {allowed} autorisée par vous."
-        )),
-        n => notes.push(format!(
-            "{n} autres demandes d’autorisation ne sont pas listées, dont {allowed} autorisées \
-             par vous."
-        )),
-    }
-    if answer.len() < whole.len() {
-        notes.push("Le début de la réponse est coupé : seule la fin est gardée.".into());
-    }
-    let mut tools: Vec<Value> = Vec::new();
-    let mut size = 0;
-    for tool in outcome.tools.iter().take(MAX_TOOLS) {
-        let tool = json!({"title": line(&tool.title), "kind": line(&tool.kind), "status": line(&tool.status)});
-        size += tool.to_string().len() + 1;
-        if size > MAX_TOOL_BYTES {
-            break;
-        }
-        tools.push(tool);
-    }
-    if outcome.truncated || tools.len() < outcome.tools.len() {
-        notes.push("La réponse ou la liste des outils est coupée.".into());
-    }
+    );
+    let answer_cut = answer.len() < whole.len();
+    let list_cut = outcome.truncated || tools.len() < outcome.tools.len();
+    let notes: Vec<String> = [
+        may_go_on.then(|| MAY_GO_ON.to_owned()),
+        outcome.mode_note.as_deref().map(line),
+        unlisted,
+        answer_cut.then(|| "Le début de la réponse est coupé : seule la fin est gardée.".into()),
+        list_cut.then(|| "La réponse ou la liste des outils est coupée.".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
     let mut result = serde_json::Map::new();
     if let Some(error) = error {
         result.insert("error".into(), json!(error));
     }
-    if !answer.trim().is_empty() {
+    if answered {
         result.insert("answer".into(), json!(answer));
     }
     result.insert("tools".into(), json!(tools));
@@ -612,6 +549,70 @@ fn conclude(outcome: Outcome, decided: &Record, closing: bool, stopped: bool) ->
         mode: outcome.mode.as_deref().map(line),
         version: outcome.agent_version.as_deref().map(line),
     }
+}
+
+/// The task's state after `end`, and what the owner reads when the work is not done.
+fn verdict(end: &End, answered: bool, closing: bool, stopped: bool) -> (TaskState, Option<String>) {
+    use TaskState::{Cancelled, Done, Failure};
+    let (state, error) = match end {
+        End::Finished if answered => return (Done, None),
+        End::Finished => (Failure, "L’agent a terminé sans réponse.".to_owned()),
+        End::Refused => (Failure, "L’agent a refusé le travail.".to_owned()),
+        // Bosco's own stop is not the owner's: unless the agent had finished, nobody knows.
+        End::NotStarted { .. } if closing => (Failure, STOPPED_BEFORE_SENDING.to_owned()),
+        _ if closing => (
+            Failure,
+            "Résultat inconnu : Bosco s’est arrêté pendant le travail.".to_owned(),
+        ),
+        End::NotStarted { .. } if stopped => (
+            Cancelled,
+            "Arrêté avant l’envoi : l’agent n’a rien reçu.".to_owned(),
+        ),
+        End::Cancelled { .. } if stopped => (Cancelled, "Arrêté.".to_owned()),
+        End::Cancelled { .. } => (Failure, "L’agent a interrompu le travail.".to_owned()),
+        End::TimedOut { .. } => (Failure, "Délai de travail dépassé.".to_owned()),
+        End::Unknown { why } => (Failure, format!("Résultat inconnu : {}", line(why))),
+        End::NotStarted { why } => (Failure, format!("L’agent n’a rien reçu : {}", line(why))),
+    };
+    (state, Some(error))
+}
+
+/// The last permissions decided, in order, and a note counting those that do not fit.
+fn listed_permissions(decided: &Record) -> (Vec<Value>, Option<String>) {
+    // The latest first, so that the bytes left out are the oldest answers'.
+    let mut permissions = within(
+        MAX_DECIDED_BYTES,
+        decided
+            .last
+            .iter()
+            .rev()
+            .map(|(what, how)| json!({"what": what, "allowed": how.allowed(), "by": how.by()})),
+    );
+    permissions.reverse();
+    let listed = permissions.iter().filter(|p| p["allowed"] == true).count();
+    let allowed = decided.allowed - listed;
+    let note = match decided.allowed + decided.refused - permissions.len() {
+        0 => None,
+        1 => Some(format!(
+            "1 autre demande d’autorisation n’est pas listée, dont {allowed} autorisée par vous."
+        )),
+        n => Some(format!(
+            "{n} autres demandes d’autorisation ne sont pas listées, dont {allowed} autorisées \
+             par vous."
+        )),
+    };
+    (permissions, note)
+}
+
+/// The first of `values` that together take at most `max` bytes written in JSON.
+fn within(max: usize, values: impl Iterator<Item = Value>) -> Vec<Value> {
+    let mut size = 0;
+    values
+        .take_while(|value| {
+            size += value.to_string().len() + 1;
+            size <= max
+        })
+        .collect()
 }
 
 #[cfg(test)]

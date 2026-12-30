@@ -47,15 +47,9 @@ One database transaction:
 | invalid, or its persona is paused | `held` |
 | retired | no run; the event is not kept for it |
 
-A caller of this admission follows these rules:
-
-- the identity (source, id) is looked up **before** the kind and the shape are checked, so a retry is still
-  recognised after the kind changed;
-- the same content returns the first admission; other content is refused as a conflict. The comparison is
-  made on the canonical JSON of the sender's fields only;
-- admission is internal: it has no HTTP response. Its caller is answered **after the commit**; a run it is
-  given is stored, not done;
-- a sender in doubt sends the same event again.
+The comparison covers the payload alone, in canonical JSON, so a note sent again later is the same note.
+For an HTTP source, the first content seen for an id wins. A trigger learns the outcome only after the
+commit.
 
 The promise is **one run per (event, workflow)**. It is not "a tool is called exactly once": section 6
 covers calls.

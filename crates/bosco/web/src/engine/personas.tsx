@@ -44,6 +44,7 @@ type Entry =
 type Notice =
   | { kind: "saved"; at: Date; now: DraftField[]; next: DraftField[]; refused: NotInService[] }
   | { kind: "changed" }
+  | { kind: "unknown" }
   | { kind: "invalid"; field: string; message: string }
   | { kind: "failed"; message: string }
 
@@ -389,10 +390,13 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
         notice: { kind: "saved", at: new Date(), now: saved.applied?.now ?? [], next: saved.applied?.next_message ?? [], refused: saved.not_in_service ?? [] } })
     } catch (err) {
-      const n: Notice = err instanceof HttpError && err.reason === "definition_changed" ? { kind: "changed" }
-        : err instanceof HttpError && err.reason === "definition_invalid" ? { kind: "invalid", field: diagnosticPath(err.body), message: err.message }
-          : err instanceof HttpError && err.reason === "definition_unreadable" ? { kind: "failed", message: `le fichier sur le disque n’est plus une définition valide (${err.message})` }
-            : { kind: "failed", message: message(err) }
+      const refused = err instanceof EngineError ? err : null
+      const why = refused?.fields[0]?.message || message(err)
+      const n: Notice = refused?.unknown ? { kind: "unknown" }
+        : refused?.code === "definition_changed" ? { kind: "changed" }
+          : refused?.code === "definition_invalid" ? { kind: "invalid", field: refused.fields[0]?.path ?? "", message: why }
+            : refused?.code === "definition_unreadable" ? { kind: "failed", message: `le fichier sur le disque n’est plus une définition valide (${why})` }
+              : { kind: "failed", message: why }
       store.update(persona, (x) => ({ ...x, saving: true, notice: n }))
     }
   }
@@ -559,13 +563,6 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-/** The first diagnostic's path of a refusal (`/tools/files`, `/model`…), or "" when it names none. */
-function diagnosticPath(body: unknown): string {
-  const errors = (body as { errors?: { path?: unknown }[] } | null)?.errors
-  const path = Array.isArray(errors) ? errors[0]?.path : undefined
-  return typeof path === "string" ? path : ""
-}
-
 const basename = (p: string) => p.split("/").pop() ?? p
 
 function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: string; onReread: () => void }) {
@@ -586,10 +583,12 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
   return (
     <Alert variant="destructive">
       <WarningIcon aria-hidden />
-      <AlertTitle>{notice.kind === "changed" ? "Le fichier a changé depuis sa lecture" : notice.kind === "invalid" ? "Modification refusée" : "Enregistrement impossible"}</AlertTitle>
+      <AlertTitle>{notice.kind === "changed" ? "Le fichier a changé depuis sa lecture" : notice.kind === "invalid" ? "Modification refusée" : notice.kind === "unknown" ? "Résultat inconnu" : "Enregistrement impossible"}</AlertTitle>
       <AlertDescription className="[overflow-wrap:anywhere]">
-        {notice.kind === "changed" && <>
-          <p className="m-0">Un autre enregistrement ou une modification à la main l’a changé. Rien n’a été écrit, et vos modifications sont toujours là.</p>
+        {(notice.kind === "changed" || notice.kind === "unknown") && <>
+          <p className="m-0">{notice.kind === "changed"
+            ? "Un autre enregistrement ou une modification à la main l’a changé. Rien n’a été écrit, et vos modifications sont toujours là."
+            : "La réponse s’est perdue : la modification a peut-être été enregistrée. Relisez le fichier avant de recommencer."}</p>
           <Button variant="outline" size="sm" className="mt-2" onClick={onReread}><ArrowCounterClockwiseIcon aria-hidden />Relire le fichier (abandonne vos modifications)</Button>
         </>}
         {notice.kind === "invalid" && <p className="m-0">{notice.field ? <><code className="font-mono">{notice.field}</code> : </> : null}{notice.message}. Rien n’a été écrit.</p>}

@@ -1,5 +1,6 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
+import { act, type EngineError, type Method } from "./api"
 import { questionsChanged } from "../apps/client"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
@@ -57,6 +58,13 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
   const text = await response.text()
   try { return (text ? JSON.parse(text) : undefined) as T } catch { return undefined as T }
 }
+
+/** A change of a definition, refused or lost as every change of the page is (`act`): an `EngineError`, `unknown` when it may have been made. */
+const change = <T,>(onUnauthorized: () => void, method: Method, path: string, body: unknown) =>
+  act<T>(method, path, body).catch((error: EngineError) => {
+    if (error.status === 401) onUnauthorized()
+    throw error
+  })
 
 /** `request`'s response, for a body that is not JSON. */
 async function answered(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
@@ -292,7 +300,7 @@ export const getDefinition = (persona: string, onUnauthorized: () => void) =>
 
 /** Saves `edit` as `persona`'s whole definition; refused when the file changed since `edit.revision`. */
 export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthorized: () => void) =>
-  request<DefinitionView>(onUnauthorized, "PUT", `${personaPath(persona)}/definition`, edit)
+  change<DefinitionView>(onUnauthorized, "PUT", `${personaPath(persona)}/definition`, edit)
 
 /** What this version's default definitions bring to a built-in persona (crates/bosco/src/persona_update.rs). */
 export type PersonaUpdate = {
@@ -304,7 +312,7 @@ const updatesOf = (b: { updates?: PersonaUpdate[] }) => (Array.isArray(b?.update
 export const personaUpdates = (onUnauthorized: () => void) =>
   request<{ updates?: PersonaUpdate[] }>(onUnauthorized, "GET", "/api/v1/persona-updates").then(updatesOf)
 export const answerPersonaUpdate = (persona: string, answer: { revision: string; take: boolean; tools?: string[]; role?: string }, onUnauthorized: () => void) =>
-  request<{ updates?: PersonaUpdate[] }>(onUnauthorized, "POST", `${personaPath(persona)}/update`, answer).then(updatesOf)
+  change<{ updates?: PersonaUpdate[] }>(onUnauthorized, "POST", `${personaPath(persona)}/update`, answer).then(updatesOf)
 
 /** The models a conversation of `persona`, and so its definition, may name. */
 export const personaModels = (persona: string, onUnauthorized: () => void) =>

@@ -327,6 +327,13 @@ describe("Restaurer un persona fourni", () => {
     expect(calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/v1/personas/budget/restore"])
   })
 
+  it("does not say a restore was not done when its answer is lost", async () => {
+    host({ changes: [{ persona: "shopper", builtin: true, state: "deleted" }], override: (c) => { if (c.path.endsWith("/restore")) throw new TypeError("Failed to fetch"); return undefined } })
+    await open("#personas/bosco")
+    await click(screen.getByRole("button", { name: /Rétablir Shopper/ }))
+    expect(screen.getByRole("alert").textContent).toMatch(/Résultat inconnu : Shopper a peut-être été rétabli/)
+  })
+
   it("offers to restore a deleted built-in one, and tells a deletion that failed", async () => {
     host({ personas: [{ id: "bosco" }], changes: [{ persona: "shopper", builtin: true, state: "deleted" }, { persona: "ops", builtin: true, state: "failed", error: "/x: Permission denied" }] })
     await open("#personas/bosco")

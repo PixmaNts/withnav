@@ -78,7 +78,7 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
     new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
     const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
     calls.push(c)
-    const json = (status: number, body: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+    const json = (status: number, body: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" } })
     const r = opts.override?.(c)
     if (r) return json(r.status, r.body)
     if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
@@ -629,6 +629,22 @@ describe("Personas", () => {
     await settle()
     expect(lastEdit().revision).toBe("sha256:shopper-2")
     expect(screen.getByText(/Enregistré à/)).toBeTruthy()
+  })
+
+  it.each([
+    ["a gateway answers 502", () => ({ status: 502 })],
+    ["the answer is cut", () => { throw new TypeError("Failed to fetch") }],
+  ])("says a save may have been made when %s, and offers to read the file again", async (_, lose) => {
+    host({ override: (c) => (c.method === "PUT" ? lose() : undefined) })
+    await open("personas/shopper")
+    fireEvent.change(await screen.findByLabelText("Description courte"), { target: { value: "Aide aux achats" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const said = screen.getByRole("alert").textContent
+    expect(said).toMatch(/Résultat inconnu.*peut-être été enregistrée/)
+    expect(said).not.toMatch(/Rien n’a été écrit/)
+    expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Aide aux achats")
+    expect(screen.getByRole("button", { name: /Relire le fichier/ })).toBeTruthy()
   })
 
   it("names the refused field, marks its section and keeps the draft", async () => {

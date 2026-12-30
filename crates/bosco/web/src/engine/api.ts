@@ -327,7 +327,7 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
 }
 
 /** A change after which any failure of the server leaves open that it was made: the record is read again. */
-const act = <T = void>(...call: Parameters<typeof ask<T>>) => ask<T>(...call).catch((error: EngineError) => {
+export const act = <T = void>(...call: Parameters<typeof ask<T>>) => ask<T>(...call).catch((error: EngineError) => {
   if ((error.status ?? 0) >= 500 && error.code !== "conversations_unavailable") error.unknown = true
   throw error
 })
@@ -1354,7 +1354,7 @@ export async function deletePersona(persona: string, confirm: string, folder: st
   return { tasks: done.tasks ?? 0 }
 }
 /** A deleted built-in persona is served again, with its default definition. */
-export const restorePersona = (persona: string) => ask("POST", `${personaPath(persona)}/restore`)
+export const restorePersona = (persona: string) => act("POST", `${personaPath(persona)}/restore`)
 /** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
   const body = await ask<{ changes?: PersonaChange[] }>("GET", "/api/v1/persona-changes")

@@ -158,7 +158,7 @@ ln -s $VERSION ~/bosco-home/bin/current
 systemctl --user start bosco
 ```
 
-The service, its token and the vault key are outside this folder: they stay. Then [open the page and connect a model](first-start.md).
+The service and the vault key are outside this folder: they stay. Then [open the page and connect a model](first-start.md).
 
 Keep `~/bosco-0.16.0`: only 0.16.0 reads it, and its backups. To go back to it:
 

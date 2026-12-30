@@ -18,14 +18,20 @@ and what is written in it ends in a store everyone on the machine can read.
   other. The time zone is one of the page's settings; the language is the system's.
 - **The system updates the program.** Bosco never replaces itself; a new version comes with the module.
 - **Secrets are paths, never values.** Their type refuses a path of the store and a path literal, which Nix
-  would copy there. The token of the programs that read health is made at each start when none is given.
+  would copy there.
 - **A credential of a system service is accepted as systemd makes it.** With systemd 260, a service that runs
   as another user than root gets a file owned by root, in mode 0440, with an access rule that lets that user
-  read. `credentials.rs` accepts a file owned by root in mode 0440, beside an owner-only file, and refuses
-  the rest. It reads the owner and the mode, not the access rule: see the open question below.
-- **The vault's key is copied to `/run/bosco`**, in memory, owned by the service, when it starts. The vault has
-  its own check of its key file, and `bosco vault status` run by the wrapper is outside the service, where
-  credentials do not exist.
+  read. `credentials.rs` accepts a regular file, never a symlink, that is owner-only, or root's in mode 0440,
+  and refuses the rest.
+- **The vault's key is copied to `/run/bosco`**, in memory, when the service starts: the vault takes only an
+  owner-only key, which a credential of a system service is not, and `bosco vault status` run by the wrapper
+  is outside the service, where credentials do not exist.
+- **The vault's key file is judged by its mode** (accepted by the owner, 2026-12-30): a regular file, never a
+  symlink, of 32 bytes, that its owner alone reads, outside what backups copy (paths compared resolved).
+  Nobody checks whose file it is, which user the service runs as, or the access rules systemd sets. So a
+  file of root in mode 0440 given as another credential is accepted even where a whole group may read it.
+  The first version read the access rule; on a machine of one owner the case it guarded against does not
+  happen.
 - **`bosco` in the system's path is a wrapper.** Run by root, it becomes the user `bosco`, with none of the
   caller's environment, on the service's folder; `pair` gives the link at the public address. Run by anyone
   else, it refuses and shows the command with `sudo`.
@@ -45,16 +51,9 @@ and what is written in it ends in a store everyone on the machine can read.
   updates would be outside the system's configuration.
 - *`MemoryDenyWriteExecute`, `RestrictNamespaces`, `PrivateUsers`*: they break Node.js or the sandbox of
   Chromium, which MCP servers and personas run.
-- *Accepting any file owned by root*: a file open to a group would pass. The code does let one pass in mode
-  0440: see the open question below.
+- *Reading the access rule systemd writes*, as the first version did: it refuses a file of root that a
+  group reads, at the price of code about the kernel's rules for a file the owner places himself.
 - *Options for models, personas or the time zone*: the page changes them all the time.
-
-## Open question (2026-12-30, not decided)
-
-The first version accepted only the access rule systemd writes, for Bosco's own user. The code no longer
-reads it, so a file of root in mode 0440 that a whole group may read is accepted as a private credential.
-This is what the option above set aside. The owner has yet to choose: keep the simpler check and accept that
-option, or read the access rule again.
 
 ## Consequences
 

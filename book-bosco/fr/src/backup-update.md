@@ -158,7 +158,7 @@ ln -s $VERSION ~/bosco-home/bin/current
 systemctl --user start bosco
 ```
 
-Le service, son jeton et la clé du coffre sont hors de ce dossier : ils restent. Ensuite, [ouvrez la page et connectez un modèle](first-start.md).
+Le service et la clé du coffre sont hors de ce dossier : ils restent. Ensuite, [ouvrez la page et connectez un modèle](first-start.md).
 
 Gardez `~/bosco-0.16.0` : seule la 0.16.0 le lit, et ses sauvegardes aussi. Pour y revenir :
 

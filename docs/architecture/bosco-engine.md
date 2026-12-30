@@ -42,12 +42,11 @@ one-off approval is rechecked against current state. One owner, self-hosted.
 - **Bosco's memory was removed in 0.16.1** and is to come back as a property of the harness, not as a
   tool. The owner's choice for it (2026-12-23): it keeps at once what it learned, he can erase it, and
   it learns from his own messages only, never from outside text.
-- **Postponed** (2026-12-21): cost budgets, which the model gateway handles; N2 extensions; Windows
-  for Bosco.
+- **Postponed** (2026-12-21): cost budgets, which the model gateway handles; Windows for Bosco.
 
 ## 1. Overview
 
-Status: **in service**. The diagram shows release 0.11.0; N2 extensions, postponed, are not in it.
+Status: **in service**. The diagram shows release 0.11.0; apps (section 8) are not in it.
 
 ```mermaid
 flowchart LR
@@ -102,7 +101,7 @@ skills: the definition fixes everything the owner approves.
 
 ### 2.2 Code levels
 
-Status: N0, N1 and N3 are **in service**; N2 is **postponed** (owner, 2026-12-21).
+Status: **in service**.
 
 How much power code has, and how much trust it needs:
 
@@ -110,7 +109,7 @@ How much power code has, and how much trust it needs:
 | --- | --- | --- | --- |
 | N0 | Expressions: conditions, filters | pure: no access to anything but its inputs | coordinator, on owner request |
 | N1 | Data-shaping code: format, (de)serialize, adapt, combine | no network, no files, no environment; bounded time, memory and output. The confinement is the interpreter's and the process's resource limits, not a system sandbox ([ADR 0021](../adr/0021-n1-worker-monty-supervised-process.md)) | coordinator, on owner request |
-| N2 | Extensions written against the WithNav API: declare an input, declare a tool | isolated process: no access outside its folder, network only to declared domains through the broker; every effect through the guard | coordinator, on owner request; **created and updated only in the web app**; run-time commands reviewed by the decision model |
+| N2 | Apps: a program with its data, its pages and its tools (section 8) | separate process that reaches nothing by itself: Bosco makes each request, to the approved addresses and tools only | Bosco, on owner request; **approved only in the web app** |
 | N3 | Core engine: guard, storage, dispatcher | in the engine | the developers, reviewed and tested |
 
 N2 carries the highest risk.
@@ -718,7 +717,7 @@ default. In a persona's conversation each `bash` call goes through the permissio
 `agent` step that lists `bash`, the approval of the workflow is the permission. Grant them as you
 would give access to the account.
 
-N2 extensions, when they exist, will be limited to their declared domains (section 8).
+An app reaches only the addresses and tools the owner approved (section 8).
 
 ### 7.5 Secrets
 
@@ -739,48 +738,19 @@ keys in the vault, rotation of the vault key, scope and expiry of a secret, a on
   refused, and the page and `bosco health` say why. If the key is lost, the secrets are lost and the
   owner enters them again; there is no recovery key (it would be a second way in).
 
-## 8. N2 extensions
+## 8. Apps
 
-Status: **postponed** (owner, 2026-12-21). **None of this section is built.** It is the design to start
-from. The MCP servers granted to personas cover part of the need today.
+Status: **in service** ([ADR 0049](../adr/0049-apps.md)).
 
-An extension is a manifest (declared inputs and tools, network domains, secret names, data schemas),
-code and tests on fake data, written against the WithNav extension API. The coordinator writes it
-on the owner's request.
+An app is a small program of the owner, with its data: a manifest (views, tools, triggers, the outside
+addresses and tools it may use, the names of the secrets), a program, the tables it keeps and tests.
+Bosco writes it on the owner's request and tries it; the owner accepts each version in the web app,
+from a proposal that shows what he will see and what the app can do.
 
-- **Creation and update happen only in the web app**, on a page that shows the declarations, the
-  diff from the previous version and the test results. Creating an extension includes setting up
-  its authorizations (which workflows and personas may use it, which of its calls need the owner's
-  approval at run time).
-- **At run time**, when a workflow declares an authorization request before an N2 call, that
-  request goes to Telegram like any other card (6.3).
-- The broker holds the exact outgoing request for review and checks the guard again at dispatch.
-  A goal-consistent read may pass without a card. A write may do so only when the approved
-  definition explicitly declares the operation reversible, the decision model confirms both
-  reversibility and goal consistency, and the guard passes. Otherwise it needs a card where
-  escalation is allowed; a guard refusal is final. Only the broker injects credentials; the
-  extension receives no raw secrets.
-- It runs in an isolated process; every effect it requests passes the guard. **N2 stays disabled
-  until its isolation is verified on the target host.**
-
-```mermaid
-flowchart TD
-    ask(("Owner asks<br/>Bosco")) --> draft["Bosco writes manifest,<br/>code and tests"]
-    draft --> page["Web app creation page:<br/>declarations, diff, tests,<br/>authorizations"]
-    page --> card{"Owner approves<br/>(card)"}
-    card -- no --> stop["Not installed"]
-    card -- yes --> active["Extension active"]
-    active --> invoke["Run time: a workflow calls it"]
-    invoke --> wfcard{"Workflow declares<br/>an authorization?"}
-    wfcard -- yes --> tg["Telegram card"] --> review
-    wfcard -- no --> review{"Goal-consistent read or<br/>declared and confirmed<br/>goal-consistent reversible write?"}
-    review -- yes --> guard{"Exact request passes<br/>guard at dispatch?"}
-    review -- "needs approval" --> esc{"Owner approves<br/>held request?"}
-    esc -- yes --> guard
-    esc -- no --> refused["Not sent"]
-    guard -- no --> refused
-    guard -- yes --> run["Broker sends exact request"]
-```
+A view shows the data with fixed blocks, or with a page of the app's own. A trigger collects at a set
+time. Only a button acts outside, and it asks first unless the owner said not to ask for that button.
+The owner changes an app with Bosco, goes back to an earlier version, or removes it, keeping or erasing
+its data. The [Apps guide](../../book-bosco/en/src/apps.md) shows each screen.
 
 ## 9. Storage
 
@@ -840,7 +810,7 @@ Status: **in service**. The six screens of release 0.11.0:
 6. **Administration**: models and providers, secrets, MCP servers, rights, devices, Telegram,
    backups, retention, time zone.
 
-Planned, with N2: the page that creates an extension. Later: a workflow may ship its **own web UI**, so
+Later: a workflow may ship its **own web UI**, so
 the interface grows without designing everything upfront.
 
 ## 11. User stories
@@ -852,12 +822,12 @@ the interface grows without designing everything upfront.
 | 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases with simulated answers, not my recent events |
 | 4 | create a persona with its own topic and tools | each domain has one voice | in service |
 | 5 | have a persona see only the outputs of the workflows it runs, never my raw mails | a model cannot bypass the rules I set | in part: a persona granted a mail server reads mail |
-| 6 | get every new right, secret or extension as a proposal with the exact change | an injected instruction can never pass as my consent | in part: what Bosco prepares is a proposal; I grant the rest myself on the page |
+| 6 | get every new right, secret or app as a proposal with the exact change | an injected instruction can never pass as my consent | in part: what Bosco prepares is a proposal; I grant the rest myself on the page |
 | 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |
 | 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
 | 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
 | 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: an outside service that does not answer, on Aujourd'hui |
-| 13 | ask Bosco for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
+| 13 | ask Bosco for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | in service (apps) |
 | 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
 | 15 | have a settings page (models and providers per role, API keys, decision model, budgets, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; the public address and the trusted proxies apply at the next start |
 

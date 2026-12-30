@@ -122,7 +122,7 @@ Note of 2026-12-22, brought up to date on 2026-12-30. The decision above is kept
 | 1, injection filter on mail | removed on 2026-12-22 with the built-in mail reader: mail is an ordinary use of workflows and MCP servers |
 | 1, trust and evidence of an event | not kept: Bosco raises its events itself |
 | 2, fixed-prompt LLM call | not built; an `agent` step without tools covers it |
-| 4, N2 | postponed by the owner on 2026-12-21; nothing is built |
+| 4, N2 | postponed by the owner on 2026-12-21, then built differently, as apps ([0049](0049-apps.md)) |
 | 5, starting personas | Budget, Ops and Shopper ship beside the Coordinator; a new home starts with the Coordinator alone, and the page adds each of them |
 | 5, private memory of a persona | removed on 2026-12-27 |
 | 5, key-value store of a persona | not built |

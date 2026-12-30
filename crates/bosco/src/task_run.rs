@@ -593,59 +593,54 @@ async fn run_turn(
             Some(Err(HostError::StreamEnded | HostError::NotStarted(_))) => closed,
             Some(Err(_)) => false,
         };
-    enum Finish {
-        Cancelled,
-        Done,
-        Blocked,
-        Failed,
-    }
-    let (kind, reason) = if owner_stopped {
-        (Finish::Cancelled, OWNER_STOP_REASON.to_owned())
+    let end = if owner_stopped {
+        DelegationEnd::Cancelled {
+            reason: OWNER_STOP_REASON.into(),
+            evidence,
+        }
     } else {
         match ended {
-            None => (
-                Finish::Cancelled,
-                "the call that started the turn was cancelled".to_owned(),
-            ),
-            Some(Ok(end)) if end.outcome == "done" => {
-                (Finish::Done, end.text.chars().take(MAX_ANSWER).collect())
-            }
+            None => DelegationEnd::Cancelled {
+                reason: "the call that started the turn was cancelled".into(),
+                evidence,
+            },
+            Some(Ok(end)) if end.outcome == "done" => DelegationEnd::Done {
+                answer: end.text.chars().take(MAX_ANSWER).collect(),
+                evidence,
+            },
             Some(Ok(end)) => match end.permission {
-                Some(ask) => (
-                    Finish::Blocked,
-                    format!(
+                Some(ask) => DelegationEnd::Blocked {
+                    reason: format!(
                         "{target} needs the owner's approval to run {} ({}); nobody can give it in an \
                          unattended turn: the owner can do this in a conversation with {target}, or \
                          grant what is needed and run it again",
                         ask.tool, ask.reason
                     ),
-                ),
-                None if end.outcome == "yielded" => (
-                    Finish::Blocked,
-                    format!("{target} stopped for an answer nobody can give in an unattended turn"),
-                ),
-                None => (
-                    Finish::Failed,
-                    end.failure_reason
+                    evidence,
+                },
+                None if end.outcome == "yielded" => DelegationEnd::Blocked {
+                    reason: format!(
+                        "{target} stopped for an answer nobody can give in an unattended turn"
+                    ),
+                    evidence,
+                },
+                None => DelegationEnd::Failed {
+                    reason: end
+                        .failure_reason
                         .unwrap_or("The persona's turn failed.")
                         .into(),
-                ),
+                    evidence,
+                },
             },
-            Some(Err(HostError::Timeout(after))) => (
-                Finish::Failed,
-                format!("{target} gave no answer within {}s", after.as_secs()),
-            ),
-            Some(Err(_)) => (Finish::Failed, "The persona's turn failed.".to_owned()),
+            Some(Err(HostError::Timeout(after))) => DelegationEnd::Failed {
+                reason: format!("{target} gave no answer within {}s", after.as_secs()),
+                evidence,
+            },
+            Some(Err(_)) => DelegationEnd::Failed {
+                reason: "The persona's turn failed.".into(),
+                evidence,
+            },
         }
-    };
-    let end = match kind {
-        Finish::Cancelled => DelegationEnd::Cancelled { reason, evidence },
-        Finish::Done => DelegationEnd::Done {
-            answer: reason,
-            evidence,
-        },
-        Finish::Blocked => DelegationEnd::Blocked { reason, evidence },
-        Finish::Failed => DelegationEnd::Failed { reason, evidence },
     };
     let secrets = turn
         .service

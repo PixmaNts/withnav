@@ -633,18 +633,8 @@ fn session_refusal(
     }
     // A running task turn holds what its persona was granted: the harness's decision
     // judges each call, and `refused` answers for the absent owner.
-    if OUTSIDE_TOOLS.contains(&query.tool) {
-        match task {
-            Some(Standing::Running) => return None,
-            Some(Standing::Homebound) => {
-                return Some(format!(
-                    "{} is not used in a scheduled task: the owner has not agreed that one acts \
-                     outside while he is away; do the job without it, or say what he must do",
-                    query.tool
-                ));
-            }
-            Some(Standing::Over) | None => {}
-        }
+    if OUTSIDE_TOOLS.contains(&query.tool) && task == Some(Standing::Running) {
+        return None;
     }
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)

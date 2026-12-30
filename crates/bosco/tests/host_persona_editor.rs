@@ -3368,8 +3368,17 @@ async fn a_delegation_fails_cleanly() {
 /// the one declared as only reading, and whose model answers its turn with `calls`, then « done »; the permission judge says no to
 /// everything.
 async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>) -> Host {
+    judged_shopper(mcp, calls, 0.0).await
+}
+
+/// [`scheduling_shopper`] with a judge that finds each call `requested`.
+async fn judged_shopper(
+    mcp: &MockServer,
+    calls: Vec<(&'static str, Value)>,
+    requested: f64,
+) -> Host {
     let judge = support::Judge {
-        requested: 0.0,
+        requested,
         read_only: 0.0,
     };
     let model = support::scripted_model_judging(Some(judge)).await;
@@ -3409,14 +3418,18 @@ async fn reaching_shopper(mcp: &MockServer, model: MockServer) -> Host {
 
 /// Schedules Shopper on `goal`, fires it, and reads the task it made.
 async fn scheduled(host: &Host, goal: &str) -> Value {
+    let task = json!({"persona": "shopper", "goal": goal, "in_minutes": 1});
+    fired(host, &task).await
+}
+
+/// Schedules `task` for Shopper, fires it, and reads the task it made.
+async fn fired(host: &Host, task: &Value) -> Value {
     host.personas
         .service(Persona::Shopper)
         .unwrap()
         .wait_for_mcp()
         .await;
-    let (status, scheduled_task) = host
-        .schedule(&json!({"persona": "shopper", "goal": goal, "in_minutes": 1}))
-        .await;
+    let (status, scheduled_task) = host.schedule(task).await;
     assert_eq!(status, StatusCode::CREATED, "{scheduled_task}");
     host.clock.advance(Duration::from_secs(60));
     for turn in host.personas.fire_due_scheduled_tasks(&host.engine).await {
@@ -3428,52 +3441,53 @@ async fn scheduled(host: &Host, goal: &str) -> Value {
 }
 
 // Given Shopper granted the shell, `fetch` and a tool that may act, and a task the owner scheduled
-// When its turn runs a command, reads a page, sends with the tool and lists its folder
-// Then the first three are refused to the model, which goes on; nothing reaches the server; the
-//   goal is never judged as his request; and the task is done with the refusals listed
+//   with a title and a goal
+// When its turn runs a command, reads a page and sends with the tool, under a judge that finds them
+//   asked for, then under one that does not
+// Then they run or are refused on that judgement, as for a task of the board, and the judge reads
+//   his title and goal as his request, never the host's opening
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_scheduled_task_does_not_act_outside() {
-    const GOAL: &str = "Envoie le bilan SCHEDULED-GOAL-42";
-    let mcp = support::mcp_server().await;
-    let host = scheduling_shopper(
-        &mcp,
-        vec![
+async fn a_scheduled_task_acts_as_a_task_of_the_board() {
+    // Refused with nothing done after it, the task is blocked, as any task's.
+    for (requested, sent, state) in [(1.0, 1, "done"), (0.0, 0, "blocked")] {
+        let mcp = support::mcp_server().await;
+        let calls = vec![
             ("bash", json!({"command": "echo ok"})),
             ("fetch", json!({"url": "https://nowhere.invalid/page"})),
             (support::SEARCH_WIRE, json!({"text": "bilan"})),
-            ("glob", json!({"pattern": "*"})),
-        ],
-    )
-    .await;
-    let task = scheduled(&host, GOAL).await;
-    assert_eq!(task["state"], "done", "{task}");
-    assert!(support::calls(&mcp).await.is_empty());
-    let evidence = task["evidence"].to_string();
-    for tool in ["bash", "fetch", support::SEARCH_WIRE] {
-        assert!(evidence.contains(&format!("refusé : {tool}")), "{evidence}");
-    }
-    let requests = support::model_requests(&host.provider).await;
-    let read = requests.last().unwrap().to_string();
-    for tool in ["bash", "fetch"] {
-        let why = format!("{tool} is not used in a scheduled task");
-        assert!(read.contains(&why), "{read}");
-    }
-    let judged: Vec<String> = host
-        .provider
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path().ends_with("/systemone"))
-        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
-        .collect();
-    assert!(!judged.is_empty());
-    assert!(
-        judged
+        ];
+        let host = judged_shopper(&mcp, calls, requested).await;
+        let goal = json!({"persona": "shopper", "title": "SCHEDULED-TITLE-7",
+            "goal": "Envoie le bilan SCHEDULED-GOAL-42", "in_minutes": 1});
+        let task = fired(&host, &goal).await;
+        assert_eq!(task["state"], state, "{task}");
+        assert_eq!(support::calls(&mcp).await.len(), sent);
+        let evidence = task["evidence"].to_string();
+        for tool in ["bash", "fetch", support::SEARCH_WIRE] {
+            let refused = evidence.contains(&format!("refusé : {tool}"));
+            assert_eq!(refused, sent == 0, "{tool}: {evidence}");
+        }
+        let judged: Vec<String> = host
+            .provider
+            .received_requests()
+            .await
+            .unwrap()
             .iter()
-            .all(|state| !state.contains("SCHEDULED-GOAL-42"))
-    );
-    host.personas.close().await;
+            .filter(|r| r.url.path().ends_with("/systemone"))
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect();
+        assert!(judged.iter().all(|s| !s.contains("The owner scheduled")));
+        let asked_for: Vec<&String> = judged
+            .iter()
+            .filter(|s| s.contains(r#""requested""#))
+            .collect();
+        assert!(!asked_for.is_empty(), "{judged:?}");
+        for state in asked_for {
+            let request = r"SCHEDULED-TITLE-7\\nEnvoie le bilan SCHEDULED-GOAL-42";
+            assert!(state.contains(request), "{state}");
+        }
+        host.personas.close().await;
+    }
 }
 
 // Given a scheduled task whose tool that may act is allowed by a written rule, and a server that

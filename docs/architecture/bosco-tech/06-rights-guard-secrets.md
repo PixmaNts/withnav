@@ -80,8 +80,8 @@ events. Different behaviour for Bosco is written on its side, never by moving a 
 **`bash`** may be granted to a persona by name; no built-in persona holds it. It starts in the persona's
 folder but is **neither confined to it nor a sandbox**: a command can read, write and reach the network as the
 service's account can. A persona calls it in the owner's own conversation, through the permission flow, where
-each question allows one call, never « Always »; or in a task that is not scheduled, where a call that would be
-asked is refused.
+each question allows one call, never « Always »; or in a task, scheduled ones included, where a call that would
+be asked is refused.
 
 **`fetch`** may be granted the same way. It reads any http(s) address, the local network included, after the
 same permission flow.

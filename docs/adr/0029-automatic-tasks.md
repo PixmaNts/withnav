@@ -66,8 +66,8 @@ delegation created its task in one write and started it in a second one.
   the persona's switch on, the persona works on it and its answer lands on the task, without the
   owner starting anything.
 - An unattended session keeps its restrictions: no engine write, no question to the owner. A call
-  that needs his approval is refused to the model, which goes on. A delegation and a board task hold
-  the `bash` and `fetch` their persona is granted; a scheduled task does not. Granted MCP tools run
+  that needs his approval is refused to the model, which goes on. A delegation, a board task and a
+  scheduled task hold the `bash` and `fetch` their persona is granted. Granted MCP tools run
   under the ordinary permission flow.
 - A producer can create tasks faster than the bounds start them (a cron workflow every five minutes
   creates twelve an hour against six starts): the backlog grows, the spend does not.
@@ -124,11 +124,8 @@ can try another way.
 
 - **Where.** A delegated turn and a task started by the board or by the owner's button. The grant is
   what he ticked; read-only access still removes `bash`. Engine writes, questions to him and further
-  delegation stay as they were. A scheduled mission still holds neither, but a refusal no longer ends its turn
-  (2026-12-27). A workflow's agent step is unchanged.
-  The shell and `fetch` stay closed to a scheduled task until text from outside is examined before it
-  reaches a persona, which is not built (owner, 2026-12-27): a broad goal such as "answer the mail"
-  could cover a send that a trapped message suggests.
+  delegation stay as they were. A workflow's agent step is unchanged. Scheduled tasks joined on
+  2026-12-30 (below).
 - **Who decides.** The decision order of ADR 0015, unchanged.
 - **What counts as his request.** A goal the Coordinator wrote is not his word. A delegation made
   in a turn he started gives the flow his own messages of that turn as the request, with the goal
@@ -155,6 +152,26 @@ can try another way.
 
 A call judged safe still runs on the judgement alone: `bash` is not a sandbox, and the judge is a
 model. That is the trade the owner made.
+
+## Amendment (2026-12-30): a scheduled task has the rights of the other automatic tasks
+
+The owner decided that a scheduled task uses the `bash` and `fetch` its persona holds, under the same
+rule as a task of the board: the permission flow judges each call, a written deny is final, three
+refusals are the budget of a turn, and the task keeps the trace. The exception of 2026-12-27 is
+removed. It protected nothing: a granted MCP tool that sends was already open to a scheduled task.
+
+- **What the judge reads as the request** is the title and goal of the scheduled task, nothing else;
+  Bosco's opening to the persona never reaches it. Only the owner schedules a persona's turn: by his
+  form, or by accepting a proposal he reads and may correct. An app's trigger and a kept answer run
+  no persona turn. His rights are given and his words validated when the task is created.
+- **Against a trapped text** the protection is the hand-over by tasks: a card a persona creates does
+  not carry its creator's authority, and its turn runs in a context of its own. Examining text that
+  came from outside, before a persona reads it, is not built yet; it is planned for a later version.
+  Until then the hand-over is the protection, and it does not cover the turn that reads the text and
+  acts itself: an allow rule the owner wrote, a call judged without risk, or one the judge finds
+  covered by a broad goal ("answer the mail") still runs.
+- **How many rights** the persona that reads his mail gets is the owner's choice.
+- Tasks scheduled before this change have these rights from their next firing.
 
 ## Notes
 

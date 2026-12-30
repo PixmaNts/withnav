@@ -6,6 +6,12 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Bosco**: a scheduled task now uses the `bash` and `fetch` its persona is granted, judged like a
+  task of the board, including tasks you scheduled before. Its title and goal are what the judge
+  reads as your request. Check the rights of the personas your scheduled tasks run.
+
 ### Removed
 
 - Bosco: HTTP sources (a public address read on a schedule) are gone, with `source_propose`, « Sources

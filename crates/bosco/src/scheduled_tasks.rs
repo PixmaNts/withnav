@@ -100,6 +100,7 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedScheduledTask)
         Job::Scheduled {
             claim,
             scheduled_task: scheduled_task.id.clone(),
+            title: scheduled_task.title.clone(),
             goal: scheduled_task.goal.clone(),
         },
     )

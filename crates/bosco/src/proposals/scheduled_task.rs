@@ -76,7 +76,7 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
             Line::new("Quand", when(&scheduled_task, host)),
         ],
         warnings: vec![format!(
-            "À chaque échéance, un vrai tour de {name} tourne en arrière-plan, avec ses droits sauf le shell et fetch : il peut consommer des jetons, et ce qui demanderait votre accord lui est refusé."
+            "À chaque échéance, un vrai tour de {name} tourne en arrière-plan, avec ses droits, shell et fetch compris : il peut consommer des jetons, ce que le but demande peut partir sans autre question, et ce qui demanderait votre accord lui est refusé."
         )],
         link: Some("#taches".to_owned()),
         edit: Some(json!(scheduled_task)),

@@ -124,8 +124,6 @@ impl TaskTurns {
 pub(crate) struct Opening {
     /// What the permission flow judges the turn's calls against, if it has one.
     pub request: Option<SuppliedRequest>,
-    /// Started by the schedule, not by an act of someone now.
-    pub scheduled: bool,
 }
 
 /// What a task conversation is now.
@@ -133,8 +131,6 @@ pub(crate) struct Opening {
 pub(crate) enum Standing {
     /// Its turn runs with what its persona is granted, the shell and `fetch` included.
     Running,
-    /// Its turn runs and may not act outside ([`Work::acts_outside`]).
-    Homebound,
     Over,
 }
 
@@ -168,16 +164,13 @@ impl TaskTurn {
     pub(crate) fn standing(&self) -> Standing {
         match lock(&self.work).as_ref() {
             None => Standing::Over,
-            Some(work) if work.acts_outside() => Standing::Running,
-            Some(_) => Standing::Homebound,
+            Some(_) => Standing::Running,
         }
     }
 
-    /// What the running turn's calls are judged against, when it may act outside.
+    /// What the running turn's calls are judged against.
     pub(crate) fn request(&self) -> Option<SuppliedRequest> {
-        let work = lock(&self.work);
-        let work = work.as_ref().filter(|work| work.acts_outside())?;
-        work.opening.request.clone()
+        lock(&self.work).as_ref()?.opening.request.clone()
     }
 
     /// Whether the refusals have ended the running turn.
@@ -273,13 +266,6 @@ struct Work {
 }
 
 impl Work {
-    /// Whether the turn may act outside with nobody there: it holds the shell and `fetch` its
-    /// persona is granted, and its request lets a call that acts leave without a rule. The owner
-    /// has not agreed to it for a scheduled task (2026-12-27): `true` here once he has.
-    fn acts_outside(&self) -> bool {
-        !self.opening.scheduled
-    }
-
     fn refuse(&mut self, tool: &str, what: Option<&str>, why: String) {
         self.refused.push(Refused {
             tool: tool.to_owned(),

@@ -171,7 +171,12 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: vscode-withnav/package-lock.json
+          cache-dependency-path: |
+            vscode-withnav/package-lock.json
+            webui/package-lock.json
       - run: npm ci
+      # The side panel is built from webui/src, with webui's packages.
+      - run: npm ci
+        working-directory: webui
       - run: npm run compile
       - run: npm test

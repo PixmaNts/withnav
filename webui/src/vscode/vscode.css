@@ -1,0 +1,28 @@
+/* nav's colour roles taken from VS Code, which updates them live on a theme change. */
+html:root {
+  --bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --pn: var(--vscode-editorWidget-background);
+  --sf: var(--vscode-input-background);
+  --bd: var(--vscode-widget-border, var(--vscode-panel-border, var(--vscode-contrastBorder)));
+  --tx: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+  --mu: var(--vscode-descriptionForeground);
+  --ac: var(--vscode-button-background);
+  --at: var(--vscode-textLink-foreground);
+  --acfg: var(--vscode-button-foreground);
+  --gr: var(--vscode-charts-green);
+  --rd: var(--vscode-errorForeground);
+  --bl: var(--vscode-charts-blue);
+  --pu: var(--vscode-charts-purple);
+  --or: var(--vscode-charts-orange);
+  --font-brand: var(--vscode-font-family);
+  --font-ui: var(--vscode-font-family);
+  --font-mono: var(--vscode-editor-font-family);
+}
+html body { padding: 0; font-size: var(--vscode-font-size); }
+.vsc-panel { display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+.vsc-panel .main { flex: 1; min-height: 0; }
+/* VS Code's thin sliders, not Chromium's arrowed bars. */
+html:root * { scrollbar-width: auto; scrollbar-color: auto; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--vscode-scrollbarSlider-background); }
+::-webkit-scrollbar-thumb:hover { background: var(--vscode-scrollbarSlider-hoverBackground); }

@@ -1,8 +1,7 @@
 import * as vscode from "vscode";
-import type { HostToWebview } from "./chatProtocol";
 
 // The editor-context block rides at the end of the Captain's message text so
-// the cognition can read it; the panel strips it back out and shows a chip.
+// the cognition can read it.
 
 const OPEN = "<editor-context>";
 const CLOSE = "</editor-context>";
@@ -14,7 +13,7 @@ const SCHEMES = new Set(["file", "untitled", "vscode-remote", "vscode-vfs"]);
 export interface EditorContext {
   /** Block for the model, or undefined when no editor is open. */
   block?: string;
-  /** Short label for the panel chip. */
+  /** Short label naming what the block carries. */
   label: string;
 }
 
@@ -66,37 +65,6 @@ export function buildEditorContext(): EditorContext {
   lines.push(`open files (${open.length}): ${shown.join(", ")}${more}`);
   lines.push(CLOSE);
   return { block: lines.join("\n"), label: chipLabel(summary) };
-}
-
-/** Splits a message text into the Captain's own text and the chip label of its context block. */
-export function splitEditorContext(text: string): { text: string; context?: string } {
-  const trimmed = text.trimEnd();
-  if (!trimmed.endsWith(CLOSE)) return { text };
-  // The first block opening on its own line is ours: selected text can only come after it.
-  const marker = `\n${OPEN}\n`;
-  const at = trimmed.startsWith(`${OPEN}\n`) ? 0 : trimmed.indexOf(marker);
-  if (at < 0) return { text };
-  const inner = trimmed.slice(at, trimmed.length - CLOSE.length).split("\n").filter(Boolean);
-  inner.shift(); // the opening tag
-  const summary: Summary = { openCount: 0 };
-  const focused = /^focused: (.+) \([^()]*\) line (\d+), column \d+$/.exec(inner[0] ?? "");
-  if (focused) {
-    summary.path = focused[1];
-    summary.line = Number(focused[2]);
-  }
-  const selection = /^selection: lines? (\d+)(?:-(\d+))?/.exec(inner[1] ?? "");
-  if (selection) summary.selection = [Number(selection[1]), Number(selection[2] ?? selection[1])];
-  const open = /^open files \((\d+)\):/.exec(inner[inner.length - 1] ?? "");
-  if (open) summary.openCount = Number(open[1]);
-  return { text: trimmed.slice(0, at).trimEnd(), context: chipLabel(summary) };
-}
-
-/** Maps a host message for display: Captain messages lose their raw block and gain a chip. */
-export function presentMessage(message: HostToWebview): HostToWebview {
-  if (message.type === "history") return { ...message, items: message.items.map(presentMessage) };
-  if (message.type !== "message" || (message.author !== "driver" && message.author !== "captain")) return message;
-  const { text, context } = splitEditorContext(message.text);
-  return context === undefined ? message : { ...message, text, context };
 }
 
 /** Last file editor the Captain used, kept while focus sits in an output or terminal pane. */

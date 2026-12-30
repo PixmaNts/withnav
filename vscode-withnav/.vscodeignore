@@ -4,8 +4,6 @@ src/**
 node_modules/**
 out/**/*.map
 out/**/*.ts
-!out/chat.js
-!out/chat.css
 !media/**
 !bin/**
 .gitignore

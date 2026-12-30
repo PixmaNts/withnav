@@ -15,7 +15,8 @@ use bosco_core::api::web::{
 };
 use bosco_core::definitions::blocks;
 use bosco_core::definitions::workflow::{StepKind, Workflow};
-use rusqlite::{OptionalExtension, Row, params, types::Type};
+use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -421,112 +422,132 @@ impl Store {
             } else {
                 Provenance::Workflow
             };
-            // Only numeric usage from a pinned decision node is exposed; no model output or
-            // event data crosses this projection.
-            let definition: Option<String> = tx.query_row(
-                "SELECT d.definition FROM definition_version d JOIN run r ON d.target_kind='workflow' AND d.target_id=r.workflow_id AND d.version=r.definition_version WHERE r.id=?1",
-                [&id], |row| row.get(0),
-            ).optional()?;
-            let definition = definition
-                .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
-                .and_then(|definition| Workflow::read(&definition).ok());
-            let nodes = tx
-                .prepare("SELECT node_id,iteration,duration_ms,result,input_tokens,output_tokens FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
-                .query_map(params![id, nodes], |row| {
-                    let node_id: String = row.get(0)?;
-                    let step = definition
-                        .as_ref()
-                        .and_then(|workflow| blocks::locate(&workflow.steps, &node_id))
-                        .map(|located| &located.step.kind);
-                    let decide = match step {
-                        Some(StepKind::Decide(decide)) => Some(decide),
-                        _ => None,
-                    };
-                    let result = row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-                    // Only numeric usage and the validated branch of a decision node are exposed;
-                    // no model output or event data crosses this projection.
-                    let decide_result = decide.is_some().then_some(result.as_ref()).flatten();
-                    let usage = decide_result.and_then(|result| {
-                        let usage = result.get("usage")?.as_object()?;
-                        Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
-                    });
-                    // An erased step keeps only its counts, copied out of the result it had.
-                    let usage = match (usage, row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?) {
-                        (None, None, None) => None,
-                        (None, input, output) => Some(ModelUsage {
-                            input_tokens: input.and_then(|n| u64::try_from(n).ok()),
-                            output_tokens: output.and_then(|n| u64::try_from(n).ok()),
-                        }),
-                        (usage, _, _) => usage,
-                    };
-                    let decision = decide_result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
-                        .filter(|name| decide.is_some_and(|decide| decide.answers.contains_key(*name)))
-                        .map(str::to_owned);
-                    let failure = result.as_ref()
-                        .and_then(|r| r.get("error"))
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|code| is_stable_code(code))
-                        .map(str::to_owned);
-                    let nothing_found = result.as_ref().and_then(|r| r.get("found"))
-                        .and_then(serde_json::Value::as_u64) == Some(0)
-                        && matches!(step, Some(StepKind::Ask(ask)) if ask.choose.is_some());
-                    let unanswered = result.as_ref().and_then(|r| r.get("unanswered"))
-                        .and_then(serde_json::Value::as_bool) == Some(true)
-                        && matches!(step, Some(StepKind::Ask(_)));
-                    Ok(NodeHistory {
-                        node_id,
-                        iteration: unsigned(row, 1)?,
-                        duration_ms: optional_unsigned(row, 2)?,
-                        usage,
-                        decision,
-                        failure,
-                        nothing_found,
-                        unanswered,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let outputs = tx
-                .prepare("SELECT name,value,triggering_time FROM output WHERE run_id=?1 ORDER BY id")?
-                .query_map([&id], |row| {
-                    let value: Option<String> = row.get(1)?;
-                    let value = match value {
-                        Some(text) => serde_json::from_str(&text).map_err(|e| {
-                            rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e))
-                        })?,
-                        None => serde_json::Value::Null,
-                    };
-                    Ok(RunOutput {
-                        name: row.get(0)?,
-                        value,
-                        triggering_time: instant(row, 2)?
-                            .ok_or_else(|| invalid(2, "missing triggering time"))?,
-                        provenance,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let effects = tx
-                .prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome IS ?2,outcome FROM effect WHERE run_id=?1 ORDER BY rowid")?
-                .query_map([id.as_str(), TEXT_TRUNCATED], |row| {
-                    Ok(RunEffect {
-                        node_id: row.get(0)?,
-                        iteration: unsigned(row, 1)?,
-                        attempt: unsigned(row, 2)?,
-                        class: row.get(3)?,
-                        state: row.get(4)?,
-                        incident_task_id: row.get(5)?,
-                        text_truncated: row.get(6)?,
-                        needed_rule: row.get::<_, Option<String>>(7)?.and_then(|outcome| outcome.strip_prefix(NEEDS_RULE).map(str::to_owned)),
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Some(RunRecord {
                 item,
-                nodes,
-                outputs,
-                effects,
+                nodes: finished_nodes(tx, &id, nodes)?,
+                outputs: declared_outputs(tx, &id, provenance)?,
+                effects: effects_of(tx, &id)?,
             }))
         })
     }
+}
+
+/// The version of its workflow that run `id` follows, when it can still be read.
+fn version_of(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Workflow>> {
+    let definition: Option<String> = tx
+        .query_row(
+            "SELECT d.definition FROM definition_version d JOIN run r ON d.target_kind='workflow' AND d.target_id=r.workflow_id AND d.version=r.definition_version WHERE r.id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(definition
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|definition| Workflow::read(&definition).ok()))
+}
+
+fn finished_nodes(
+    tx: &Transaction<'_>,
+    id: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<NodeHistory>> {
+    let version = version_of(tx, id)?;
+    tx.prepare("SELECT node_id,iteration,duration_ms,result,input_tokens,output_tokens FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
+        .query_map(params![id, limit], |row| finished_node(row, version.as_ref()))?
+        .collect()
+}
+
+/// One finished node. Of its result only a decision's branch and numeric usage, a stable failure
+/// code and how a question ended are shown: no model output or event data crosses this projection.
+fn finished_node(row: &Row<'_>, version: Option<&Workflow>) -> rusqlite::Result<NodeHistory> {
+    let node_id: String = row.get(0)?;
+    let step = version
+        .and_then(|workflow| blocks::locate(&workflow.steps, &node_id))
+        .map(|located| &located.step.kind);
+    let result: Value = row
+        .get::<_, Option<String>>(3)?
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+
+    let (usage, decision) = match step {
+        Some(StepKind::Decide(decide)) => (
+            result["usage"].is_object().then(|| ModelUsage {
+                input_tokens: result["usage"]["input_tokens"].as_u64(),
+                output_tokens: result["usage"]["output_tokens"].as_u64(),
+            }),
+            result["decision"]
+                .as_str()
+                .filter(|name| decide.answers.contains_key(*name)),
+        ),
+        _ => (None, None),
+    };
+    // An erased step keeps only its counts, copied out of the result it had.
+    let kept: (Option<i64>, Option<i64>) = (row.get(4)?, row.get(5)?);
+    let usage = usage.or_else(|| {
+        (kept != (None, None)).then(|| ModelUsage {
+            input_tokens: kept.0.and_then(|n| u64::try_from(n).ok()),
+            output_tokens: kept.1.and_then(|n| u64::try_from(n).ok()),
+        })
+    });
+    let chooses = matches!(step, Some(StepKind::Ask(ask)) if ask.choose.is_some());
+    Ok(NodeHistory {
+        iteration: unsigned(row, 1)?,
+        duration_ms: optional_unsigned(row, 2)?,
+        usage,
+        decision: decision.map(str::to_owned),
+        failure: result["error"]
+            .as_str()
+            .filter(|code| is_stable_code(code))
+            .map(str::to_owned),
+        nothing_found: chooses && result["found"].as_u64() == Some(0),
+        unanswered: matches!(step, Some(StepKind::Ask(_))) && result["unanswered"] == true,
+        node_id,
+    })
+}
+
+fn declared_outputs(
+    tx: &Transaction<'_>,
+    id: &str,
+    provenance: Provenance,
+) -> rusqlite::Result<Vec<RunOutput>> {
+    tx.prepare("SELECT name,value,triggering_time FROM output WHERE run_id=?1 ORDER BY id")?
+        .query_map([id], |row| {
+            let value = match row.get::<_, Option<String>>(1)? {
+                Some(text) => serde_json::from_str(&text).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e))
+                })?,
+                None => Value::Null,
+            };
+            Ok(RunOutput {
+                name: row.get(0)?,
+                value,
+                triggering_time: instant(row, 2)?
+                    .ok_or_else(|| invalid(2, "missing triggering time"))?,
+                provenance,
+            })
+        })?
+        .collect()
+}
+
+fn effects_of(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<RunEffect>> {
+    tx.prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome FROM effect WHERE run_id=?1 ORDER BY rowid")?
+        .query_map([id], |row| {
+            let outcome: Option<String> = row.get(6)?;
+            let outcome = outcome.as_deref();
+            Ok(RunEffect {
+                node_id: row.get(0)?,
+                iteration: unsigned(row, 1)?,
+                attempt: unsigned(row, 2)?,
+                class: row.get(3)?,
+                state: row.get(4)?,
+                incident_task_id: row.get(5)?,
+                text_truncated: outcome == Some(TEXT_TRUNCATED),
+                needed_rule: outcome
+                    .and_then(|outcome| outcome.strip_prefix(NEEDS_RULE))
+                    .map(str::to_owned),
+            })
+        })?
+        .collect()
 }
 
 fn subscriptions(

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { Button } from "@/components/ui/button"
 import { Callout } from "../ui"
-import { HttpError } from "@withnav/chat"
+import { EngineError, reasonOf } from "./api"
 import { answerPersonaUpdate, personaUpdates, type PersonaUpdate } from "./conversation-client"
 import { DEFINITION_SAVED } from "./proposal"
 import { nameOf } from "./persona-names"
@@ -73,8 +73,8 @@ export function PersonaOffers({ persona, onUnauthorized }: { persona?: string; o
       if (body.take) window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: update.persona }))
     } catch (e) {
       // Only the server's own refusal says nothing was done; a lost answer says nothing either way.
-      if (e instanceof HttpError && ![0, 502, 503, 504].includes(e.status)) {
-        const why = e.reason === "definition_changed" ? "la proposition ou la définition a changé entre-temps" : e.message
+      if (e instanceof EngineError && !e.unknown) {
+        const why = e.code === "definition_changed" ? "la proposition ou la définition a changé entre-temps" : e.fields[0]?.message || reasonOf(e)
         setProblem(`Rien n’a changé : ${why}. La proposition a été relue.`)
       } else {
         setProblem("Pas de réponse claire : vérifiez les droits et le rôle du persona avant de recommencer.")

@@ -33,6 +33,7 @@ function host({ model = "mock/sees", tools = ["read"], outside = false, search, 
     if (url.pathname === "/api/v1/session") return reply(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
     if (url.pathname === "/api/v1/personas") return reply(200, { personas: [{ id: "bosco" }, { id: "shopper" }] })
     if (url.pathname === "/api/v1/questions") return reply(200, { items: asking.map((id) => ({ id, from: "bosco", text: "?", kind: "conversation" })) })
+    if (url.pathname === "/api/v1/persona-updates") return reply(200, { updates: [] })
     if (url.pathname === "/api/v1/conversations/search") return search?.(url.searchParams.get("q")!) ?? reply(200, { results: [], truncated: null, unreadable: [] })
     const at = url.pathname.match(/^\/api\/v1\/personas\/(\w+)\/(.+)$/)
     if (!at) return reply(200, { items: [], watermark: 0 })

@@ -1,12 +1,12 @@
 import { useEffect, useId, useState, type FormEvent } from "react"
 import { UserPlusIcon } from "@phosphor-icons/react"
-import { HttpError } from "@withnav/chat"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { getDefinition, personaModels, putDefinition, type DefinitionEdit, type DefinitionView } from "./conversation-client"
+import { EngineError, reasonOf } from "./api"
 import { DEFAULT_PERSONA } from "./persona"
 import { MAX_NAME_CHARS, type Named } from "./persona-draft"
 import { nameOf } from "./persona-names"
@@ -39,15 +39,12 @@ function rightsOf(view: DefinitionView, ordinary: DefinitionView): Rights {
 
 /** The host's refusal, as the field it concerns and the owner's words. */
 function refusalOf(e: unknown): { field: string; text: string } {
-  if (e instanceof HttpError) {
-    if (e.reason === "definition_exists") return { field: "persona", text: "Cet identifiant est déjà pris." }
-    if (e.reason === "definition_invalid") {
-      const path = (e.body as { errors?: { path?: unknown }[] } | null)?.errors?.[0]?.path
-      return { field: typeof path === "string" ? path.split("/")[1] ?? "" : "", text: `Refusé : ${e.message}` }
-    }
-    if (e.status === 0 || e.status >= 500) return { field: "", text: "Résultat inconnu : le persona a peut-être été créé. Rechargez la page avant de recommencer." }
-  }
-  return { field: "", text: `Non créé : ${e instanceof Error ? e.message : String(e)}` }
+  const refused = e instanceof EngineError ? e : null
+  if (refused?.unknown) return { field: "", text: "Résultat inconnu : le persona a peut-être été créé. Rechargez la page avant de recommencer." }
+  if (refused?.code === "definition_exists") return { field: "persona", text: "Cet identifiant est déjà pris." }
+  const why = refused?.fields[0]
+  if (refused?.code === "definition_invalid") return { field: why?.path.split("/")[1] ?? "", text: `Refusé : ${why?.message ?? refused.message}` }
+  return { field: "", text: `Non créé : ${why?.message || reasonOf(e)}` }
 }
 
 /**
@@ -86,7 +83,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
       setRights(ordinary ? rightsOf(view, reference) : noRights(view))
       setFields((f) => ({ ...f, description: view.description, role: view.role, model: view.model.configured ?? "", access: view.access, root: "" }))
     }
-    read().catch((e: unknown) => { if (live) setReadError(e instanceof Error ? e.message : String(e)) })
+    read().catch((e: unknown) => { if (live) setReadError((e instanceof EngineError && e.fields[0]?.message) || reasonOf(e)) })
     return () => { live = false }
   }, [source, any, ordinary, onUnauthorized])
 
@@ -120,7 +117,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
       setSource("")
       onCreated()
     } catch (e) {
-      if (e instanceof HttpError && e.status === 401) return
+      if (e instanceof EngineError && e.status === 401) return
       setRefusal(refusalOf(e))
     } finally { setBusy(false) }
   }

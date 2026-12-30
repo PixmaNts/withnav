@@ -240,7 +240,7 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
       onChanged()
     } catch (e) {
       if (signedOut(e)) { onUnauthorized(); return }
-      setError(`${nameOf(persona)} n’a pas été ${failed} (${reasonOf(e)}).`)
+      setError(e instanceof EngineError && e.unknown ? `Résultat inconnu : ${nameOf(persona)} a peut-être été ${failed}. Rechargez la page avant de recommencer.` : `${nameOf(persona)} n’a pas été ${failed} (${reasonOf(e)}).`)
     } finally { busy.current = false }
   }
   const offered = changes.filter((c) => c.state === "available")

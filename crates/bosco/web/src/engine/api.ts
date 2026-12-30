@@ -285,7 +285,7 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
 }
 
 /** A change after which any failure of the server leaves open that it was made: the record is read again. */
-const act = <T = void>(...call: Parameters<typeof ask<T>>) => ask<T>(...call).catch((error: EngineError) => {
+export const act = <T = void>(...call: Parameters<typeof ask<T>>) => ask<T>(...call).catch((error: EngineError) => {
   if ((error.status ?? 0) >= 500 && error.code !== "conversations_unavailable") error.unknown = true
   throw error
 })
@@ -986,9 +986,6 @@ function agentsReadable(definition: Definition | null) {
 /** Whether the owner can finish `t` from this page: a task to do or blocked (the server refuses any other state). */
 export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "blocked"
 
-/** A terminal task state: done, failure or cancelled. */
-export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
-
 type KindRef = { kind: string; version: number }
 export type WorkflowItem = {
   id: string
@@ -1312,7 +1309,7 @@ export async function deletePersona(persona: string, confirm: string, folder: st
   return { tasks: done.tasks ?? 0 }
 }
 /** A deleted built-in persona is served again, with its default definition. */
-export const restorePersona = (persona: string) => ask("POST", `${personaPath(persona)}/restore`)
+export const restorePersona = (persona: string) => act("POST", `${personaPath(persona)}/restore`)
 /** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
   const body = await ask<{ changes?: PersonaChange[] }>("GET", "/api/v1/persona-changes")

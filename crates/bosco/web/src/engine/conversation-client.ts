@@ -1,5 +1,6 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
+import { act, ask, type EngineError } from "./api"
 import { questionsChanged } from "../apps/client"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
@@ -62,8 +63,7 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
 async function answered(onUnauthorized: () => void, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" }
   const raw = body instanceof Blob
-  // Reading a definition acts too: the host asks each MCP server for its tools, and starts those that are programs.
-  if (method !== "GET" || /^\/api\/v1\/personas\/[^/]+\/definition$/.test(path)) headers["x-bosco-request"] = "1"
+  if (method !== "GET") headers["x-bosco-request"] = "1"
   if (body !== undefined) headers["content-type"] = raw ? "application/octet-stream" : "application/json"
   let response: Response
   try {
@@ -286,13 +286,20 @@ export type DefinitionEdit = {
 }
 
 /** One fact the owner asked a persona to remember. */
+// A definition and what an update offers it are read and changed as the rest of the page is (`ask`, `act`): a refusal
+// or a lost answer is an `EngineError`, `unknown` when a change may have been made.
+const signedOut = (onUnauthorized: () => void) => (error: EngineError): never => {
+  if (error.status === 401) onUnauthorized()
+  throw error
+}
+
 /** `persona`'s definition as its file holds it now; the paired owner only. */
 export const getDefinition = (persona: string, onUnauthorized: () => void) =>
-  request<DefinitionView>(onUnauthorized, "GET", `${personaPath(persona)}/definition`)
+  ask<DefinitionView>("GET", `${personaPath(persona)}/definition`).catch(signedOut(onUnauthorized))
 
 /** Saves `edit` as `persona`'s whole definition; refused when the file changed since `edit.revision`. */
 export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthorized: () => void) =>
-  request<DefinitionView>(onUnauthorized, "PUT", `${personaPath(persona)}/definition`, edit)
+  act<DefinitionView>("PUT", `${personaPath(persona)}/definition`, edit).catch(signedOut(onUnauthorized))
 
 /** What this version's default definitions bring to a built-in persona (crates/bosco/src/persona_update.rs). */
 export type PersonaUpdate = {
@@ -300,11 +307,11 @@ export type PersonaUpdate = {
   rights: { tool: string; words: string }[]
   role: { edited: boolean; current: string; proposed: string; digest: string } | null
 }
-const updatesOf = (b: { updates?: PersonaUpdate[] }) => (Array.isArray(b?.updates) ? b.updates : [])
+const updatesOf = (b: { updates: PersonaUpdate[] }) => b.updates
 export const personaUpdates = (onUnauthorized: () => void) =>
-  request<{ updates?: PersonaUpdate[] }>(onUnauthorized, "GET", "/api/v1/persona-updates").then(updatesOf)
+  ask<{ updates: PersonaUpdate[] }>("GET", "/api/v1/persona-updates").then(updatesOf, signedOut(onUnauthorized))
 export const answerPersonaUpdate = (persona: string, answer: { revision: string; take: boolean; tools?: string[]; role?: string }, onUnauthorized: () => void) =>
-  request<{ updates?: PersonaUpdate[] }>(onUnauthorized, "POST", `${personaPath(persona)}/update`, answer).then(updatesOf)
+  act<{ updates: PersonaUpdate[] }>("POST", `${personaPath(persona)}/update`, answer).then(updatesOf, signedOut(onUnauthorized))
 
 /** The models a conversation of `persona`, and so its definition, may name. */
 export const personaModels = (persona: string, onUnauthorized: () => void) =>

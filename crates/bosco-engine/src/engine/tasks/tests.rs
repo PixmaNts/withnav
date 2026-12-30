@@ -733,6 +733,12 @@ fn the_owner_edits_and_moves_an_ordinary_task() {
         .unwrap(),
         Edit::Changed
     );
+    // A stale form is told to read again before it is told to correct itself.
+    let stale_and_wrong = TaskEdit {
+        title: Some("  ".into()),
+        ..TaskEdit::default()
+    };
+    assert_eq!(edit(0, stale_and_wrong).unwrap(), Edit::Changed);
     for (bad, path) in [
         (
             TaskEdit {

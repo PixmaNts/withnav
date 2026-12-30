@@ -378,7 +378,6 @@ impl Engine {
             OwnerOutcome::Missing => Edit::Missing,
             OwnerOutcome::Changed => Edit::Changed,
             OwnerOutcome::Refused(why) => Edit::Refused(why),
-            OwnerOutcome::Invalid(errors) => return Err(EngineError::Invalid(errors)),
             OwnerOutcome::Dependency(refusal) => return Err(refused_dependency(refusal)),
         })
     }
@@ -437,7 +436,17 @@ impl Engine {
                 "nothing to change: give at least one field",
             )]));
         }
-        let fields = self.checked_fields(&edit, now);
+        let fields = match self.checked_fields(&edit, now) {
+            Ok(fields) => fields,
+            // A stale form is told to read again before it is told to correct itself.
+            Err(errors) => {
+                return match self.task(id)? {
+                    None => Ok(Edit::Missing),
+                    Some(task) if task.item.revision != expected_revision => Ok(Edit::Changed),
+                    Some(_) => Err(EngineError::Invalid(errors)),
+                };
+            }
+        };
         self.change_as_owner(id, expected_revision, OwnerChange::Edit(fields))
             .await
     }

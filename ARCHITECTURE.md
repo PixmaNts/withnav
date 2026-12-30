@@ -919,6 +919,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper
   (`session/useChat.ts` for nav). Never copy webui code into `crates/bosco/web`.
 
+- A new domain of Bosco is one engine file, one store file and one group of routes, under the same
+  word; the web page and the model's tools go through the same `Engine` methods. No trait per domain:
+  `Engine` has one implementation, and tests use it, not a fake.
+
 - The personas are the roster's (`Roster::personas`): the four built-in ones (`Persona` variants,
   their files written from `assets/personas` when absent) and every other `<id>.md` the owner
   added (`Persona::Custom`, id checked by `Persona::custom`). Anything iterating personas reads the

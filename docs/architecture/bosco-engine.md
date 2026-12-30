@@ -29,6 +29,8 @@ one-off approval is rechecked against current state. One owner, self-hosted.
 - **An agent with automation tools** (2026-12-13, confirmed 2026-12-20). Mail is one example of use,
   not a feature of the product. The engine provides generic pieces; the workflows carry the domain.
   A new domain is assembled from the same pieces, under the owner's control.
+- **The workshop, not the hardware** (2026-12-25). Bosco gives base pieces, and an instance builds its
+  own tools from them. Nothing is built for one need: first ask which piece is missing.
 - **No graphical editing of a workflow's logic for now** (2026-12-20). The page shows the graph.
   A workflow is created and changed with Bosco.
 - **Bosco chooses which workflows are pinned for a persona** (2026-12-20). A persona never
@@ -37,6 +39,9 @@ one-off approval is rechecked against current state. One owner, self-hosted.
 - **No suggestion of a replacement model** (2026-12-21). The owner picks it. The search of a model's
   capabilities on models.dev stays simple, and the owner accepts the result or not
   ([ADR 0027](../adr/0027-administration-providers-models.md)).
+- **Bosco's memory was removed in 0.16.1** and is to come back as a property of the harness, not as a
+  tool. The owner's choice for it (2026-12-23): it keeps at once what it learned, he can erase it, and
+  it learns from his own messages only, never from outside text.
 - **Postponed** (2026-12-21): cost budgets, which the model gateway handles; N2 extensions; Windows
   for Bosco.
 

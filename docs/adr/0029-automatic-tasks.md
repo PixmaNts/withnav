@@ -126,6 +126,9 @@ can try another way.
   what he ticked; read-only access still removes `bash`. Engine writes, questions to him and further
   delegation stay as they were. A scheduled mission still holds neither, but a refusal no longer ends its turn
   (2026-12-27). A workflow's agent step is unchanged.
+  The shell and `fetch` stay closed to a scheduled task until text from outside is examined before it
+  reaches a persona, which is not built (owner, 2026-12-27): a broad goal such as "answer the mail"
+  could cover a send that a trapped message suggests.
 - **Who decides.** The decision order of ADR 0015, unchanged.
 - **What counts as his request.** A goal the Coordinator wrote is not his word. A delegation made
   in a turn he started gives the flow his own messages of that turn as the request, with the goal

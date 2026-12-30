@@ -122,6 +122,12 @@ alone (`cargo test -p withnav --features test-support`), the crate boundaries
 
 In the description, say what changed for the user and how you verified it.
 
+### Where a test goes
+
+Unit tests live in the source file they test (a large set may sit beside it, as `tests.rs` or a
+`tests/` module), a crate's functional tests in its `tests/` folder, and integration tests in
+`tests/` at the workspace root. Do not create a folder for a single test file.
+
 ### Known traps of the test suite
 
 - **Build the N1 worker before testing Bosco alone.** Its tests start the

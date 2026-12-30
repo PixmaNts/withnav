@@ -18,14 +18,15 @@ Two kinds of program go through it, the same way:
 | CPU of the process | the computing, in whole seconds | four times the computing |
 | Memory of the process | 64 MiB, up to 256 MiB | 256 MiB |
 | Memory of the program | all of it | half of it: the rest is for reading what the host answers |
-| Answer | 1 MiB, up to 8 MiB | 4 MiB |
+| Answer | 1 MiB, up to 8 MiB: the JSON result and 21 bytes around it | 4 MiB |
+| Failure told | 1 KiB | 4 KiB |
 | Request | 1 MiB, of which 64 KiB of program | 16 MiB |
 
 `bosco-n1-worker probe` says which of files, sockets and programs this kernel refuses such a process.
 
 ## The contract
 
-One JSON document per line (`bosco-n1-worker call`):
+One JSON document per line, for `bosco-n1-worker transform` or `bosco-n1-worker call`:
 
 ```text
 host    {"program": "<code>", "work": {"transform": {"source": <json>}}, "limits": {"cpu_ms": 1000, "memory_bytes": 67108864, "output_bytes": 1048576}}
@@ -33,7 +34,7 @@ host    {"program": "<code>", "work": {"function": {"name": "main", "args": {}, 
 process {"ask": {"name": "sql", "args": […], "named": {…}}}          a function of an app only
 host    {"ok": <json>} or {"raise": "os", "message": "…"}
 process {"done": {"value": <json>, "prints": "…"}}
-process {"failed": {"failure": {"code": "sandbox_error", "message": "ValueError: ..."}, "prints": "…"}}
+process {"failed": {"why": {"code": "sandbox_error", "message": "ValueError: ..."}, "prints": "…"}}
 ```
 
 Codes are stable: `invalid_task`, `sandbox_error`, `time_limit`, `memory_limit`, `output_limit`,
@@ -105,7 +106,7 @@ For a calculation with the default limits:
 | 1 s of computation | Monty's `max_feed_duration` **and** `RLIMIT_CPU` (whole seconds, rounded up) **and** a parent wall deadline of `cpu_ms + 3 s` covering start, parse and compile |
 | 64 MiB of memory | `RLIMIT_AS` at exactly the budget, Monty's `max_memory` soft limit, and `monty-alloc`'s hard ceiling above it with `OOM_EXIT_CODE` |
 | 1 MiB of reply | counted by the parent **while reading** stdout; past the ceiling the child is killed and the reply is `output_limit` |
-| 1 MiB of request | refused once read, before anything runs |
+| 1 MiB of request | refused while reading stdin, before anything runs |
 | 64 KiB of program | refused before parsing, because parsing and compiling happen outside Monty's checkpoint budget |
 
 The worker applies `setrlimit` to itself *before* compiling or running the program,
@@ -163,7 +164,7 @@ This is the honest half, and it matters more than the table above.
   non-zero, but no call it can build makes `setrlimit` fail.
 - **No authentication, no audit.** The request is trusted input from the parent.
   Error messages can quote the program's own text and exception text, bounded to
-  4 KiB; they are not guaranteed free of data the program held.
+  1 KiB for a calculation and 4 KiB for an app; they are not guaranteed free of data the program held.
 - **No pool.** One program per process, no reuse, no warm
   pool, no scheduling. Process start plus Monty's parse/compile is paid on every
   run.

@@ -1,5 +1,5 @@
-//! One program per process: with `call`, it reads one call on stdin and answers on stdout
-//! ([`call`]); with `probe`, it says what the kernel refuses such a process.
+//! One program per process: with `transform` for a workflow's calculation or `call` for a function
+//! of an app, it reads its request on stdin and answers on stdout ([`call`]); with `probe`, it says what the kernel refuses such a process.
 //!
 //! The process is deliberately short-lived and stateless: no state, no cached module and no
 //! allocation survives to a next program.
@@ -28,7 +28,8 @@ const EXIT_INTERNAL: u8 = 70;
 fn main() -> ExitCode {
     let mode = std::env::args().nth(1);
     let served = match mode.as_deref() {
-        Some("call") => call::serve(
+        Some(mode @ ("call" | "transform")) => call::serve(
+            mode == "transform",
             &mut io::BufReader::new(io::stdin()),
             &mut io::stdout().lock(),
             confine,

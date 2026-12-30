@@ -179,30 +179,49 @@ fn the_process_denies_itself_files_sockets_and_programs() {
     assert!(held.files && held.sockets && held.programs, "{held:?}");
 }
 
-/// A shell script that is no worker, in a folder of its own.
+/// A shell script that is no worker. Another process writes it: a descriptor open for writing here
+/// would pass to a process another test starts at that moment, and Linux refuses to run a file
+/// someone may still write (`ETXTBSY`).
 #[cfg(unix)]
 fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("script");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let written = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 700 "$0""#,
+        ])
+        .arg(&path)
+        .arg(body)
+        .status()
+        .unwrap();
+    assert!(written.success());
     path
+}
+
+/// Whether the process that wrote its number beside `script` is still in the process table.
+#[cfg(target_os = "linux")]
+fn alive(script: &std::path::Path) -> bool {
+    let pid = std::fs::read_to_string(script.with_extension("pid")).unwrap();
+    std::path::Path::new("/proc").join(pid.trim()).exists()
 }
 
 // Given a process that never reads what it is sent, and a request larger than a pipe holds
 // When a call is made of it, then when it is asked what the kernel refuses it
-// Then both end with an error in a few seconds: a start of Bosco never waits on them
-#[cfg(unix)]
+// Then both end with an error in a few seconds, and neither process is left: a start of Bosco
+//   never waits on them
+#[cfg(target_os = "linux")]
 #[test]
 fn a_process_that_hears_nothing_holds_nobody() {
     let dir = std::env::temp_dir().join(format!("bosco-deaf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let worker = script(&dir, "exec sleep 20");
+    let worker = script(&dir, r#"echo $$ > "$0.pid"; exec sleep 20"#);
     let started = Instant::now();
     let call = call(&"x".repeat(1 << 20), json!({}));
     let spoken = converse(&worker, &call, Instant::now() + LONG, |_| None).unwrap();
     assert_eq!(spoken.result.unwrap_err().code, ErrorCode::TimeLimit);
+    assert!(!alive(&worker), "the silent process outlived its deadline");
     assert!(probe(&worker).is_err());
+    assert!(!alive(&worker), "the probed process outlived its deadline");
     assert!(
         started.elapsed() < Duration::from_secs(17),
         "{:?}",

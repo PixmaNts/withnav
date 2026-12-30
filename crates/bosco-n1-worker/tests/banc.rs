@@ -8,7 +8,7 @@
 use std::{
     io::Write,
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -120,7 +120,7 @@ fn a_long_failure_is_cut() {
     let (code, message) = failure("raise ValueError('é' * 100000)");
     assert_eq!(code, ErrorCode::SandboxError);
     assert!(message.ends_with('…'));
-    assert!(message.len() < 5_000, "{}", message.len());
+    assert!(message.len() <= 1_027, "{}", message.len());
 }
 
 // --- capabilities the sandbox does not have --------------------------------
@@ -260,12 +260,33 @@ fn a_calculation_may_use_more_than_half_of_its_memory() {
 #[test]
 fn an_oversized_answer_is_refused() {
     assert_eq!(failure("'x' * 2000000").0, ErrorCode::OutputLimit);
-    let limits = Limits {
-        output_bytes: 100,
-        ..Limits::default()
+}
+
+// The ceiling counts `{"ok":true,"result":…}` or `{"ok":false,"error":…}`, to the byte.
+#[test]
+fn an_answer_may_take_its_whole_ceiling_and_not_a_byte_more() {
+    let under = |program: &str, output_bytes: usize| {
+        let limits = Limits {
+            output_bytes: output_bytes as u64,
+            ..Limits::default()
+        };
+        spoken(json!(null), program, limits).result
     };
-    let small = spoken(json!(null), "{'padding': 'x' * 500}", limits);
-    assert_eq!(small.result.unwrap_err().code, ErrorCode::OutputLimit);
+    let answer = r#"{"ok":true,"result":{"x":"aaaaaaaaaa"}}"#;
+    let program = "{'x': 'a' * 10}";
+    assert_eq!(under(program, answer.len()), Ok(json!({"x": "aaaaaaaaaa"})));
+    let over = under(program, answer.len() - 1).unwrap_err();
+    assert_eq!(over.code, ErrorCode::OutputLimit);
+
+    let answer = r#"{"ok":false,"error":{"code":"sandbox_error","message":"ValueError: aa"}}"#;
+    let (_, message) = failure("raise ValueError('aa')");
+    let whole = answer.len() - "ValueError: aa".len() + json!(message).to_string().len() - 2;
+    let raised = |bytes| under("raise ValueError('aa')", bytes).unwrap_err().code;
+    assert_eq!(raised(whole), ErrorCode::SandboxError);
+    assert_eq!(raised(whole - 1), ErrorCode::OutputLimit);
+
+    let long = under("raise ValueError('a' * 1500)", 1_200).unwrap_err();
+    assert_eq!(long.code, ErrorCode::SandboxError);
 }
 
 #[test]
@@ -324,6 +345,30 @@ fn the_parent_leaves_no_zombie_child_behind() {
     assert!(zombies.is_empty(), "children left unreaped: {zombies:?}");
 }
 
+fn transform_worker() -> Child {
+    Command::new(WORKER)
+        .arg("transform")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the worker must spawn")
+}
+
+#[test]
+fn a_request_without_end_is_refused_while_it_is_read() {
+    let mut worker = transform_worker();
+    let mut stdin = worker.stdin.take().expect("stdin was piped");
+    let mut written = 0;
+    // The worker that refused is gone, and its pipe with it.
+    while written < 8 * MAX_REQUEST_BYTES && stdin.write_all(&[b'a'; 4096]).is_ok() {
+        written += 4096;
+    }
+    assert!(written < 2 * MAX_REQUEST_BYTES, "read {written} bytes");
+    let output = worker.wait_with_output().expect("the worker ends");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("invalid_task"), "{said}");
+}
+
 #[test]
 fn an_unreadable_request_is_a_coded_failure_not_a_crash() {
     for request in [
@@ -331,12 +376,7 @@ fn an_unreadable_request_is_a_coded_failure_not_a_crash() {
         "{}",
         r#"{"program": "1", "work": {"transform": {"source": null}}, "limits": {}, "unknown": 1}"#,
     ] {
-        let mut worker = Command::new(WORKER)
-            .arg("call")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("the worker must spawn");
+        let mut worker = transform_worker();
         let mut stdin = worker.stdin.take().expect("stdin was piped");
         writeln!(stdin, "{request}").expect("the worker reads its request");
         let output = worker.wait_with_output().expect("the worker ends");

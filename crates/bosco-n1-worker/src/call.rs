@@ -9,7 +9,7 @@
 //! ```text
 //! host    {"program", "work", "limits"}
 //! process {"ask": {"name", "args", "named"}}      host {"ok": …} or {"raise", "message"}
-//! process {"done": {"value", "prints"}} or {"failed": {"failure", "prints"}}
+//! process {"done": {"value", "prints"}} or {"failed": {"why", "prints"}}
 //! ```
 
 use std::fmt;
@@ -43,8 +43,12 @@ const LINE: usize = 16 * 1024 * 1024;
 const PRINTS: usize = 16 * 1024;
 /// How long the start of Bosco waits to know what its kernel refuses.
 const PROBE: Duration = Duration::from_secs(5);
-/// The longest failure told.
-const FAILURE: usize = 4 * 1024;
+/// The longest failure told to the author of an app, and to the log for a calculation.
+const APP_FAILURE: usize = 4 * 1024;
+const TRANSFORM_FAILURE: usize = 1024;
+/// The output ceiling of a calculation counts `{"ok":true,"result":…}` or `{"ok":false,"error":…}`:
+/// what is sent, with its empty `prints`, is this much longer in both cases.
+const TRANSFORM_FRAME: usize = 10;
 /// What is kept of the reason a process gives when it cannot run a program at all.
 const STDERR: u64 = 4 * 1024;
 
@@ -70,6 +74,16 @@ pub enum Work {
         /// What `now()` gives: an RFC 3339 instant in the owner's zone.
         now: String,
     },
+}
+
+impl Work {
+    /// How the process is started: it bounds the request it reads before knowing what it holds.
+    fn mode(&self) -> &'static str {
+        match self {
+            Self::Transform { .. } => "transform",
+            Self::Function { .. } => "call",
+        }
+    }
 }
 
 impl Call {
@@ -165,10 +179,14 @@ pub fn converse(
     until: Instant,
     mut answer: impl FnMut(&Ask) -> Option<Answer>,
 ) -> io::Result<Spoken> {
-    let mut child = spawn(worker, "call")?;
+    let mut child = spawn(worker, call.work.mode())?;
     let mut stdin = child.0.stdin.take().expect("stdin was piped");
     let stdout = child.0.stdout.take().expect("stdout was piped");
-    let most = usize::try_from(call.limits.output_bytes).unwrap_or(LINE);
+    let ceiling = usize::try_from(call.limits.output_bytes).unwrap_or(LINE);
+    let most = match call.work {
+        Work::Transform { .. } => ceiling.saturating_add(TRANSFORM_FRAME),
+        Work::Function { .. } => ceiling,
+    };
     let (say, heard) = mpsc::channel();
     thread::spawn(move || {
         let mut lines = BufReader::new(stdout);
@@ -209,7 +227,7 @@ pub fn converse(
         let said = match heard.recv_timeout(patience.min(left)) {
             Ok(Ok(said)) => said,
             Ok(Err(error)) if error.kind() == io::ErrorKind::FileTooLarge => {
-                let why = format!("the program wrote more than the {most} bytes it may");
+                let why = format!("the program wrote more than the {ceiling} bytes it may");
                 return failed(Failure::new(ErrorCode::OutputLimit, why));
             }
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
@@ -239,9 +257,9 @@ pub fn converse(
                     prints,
                 });
             }
-            Said::Failed { failure, prints } => {
+            Said::Failed { why, prints } => {
                 return Ok(Spoken {
-                    result: Err(failure),
+                    result: Err(why),
                     prints,
                 });
             }
@@ -352,15 +370,8 @@ fn read_line(source: &mut impl BufRead, most: usize) -> io::Result<Option<Vec<u8
 #[serde(rename_all = "snake_case")]
 enum Said {
     Ask(Ask),
-    Done {
-        value: Value,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        prints: String,
-    },
-    Failed {
-        failure: Failure,
-        prints: String,
-    },
+    Done { value: Value, prints: String },
+    Failed { why: Failure, prints: String },
 }
 
 #[derive(Deserialize)]
@@ -370,19 +381,25 @@ struct Heard {
     message: Option<String>,
 }
 
-/// Reads one call, holds the process to it with `confine`, then runs the program, asking `out`
+/// Reads one call of an app's function, or with `transform` one calculation, holds the process to it with `confine`, then runs the program, asking `out`
 /// and hearing `source`.
 ///
 /// # Errors
 /// The process could not be confined, and nothing ran; or the host is gone. Everything else,
 /// a request that is no call included, is told to the host.
 pub fn serve(
+    transform: bool,
     source: &mut impl BufRead,
     out: &mut impl Write,
     confine: impl FnOnce(&Call) -> Result<(), String>,
 ) -> Result<(), String> {
+    let (request, failure) = if transform {
+        (MAX_REQUEST_BYTES, TRANSFORM_FAILURE)
+    } else {
+        (LINE, APP_FAILURE)
+    };
     let mut prints = String::new();
-    let result = match read_call(source) {
+    let result = match read_call(source, request) {
         Ok(call) => {
             confine(&call)?;
             match &call.work {
@@ -396,31 +413,30 @@ pub fn serve(
     };
     let said = match result {
         Ok(value) => Said::Done { value, prints },
-        Err(failure) => Said::Failed {
-            failure: Failure::new(failure.code, cut(failure.message)),
+        Err(why) => Said::Failed {
+            why: Failure::new(why.code, cut(why.message, failure)),
             prints,
         },
     };
     write(out, &said)
 }
 
-fn read_call(source: &mut impl BufRead) -> Result<Call, String> {
-    let line = read_line(source, LINE)
-        .map_err(|error| error.to_string())?
+fn read_call(source: &mut impl BufRead, most: usize) -> Result<Call, String> {
+    let line = read_line(source, most)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::FileTooLarge => format!("request is larger than the {most}-byte limit"),
+            _ => error.to_string(),
+        })?
         .ok_or("no call on stdin")?;
     let call: Call = serde_json::from_slice(&line).map_err(|error| error.to_string())?;
     call.limits.validated()?;
-    if let Work::Transform { .. } = call.work {
-        if line.len() > MAX_REQUEST_BYTES {
-            return Err(format!(
-                "the request is over the {MAX_REQUEST_BYTES} bytes of a calculation"
-            ));
-        }
-        if call.program.len() > MAX_PROGRAM_BYTES {
-            return Err(format!(
-                "the program is over the {MAX_PROGRAM_BYTES} bytes of a calculation"
-            ));
-        }
+    if let Work::Transform { .. } = call.work
+        && call.program.len() > MAX_PROGRAM_BYTES
+    {
+        return Err(format!(
+            "program is {} bytes, above the {MAX_PROGRAM_BYTES}-byte limit",
+            call.program.len()
+        ));
     }
     Ok(call)
 }
@@ -460,8 +476,8 @@ fn raised(error: &MontyException) -> Failure {
     Failure::new(code, error.to_string())
 }
 
-fn compile(program: String, names: Vec<String>) -> Result<MontyRun, Failure> {
-    MontyRun::new(program, "main.py", names, CompileOptions::default())
+fn compile(program: String, file: &str, names: Vec<String>) -> Result<MontyRun, Failure> {
+    MontyRun::new(program, file, names, CompileOptions::default())
         .map(|run| run.with_os_policy(sandbox_policy()))
         .map_err(|error| raised(&error))
 }
@@ -478,23 +494,17 @@ fn input(value: &Value) -> Result<MontyObject, Failure> {
     convert::json_to_monty(value).map_err(|why| Failure::new(ErrorCode::InvalidTask, why))
 }
 
-fn returned(who: &str, value: &MontyObject) -> Result<Value, Failure> {
-    convert::monty_to_json(value).map_err(|why| {
-        let why = format!("{who} returned something that cannot be used: {why}");
-        Failure::new(ErrorCode::SandboxError, why)
-    })
-}
-
 /// Runs a calculation in one go: the interpreter refuses by itself all it would ask a host for.
 fn calculate(call: &Call, source: &Value) -> Result<Value, Failure> {
-    let value = compile(call.program.clone(), vec!["source".to_owned()])?
+    let names = vec!["source".to_owned()];
+    let value = compile(call.program.clone(), "transform.py", names)?
         .run(
             vec![input(source)?],
             budget(call.limits, call.limits.memory_bytes),
             PrintWriter::Disabled,
         )
         .map_err(|error| raised(&error))?;
-    returned("the program", &value)
+    convert::monty_to_json(&value).map_err(|why| Failure::new(ErrorCode::SandboxError, why))
 }
 
 /// Runs `function` of an app, asking the host for each thing outside.
@@ -514,14 +524,23 @@ fn call_function(
         .map(|name| MontyObject::function((*name).to_owned(), None))
         .collect();
     inputs.push(input(args)?);
-    let run = compile(format!("{}\n{function}(**_args)\n", call.program), names)?;
+    let run = compile(
+        format!("{}\n{function}(**_args)\n", call.program),
+        "main.py",
+        names,
+    )?;
     // The other half is for the process itself and the answers of the host while they are read.
     let budget = budget(call.limits, call.limits.memory_bytes / 2);
     let mut print = PrintWriter::CollectString(prints, Some(PRINTS));
     let mut progress = run.start(inputs, budget, print.reborrow());
     loop {
         progress = match progress.map_err(|error| raised(&error))? {
-            RunProgress::Complete(value) => return returned(function, &value),
+            RunProgress::Complete(value) => {
+                return convert::monty_to_json(&value).map_err(|why| {
+                    let why = format!("{function} returned something that cannot be used: {why}");
+                    Failure::new(ErrorCode::SandboxError, why)
+                });
+            }
             RunProgress::FunctionCall(asked) => {
                 let answer = if asked.function_name == "now" {
                     ExtFunctionResult::Return(MontyObject::string(now.to_owned()))
@@ -649,9 +668,9 @@ pub fn hint(error: &str) -> String {
         )
 }
 
-fn cut(mut text: String) -> String {
-    if text.len() > FAILURE {
-        let at = text.floor_char_boundary(FAILURE);
+fn cut(mut text: String, most: usize) -> String {
+    if text.len() > most {
+        let at = text.floor_char_boundary(most);
         text.truncate(at);
         text.push('…');
     }

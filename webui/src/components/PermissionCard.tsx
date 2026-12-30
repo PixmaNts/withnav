@@ -1,8 +1,9 @@
 import { FilePlus, PencilSimple, ShieldCheck, Terminal } from "@phosphor-icons/react";
 import { createContext, useContext, useState } from "react";
-import type { Permission, PermissionReview } from "../session/reducer";
+import { ELIDED, type Permission, type PermissionReview } from "../session/reducer";
 import { useChatLabels, useChatWords } from "../session/labels";
 import type { ChatWords } from "../session/words";
+import { useSessionStream } from "../session/useSessionStream";
 
 type Decision = "allow_once" | "allow_always" | "reject";
 
@@ -32,17 +33,18 @@ function preview(perm: Permission, words: ChatWords["permission"]): { title: str
     return { title: perm.tool, lines: [{ kind: "ctx", text: perm.arguments }], extra: words.shortened };
   }
   const s = (key: string) => (typeof args?.[key] === "string" ? (args[key] as string) : "");
-  const cap = (text: string) => text.split("\n").slice(0, 40);
+  const lines = (text: string) => text.split("\n");
   switch (perm.tool) {
     case "bash":
       return { title: words.run, lines: [{ kind: "ctx", text: `$ ${s("command")}` }] };
     case "write":
-      return { title: words.write, path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) };
+      return { title: words.write, path: s("path"), lines: lines(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) };
     case "edit":
       return {
         title: words.edit,
         path: s("path"),
-        lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
+        lines: [...lines(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...lines(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
+        extra: args.replace_all === true ? words.replaceAll : undefined,
       };
     default:
       // With the host's sentence, the call itself is named under it, its arguments as they are.
@@ -79,7 +81,11 @@ export function PermissionCard({
   const [sending, setSending] = useState<Decision | "hold" | "ignore" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
-  const view = preview(perm, words);
+  const waiting = !perm.resolution;
+  // A subagent's long command is cut in this conversation's events; its own hold the response that made the call.
+  const child = useSessionStream(waiting && perm.arguments.includes(ELIDED) ? perm.childSessionId ?? null : null);
+  const whole = child.view.permissions[perm.requestId]?.arguments;
+  const view = preview(whole ? { ...perm, arguments: whole } : perm, words);
   const Icon = ICONS[perm.tool as keyof typeof ICONS] ?? ShieldCheck;
   const count = addedLines(perm);
   const offersAlways = perm.alwaysLabel !== undefined;
@@ -104,7 +110,6 @@ export function PermissionCard({
     }
     setSending(null);
   };
-  const waiting = !perm.resolution;
   const canHold = waiting && !readOnly && !!actions && perm.review?.state === "reviewing";
   return (
     <div className={`perm${waiting ? " waiting" : ""}`} role="group" aria-label={words.group(perm.agent, perm.tool)}>

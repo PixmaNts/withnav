@@ -381,3 +381,44 @@ describe("bypass notices", () => {
     expect(view.bypassSeq).toBeGreaterThanOrEqual(0);
   });
 });
+
+it("says who allowed a call, as told before the call or after it", () => {
+  const gate = (source: string) => ({ policy_version: 3, source, truncated: false });
+  const events = [
+    { kind: "turn.start", payload: { turn_id: "T" } },
+    { kind: "tool.pre_call", payload: { tool_call_id: "c1", name: "write", args: { path: "a.py" }, permission_gate: gate("captain") } },
+    { kind: "tool.post_call", payload: { tool_call_id: "c1", name: "write", status: "ok" } },
+    { kind: "tool.pre_call", payload: { tool_call_id: "c2", name: "bash", args: { command: "ls" } } },
+    { kind: "tool.post_call", payload: { tool_call_id: "c2", name: "bash", status: "ok", metadata: { exit_code: 0, permission_gate: gate("instinct") } } },
+  ];
+  const view = reduceAll(emptyView(), events.map((e, seq) => ({ ...e, seq }) as Envelope));
+  expect(toolLine(view.tools.c1!).meta).toContain("approved · Captain");
+  expect(toolLine(view.tools.c2!).meta).toContain("auto · instinct");
+});
+
+/** What the server keeps of arguments too long to review: a head, a marker, a tail. */
+const shortened = (args: object) => {
+  const text = JSON.stringify(args);
+  return `${text.slice(0, 2000)}\n...[output elided]...\n${text.slice(-2000)}`;
+};
+const asked = (calls: object[], request: object) =>
+  reduceAll(emptyView(), [
+    { seq: 1, kind: "turn.start", payload: { turn_id: "T" } },
+    { seq: 2, kind: "llm.response", payload: { turn_id: "T", step_id: "s", message: { text: "", tool_calls: calls } } },
+    { seq: 3, kind: "permission.requested", payload: { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", ...request } },
+  ] as Envelope[]).permissions.R!.arguments;
+
+it("gives a request the whole of a command the server shortened", () => {
+  const args = { command: `echo ${"a".repeat(8000)} && rm -rf build`, timeout: 5 };
+  expect(asked([{ id: "c", name: "bash", args: { timeout: 5, command: args.command } }], { arguments: shortened(args) })).toBe(JSON.stringify(args));
+});
+
+it("keeps the shortened text when no call of the latest response is the one asked about", () => {
+  const args = { command: "b".repeat(8000) };
+  const cut = shortened(args);
+  expect(asked([{ id: "c", name: "bash", args: { command: "c".repeat(8000) } }], { arguments: cut })).toBe(cut);
+  expect(asked([{ id: "c", name: "write", args }], { arguments: cut })).toBe(cut);
+  expect(asked([{ id: "c", name: "bash", args }, { id: "c", name: "bash", args }], { arguments: cut })).toBe(cut);
+  // A subagent's call ids are its own: this conversation's responses say nothing of them.
+  expect(asked([{ id: "c", name: "bash", args }], { arguments: cut, child_session_id: "kid" })).toBe(cut);
+});

@@ -124,6 +124,7 @@ export const NAV_WORDS = {
     reason: (reason: string) => reason,
     group: (agent: string, tool: string) => `Permission: ${agent} wants to use ${tool}`,
     shortened: "Arguments shortened by the server; the full call is not shown.",
+    replaceAll: "Replaces every occurrence of the old text.",
     run: "Run",
     write: "Write",
     edit: "Edit",

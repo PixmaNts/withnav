@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CardActionsContext, PermissionCard } from "./PermissionCard";
 import type { Permission } from "../session/reducer";
 import { api, permissionAnswerError } from "../api/client";
+import { SessionClientContext, type SessionClient } from "../session/client";
 
 const perm: Permission = { requestId: "r", toolCallId: "c", tool: "bash", agent: "build", reason: "review", scope: { kind: "folder", value: "/workspace" }, arguments: "{}" };
 
@@ -220,4 +221,41 @@ describe("answer route", () => {
     const started = await api.answerPermission("S", "R", "reject").catch(permissionAnswerError);
     expect((started as Error).message).toBe("Already started by Metacognition — it ran once.");
   });
+});
+
+/** The card as drawn for `shown`, under the client of a subagent's events when given. */
+async function drawn(shown: Partial<Permission>, events = "") {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const client = { events: vi.fn(async () => new Response(events)), onUnauthorized: () => {}, bypass: false } as unknown as SessionClient;
+  await act(async () => root.render(<SessionClientContext.Provider value={client}><PermissionCard perm={{ ...perm, ...shown }} onAnswer={async () => {}} /></SessionClientContext.Provider>));
+  await act(async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 20)); });
+  const text = host.querySelector(".perm")!.textContent!;
+  await act(async () => root.unmount());
+  return { text, read: client.events };
+}
+
+it("says that an edit replaces every occurrence", async () => {
+  const edit = { path: "a.py", old_string: "x", new_string: "y" };
+  expect((await drawn({ tool: "edit", arguments: JSON.stringify(edit) })).text).not.toMatch(/every occurrence/i);
+  expect((await drawn({ tool: "edit", arguments: JSON.stringify({ ...edit, replace_all: true }) })).text).toMatch(/every occurrence/i);
+});
+
+it("shows every line of what would be written", async () => {
+  const content = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n");
+  expect((await drawn({ tool: "write", arguments: JSON.stringify({ path: "a", content }) })).text).toContain("+ line 60");
+});
+
+it("shows a subagent's long command whole, read from the subagent's own events", async () => {
+  const args = { command: `echo ${"a".repeat(8000)} && rm -rf build` };
+  const text = JSON.stringify(args);
+  const cut = `${text.slice(0, 2000)}\n...[output elided]...\n${text.slice(-2000)}`;
+  const frame = (seq: number, kind: string, payload: object) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, payload })}\n\n`;
+  const events = frame(1, "llm.response", { turn_id: "T", step_id: "s", message: { text: "", tool_calls: [{ id: "c", name: "bash", args }] } })
+    + frame(2, "permission.requested", { request_id: "r", tool_call_id: "c", tool: "bash", agent: "vigie", arguments: cut });
+  const whole = await drawn({ arguments: cut, childSessionId: "kid" }, events);
+  expect(whole.text).toContain(`$ ${args.command}`);
+  expect(whole.read).toHaveBeenCalledWith("kid", null, expect.anything());
+  // Arguments that came whole need no other stream.
+  expect((await drawn({ arguments: "{}", childSessionId: "kid" })).read).not.toHaveBeenCalled();
 });

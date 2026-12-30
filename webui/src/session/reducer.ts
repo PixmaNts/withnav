@@ -165,6 +165,12 @@ export interface Child {
 
 export type Activity = "idle" | "running" | "stopped";
 
+export interface CallRequest {
+  id: string;
+  name: string;
+  args: unknown;
+}
+
 export interface SessionView {
   bypass: boolean;
   bypassSeq: number;
@@ -172,6 +178,8 @@ export interface SessionView {
   bypassNotices: boolean;
   items: Item[];
   tools: Record<string, ToolCall>;
+  /** The calls the latest model response asked for, with their whole arguments. */
+  lastCalls: CallRequest[];
   permissions: Record<string, Permission>;
   children: Record<string, Child>;
   activity: Activity;
@@ -199,6 +207,7 @@ export const emptyView = (): SessionView => ({
   bypassNotices: true,
   items: [],
   tools: {},
+  lastCalls: [],
   permissions: {},
   children: {},
   activity: "idle",
@@ -223,6 +232,27 @@ export function authorOf(source: string): "captain" | "navigator" | "subagent" {
   if (source === "captain" || source === "driver" || source.startsWith("captain:") || source.startsWith("user:") && source !== "user:subagent") return "captain";
   if (source === "nav" || source.startsWith("nav:") || source === "navigator" || source.startsWith("navigator:")) return "navigator";
   return "subagent";
+}
+
+/** What the server puts where it cut arguments too long to review, keeping their head and their tail. */
+export const ELIDED = "\n...[output elided]...\n";
+
+const sortedKeys = (_: string, value: unknown) =>
+  value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
+
+/**
+ * The arguments of the call asked about, whole when the request shows them cut: the same call of the
+ * latest response, whose text has the head and the tail that were kept. Provider call ids are reused,
+ * and a subagent's are its own: its own stream holds its responses.
+ */
+function wholeArguments(shown: string, request: { tool_call_id?: unknown; tool?: unknown; child_session_id?: unknown }, calls: CallRequest[]): string {
+  const [head, tail] = shown.split(ELIDED);
+  if (tail === undefined || request.child_session_id) return shown;
+  const [call, another] = calls.filter((c) => c.id === request.tool_call_id && c.name === request.tool);
+  if (!call || another) return shown;
+  // The server writes object keys in order.
+  const text = JSON.stringify(call.args, sortedKeys);
+  return text.startsWith(head!) && text.endsWith(tail) ? text : shown;
 }
 
 /** Applies one envelope. Returns the same object when nothing changed. */
@@ -323,6 +353,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
     }
     case "llm.response": {
       const message = p.message ?? {};
+      next.lastCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
       const stepId = str(p.step_id);
       return updateTurn(next, str(p.turn_id), (turn) => {
         const out = setText(turn, stepId, str(message.text));
@@ -332,7 +363,9 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
     }
     case "tool.pre_call": {
       const id = str(p.tool_call_id, `c:${envelope.seq}`);
-      next.tools = { ...next.tools, [id]: { id, name: str(p.name, "tool"), args: p.args, status: "running" } };
+      // Who allowed the call is told here, or with its result.
+      const gate = p.permission_gate ? { metadata: { permission_gate: p.permission_gate } } : {};
+      next.tools = { ...next.tools, [id]: { id, name: str(p.name, "tool"), args: p.args, status: "running", ...gate } };
       return updateTurn(next, next.currentTurn ?? "", (turn) => {
         const last = turn.parts[turn.parts.length - 1];
         if (last?.type === "tools") {
@@ -346,7 +379,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       const id = str(p.tool_call_id, `c:${envelope.seq}`);
       const existing = next.tools[id] ?? { id, name: str(p.name, "tool"), args: undefined, status: "running" as ToolStatus };
       const status: ToolStatus = p.status === "ok" ? "ok" : p.status === "denied" ? "denied" : p.status === "interrupted" ? "interrupted" : "error";
-      next.tools = { ...next.tools, [id]: { ...existing, status, output: str(p.output), metadata: p.metadata } };
+      next.tools = { ...next.tools, [id]: { ...existing, status, output: str(p.output), metadata: existing.metadata ? { ...existing.metadata, ...p.metadata } : p.metadata } };
       return next;
     }
     case "turn.end": {
@@ -402,7 +435,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           agent: str(p.agent, "build"),
           reason: str(p.reason),
           scope: { kind: str(p.scope?.kind), value: str(p.scope?.value) },
-          arguments: str(p.arguments),
+          arguments: wholeArguments(str(p.arguments), p, next.lastCalls),
           alwaysLabel: typeof p.always_label === "string" ? p.always_label : undefined,
           summary: typeof p.summary === "string" ? p.summary : undefined,
           skillName: typeof p.skill_script?.skill === "string" ? p.skill_script.skill : undefined,

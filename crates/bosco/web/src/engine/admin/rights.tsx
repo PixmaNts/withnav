@@ -90,7 +90,7 @@ function ruleConsequence(rule: RuleGrant, rules: RuleGrant[]): ReactNode {
       )}
       <p className="m-0">
         {rule.action === "danger"
-          ? `Dès la prochaine action de ce genre (${dangerFr(rule.pattern)}), Bosco redemandera votre accord. Dans une tâche, sans vous, elle sera refusée.`
+          ? `Dès la prochaine action de ce genre (${dangerFr(rule.pattern)}), cette règle ne la laissera plus passer : Bosco vous la demandera, sauf si un modèle « Décision » est réglé et juge que votre message la demande. Dans une tâche, sans vous, elle sera refusée.`
           : `Dès le prochain appel, ${ruleWords(rule)} ne sera plus autorisé d’office par cette règle : le contrôle des permissions le jugera de nouveau et peut vous poser la question.`}
       </p>
       {rule.affects.length > 0 && (

@@ -131,7 +131,7 @@ describe("Droits", () => {
     await screen.findByText(/Actions à risque : historique git/)
     expect(item("rule-11").textContent).not.toMatch(/danger|git_history/)
     withdraw("rule-11")
-    expect(item("rule-11").textContent).toMatch(/redemandera.*refusée/s)
+    expect(item("rule-11").textContent).toMatch(/vous la demandera.*« Décision ».*refusée/s)
     expect(item("rule-11").textContent).not.toMatch(/danger|git_history/)
   })
 

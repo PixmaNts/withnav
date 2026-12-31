@@ -85,7 +85,7 @@ pub(crate) fn danger_words(name: &str) -> String {
     let words = match name {
         "deletion" => "suppression",
         "disks" => "disques et volumes",
-        "services" => "services et processus",
+        "services" => "services et processus (arrêt et redémarrage de la machine compris)",
         "containers" => "conteneurs",
         "git_history" => "historique git",
         "system" => "système et paquets",

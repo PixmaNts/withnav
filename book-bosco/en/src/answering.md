@@ -35,7 +35,7 @@ Bosco asks you something in four ways. This page says where to see it, what each
 |---|---|
 | « suppression » (deletion) | `rm`, `find -delete` |
 | « disques et volumes » (disks and volumes) | `wipefs`, `zpool offline`, `zfs destroy` |
-| « services et processus » (services and processes) | restarting a service, `kill`, `reboot` |
+| « services et processus » (services and processes, stopping and restarting the machine included) | restarting a service, `kill`, `reboot`, `shutdown` |
 | « conteneurs » (containers) | `docker rm`, `docker stop` |
 | « historique git » (git history) | `git push --force`, `git reset --hard` |
 | « système et paquets » (system and packages) | `nixos-rebuild switch`, uninstalling |
@@ -47,6 +47,7 @@ Bosco asks you something in four ways. This page says where to see it, what each
 A tool of an MCP server that its server does not declare read-only is stopped too.
 
 - **« Toujours autoriser : suppression »** holds for **every** deletion, by every persona, in conversations and tasks.
+- **« Toujours autoriser »** on a tool of an MCP server holds for every call of it, everywhere: every persona, conversations, tasks, and the workflow steps that call it, which no longer fail for lack of a rule.
 - A command that names a secret file (key, `.env`), or one that an « ask » rule of yours targets, asks you every time, with no « Toujours ».
 - A few actions are refused whatever you answered: erasing `/`, your home folder or a system folder recursively, formatting a disk.
 - This guards against accidents, it **does not confine**: see [the limits](troubleshooting.md#what-the-question-does-not-see).

@@ -12,7 +12,7 @@ const SOURCE: Record<string, string> = {
 
 /** The kinds of dangerous action, by the name the runtime and a saved « Toujours » give them. */
 const DANGER_FR: Record<string, string> = {
-  deletion: "suppression", disks: "disques et volumes", services: "services et processus", containers: "conteneurs",
+  deletion: "suppression", disks: "disques et volumes", services: "services et processus (arrêt et redémarrage de la machine compris)", containers: "conteneurs",
   git_history: "historique git", system: "système et paquets", permissions: "droits des fichiers",
   data_out: "envoi de données", sensitive_files: "fichiers sensibles", database: "base de données",
 }

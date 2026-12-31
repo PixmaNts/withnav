@@ -302,6 +302,9 @@ fn reach(label: &str, tool: &str, persona: &str, folder: &str) -> Option<String>
         _ => return None,
     };
     let whom = match scope {
+        "global" if tool.starts_with("mcp__") => {
+            "pour tous les personas, dans tous les dossiers, tâches et workflows compris".to_owned()
+        }
         "global" => "pour tous les personas, dans tous les dossiers".to_owned(),
         "project" => format!("pour tous les personas qui travaillent dans le dossier {folder}"),
         "agent" => format!("pour le persona {persona}, dans tous les dossiers"),

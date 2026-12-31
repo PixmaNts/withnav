@@ -152,6 +152,7 @@ export const toolName = (name: string) => name.replace(/^mcp__(.+?)__(.+)$/, "$2
 function alwaysFr(label: string, tool: string): string {
   const rules = label.replace(/^Always( \([^)]*\))?: /, "")
   if (rules.startsWith("danger ")) return `Toujours autoriser : ${rules.split("; ").map((rule) => dangerFr(rule.slice("danger ".length))).join(", ")}`
+  if (rules === `${tool} *` && label.startsWith("Always (global): mcp__")) return "Toujours autoriser cet outil, partout"
   return rules === `${tool} *` ? "Toujours autoriser" : `Toujours autoriser : ${toolName(rules)}`
 }
 
@@ -175,9 +176,10 @@ function asShown(line: string): string {
       const label = payload.always_label
       if (label) payload.always_label = alwaysFr(label, tool)
       // Said only where the button is: what it lets through reaches far beyond this call.
-      if (label?.startsWith("Always (global): danger ") && payload.reason) {
-        payload.reason = `${permissionReasonFr(payload.reason)} « Toujours » autorisera sans redemander toute action de ce genre, pour tous les personas, tâches comprises.`
-      }
+      const reach = label?.startsWith("Always (global): danger ") ? "toute action de ce genre, pour tous les personas, tâches comprises"
+        : label?.startsWith("Always (global): mcp__") ? "tous les appels de cet outil, par tous les personas, dans les conversations, les tâches et les workflows"
+          : null
+      if (reach && payload.reason) payload.reason = `${permissionReasonFr(payload.reason)} « Toujours » autorisera sans redemander ${reach}.`
       payload.tool = toolName(tool)
       if (payload.tool === tool && payload.always_label === label) return line
     } else return line

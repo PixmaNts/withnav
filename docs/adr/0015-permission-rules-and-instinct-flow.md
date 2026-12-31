@@ -539,8 +539,10 @@ Steps 6 to 9 of "Decision order" are replaced; the steps before them stand.
 1. A written `deny` refuses, reads inside the folder included.
 2. A catastrophe is refused and nothing allows it: recursive deletion of `/`, the home or a system
    folder, `mkfs`, a raw write to a disk, `zpool destroy`, a fork bomb.
-3. A credential, a path that cannot be resolved, the protected check, the loop check and a written
-   `ask` question every time, with no "Always".
+3. No "Always" lifts these and the decision model does not answer them: a credential, a path that
+   cannot be resolved, a written `ask`, a call repeated or maybe already made. A write to the host's
+   configuration or database takes the protected check as before: it goes on when the decision model
+   finds that the owner explicitly asked for it, and asks otherwise.
 4. Each category of danger the call carries and no `danger <category>` rule allows yet is left:
    deletion, disks and volumes, services and processes, containers, git history, system and
    packages, file rights, data going out, sensitive files (`/etc`, `/boot`, `/dev`, shell startup

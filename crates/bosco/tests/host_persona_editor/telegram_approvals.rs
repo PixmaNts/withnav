@@ -962,7 +962,7 @@ async fn the_arguments_of_a_tool_keep_their_types() {
     assert!(
         asked.text().contains(
             "« Toujours » autorisera sans redemander tous les appels à cet outil, pour tous \
-             les personas, dans tous les dossiers."
+             les personas, dans tous les dossiers, tâches et workflows compris."
         ),
         "{}",
         asked.text()

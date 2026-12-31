@@ -123,6 +123,18 @@ function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpen
     case "beacon":
       return <div className="wake"><div className="byline">Beacon · Remark · <Crew id="nav" /></div><Markdown text={item.text} /></div>;
     case "subagent-result":
+      // In a subagent's own transcript, what its parent wrote is its task, not a result.
+      if (item.source.startsWith("parent:")) {
+        return (
+          <div className="sub-result">
+            <div className="head">
+              <TreeStructure size={13} aria-hidden />
+              Task from the parent conversation
+            </div>
+            <Markdown text={item.text} />
+          </div>
+        );
+      }
       return (
         <div className="sub-result">
           <div className="head">

@@ -1165,6 +1165,7 @@ it("lists the conversation's secrets from the strip and revokes one", async () =
 const spawned = async () => {
   nav.conversation("K", "look into it", { stopped: false, row: { parent_session_id: "A", agent: "mousse" } });
   await act(async () => {
+    nav.emit("K", "message.received", { source: "parent:agent:main", content: "find the cause" });
     nav.emit("K", "turn.start", { turn_id: "k", agent: "mousse" });
     nav.emit("K", "llm.response", { turn_id: "k", step_id: "k-1", message: { text: "First paragraph of the report." } });
     nav.emit("K", "llm.response", { turn_id: "k", step_id: "k-2", message: { text: "Second paragraph of the report." } });
@@ -1183,7 +1184,10 @@ it("shows the whole transcript of a subagent in place of the conversation, from 
   await open({ sessions: ["A"], active: 0 });
   await spawned();
   await click(shown().querySelector(".tool.spawn"));
-  for (const text of ["look into it", "First paragraph of the report.", "Second paragraph of the report."]) expect(sub().textContent).toContain(text);
+  for (const text of ["find the cause", "First paragraph of the report.", "Second paragraph of the report."]) expect(sub().textContent).toContain(text);
+  // What the child was asked is not a result it returned.
+  expect(sub().textContent).toContain("Task from the parent conversation");
+  expect(sub().textContent).not.toContain("subagent.done");
   expect(shown().querySelector("main")!.hasAttribute("inert")).toBe(true);
   expect(document.activeElement?.textContent).toContain("Back");
   await click([...sub().querySelectorAll("button")][0]);

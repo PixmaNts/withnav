@@ -1024,12 +1024,23 @@ it("asks before sending while an authorisation waits, and keeps the text when ca
   await act(async () => nav.emit("A", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } }));
   await settle();
   await write("and then this");
-  expect(asking()!.textContent).toContain("authorisation");
+  // nav settles the request unrun when a message arrives: the question says so before.
+  expect(asking()!.textContent).toContain("Sending cancels the pending authorisation request: its call does not run.");
   await answer("Cancel");
   expect([prompt().value, texts()]).toEqual(["and then this", []]);
   await click(button("Send", shown()) ?? [...shown().querySelectorAll("button")].find((b) => b.textContent!.includes("Send")));
   await answer("Send anyway");
   expect([prompt().value, texts()]).toEqual(["", ["and then this"]]);
+});
+
+it("says a subagent's waiting authorisation is not answered by a message", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await act(async () => nav.emit("A", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "mousse", reason: "why", scope: { kind: "command", value: "ls" }, child_session_id: "K" }));
+  await settle();
+  await write("meanwhile");
+  expect(asking()!.textContent).toContain("A subagent's authorisation still waits for your answer. Sending does not answer it.");
+  expect(asking()!.textContent).not.toContain("cancels");
 });
 
 it("completes a command from the slash list without running it", async () => {

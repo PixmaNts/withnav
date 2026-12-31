@@ -24,7 +24,9 @@ export interface Confirmation {
 }
 
 const BYPASS = { title: "Enable bypass", lead: "Bypass ordinary permission prompts; protected requests still ask", label: "Enable bypass" };
-const PAST_AUTHORISATION = { title: "Send now?", lead: "An authorisation still waits for your answer. The message is read after it.", label: "Send anyway" };
+const PAST_AUTHORISATION = { title: "Send now?", lead: "Sending cancels the pending authorisation request: its call does not run.", label: "Send anyway" };
+// A message goes to Nav alone: a subagent's request is its own, and stays.
+const PAST_SUBAGENT_AUTHORISATION = { ...PAST_AUTHORISATION, lead: "A subagent's authorisation still waits for your answer. Sending does not answer it." };
 const COMPACTING = "Compacting the conversation… Messages you send now are queued until it ends.";
 const NEEDS_SESSION = "Send a first message to start the session, then run commands.";
 
@@ -84,7 +86,9 @@ export function useChatScreen(
 
   const send = (content: ContentBlock[], files?: File[]) => {
     const go = () => chat.send(content, files);
-    return screen.confirms && openPermissions(chat.view).length ? ask(PAST_AUTHORISATION, go) : go();
+    const waiting = openPermissions(chat.view);
+    if (!screen.confirms || !waiting.length) return go();
+    return ask(waiting.some((p) => !p.childSessionId) ? PAST_AUTHORISATION : PAST_SUBAGENT_AUTHORISATION, go);
   };
 
   // An idle compaction answers only once done: the composer is not held meanwhile.

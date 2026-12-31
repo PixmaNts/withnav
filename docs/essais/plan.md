@@ -13,6 +13,10 @@ factice, aucune vraie clé, aucun appel payant. nav web s'y ouvre dans Chromium 
   réponse longue avec sélection, raisonnement avec sélection `src/a.py:9-14`, quatre autorisations
   accordées. Une étoile sur le modèle `autre/petit`, une sur l'agent `relecteur`. C'est la version de
   comparaison : un écart de comportement s'y rejoue d'abord.
+- **Bosco** : une instance jetable sur le même faux modèle, dossier neuf, ouverte dans Chromium ; aucune
+  donnée réelle, ni Telegram ni serveur extérieur. Fichiers d'essai : une image, un CSV, un fichier vide, un
+  fichier de 21 Mo. `#dehors` fait écrire hors du dossier de la persona, ce qui demande un accord.
+  Comparaison : Bosco construit au commit de départ de la branche (`b745928d2`), avec son propre dossier neuf.
 - **Neuf** : le même projet, la version essayée, conversations vides.
 - **Scénarios** : *Neuf*, chaque comportement du modèle factice appelé par un mot-clé dans le message :
   `#lire`, `#autorise`, `#tard` (autorisation après 8 s), `#quatre`, `#auto` (Nav accorde seul), `#ouvre`,
@@ -25,6 +29,17 @@ factice, aucune vraie clé, aucun appel payant. nav web s'y ouvre dans Chromium 
   remarque.
 
 Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.16.1 : pas un défaut.
+
+---
+
+# Ordre de passage
+
+Si le temps manque, les passes non jouées sont notées « non joué » dans le suivi.
+
+1. **Passe 1, ce que le propriétaire fait ce matin (le premier cas enchaîne tout ; les suivants détaillent)** : `parcours-de-bout-en-bout`, `mise-a-jour-reprend-les-onglets`, `deux-conversations-en-parallele`, `ouvrir-et-fermer-des-onglets`, `pastille-des-onglets`, `selection-jointe-au-message`, `message-autorisation-reponse`, `autorisation-ne-vole-pas-le-clavier`, `reponses-aux-autorisations`, `envoi-pendant-une-autorisation`, `redemarrage-du-serveur-nav`, `rechargement-de-la-fenetre`, `envoi-ne-retire-que-ce-qui-est-parti`, `commandes-habituelles`, `images-jointes`.
+2. **Passe 2, Bosco, qui partage la saisie et la carte d'autorisation** : `bosco-message-et-texte-ecrit-pendant-l-envoi`, `bosco-autorisation`, `bosco-pieces-jointes-et-fichier-refuse`, `bosco-commande-barre-oblique`, `bosco-rechargement-de-la-page`, `bosco-rien-de-nouveau-a-l-ecran`.
+3. **Passe 3, l'éditeur, la liste et les cartes** : `chemin-cite-ouvre-le-fichier`, `nav-ouvre-un-fichier-lui-meme`, `contexte-decochable`, `commandes-de-la-palette-panneau-ferme`, `onglet-cache-garde-le-defilement`, `bypass-premiere-activation-confirmee`, `liste-recherche-filtres-clavier`, `suppression-toujours-confirmee`, `question-a-choix`, `secret-donne-puis-revoque`, `pause-et-reprise`, `sous-agents`, `palette-complete-sans-lancer`, `commande-refusee-garde-le-texte`, `compaction-sans-bloquer`, `choix-du-modele`, `choix-de-l-agent`, `page-de-reglages`, `application-mcp-reste-liee`, `remarques-et-suggestions-restent`, `panneau-etroit`.
+4. **Passe 4, les ajouts partagés, l'allure et les cas rares** : `nav-web-reste-correct`, `liste-agent-modele-et-nombre-de-messages`, `couleurs-diff-et-etiquette-mermaid`, `duree-du-tour`, `copier-un-bloc-de-code`, `etoiles-de-modeles`, `une-ligne-par-action`, `une-seule-bande`, `themes-clair-sombre-contraste`, `taille-du-texte`, `liste-en-colonne-quand-large`, `page-de-reglages-sans-nav`, `jauge-de-contexte`, `jauge-apres-reconnexion`, `commandes-avant-le-premier-message`, `variantes-proposees-par-variant`, `onglet-ferme-pendant-le-premier-envoi`, `autorisation-reglee-ailleurs`.
 
 ---
 
@@ -380,6 +395,46 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 
 ---
 
+# 6. Bosco, qui partage la saisie et la carte d'autorisation
+
+## bosco-message-et-texte-ecrit-pendant-l-envoi
+- Critère : « Bosco ne change pas à l'écran. » « Un envoi réussi ne retire que ce qu'il a envoyé : une image ajoutée ou un texte écrit pendant l'envoi reste dans la saisie. Vaut aussi pour le premier message. »
+- Environnement : Bosco ; `bosco serve` suspendu (`kill -STOP`) pendant l'envoi, puis relâché.
+- Étapes : envoyer un premier message ; pendant l'attente, écrire un autre texte et joindre une image ; relâcher ; recommencer à un message suivant ; puis envoyer normalement.
+- Attendu : le premier texte part une seule fois et la réponse arrive ; le texte et l'image ajoutés restent dans la saisie et partent à l'envoi suivant.
+
+## bosco-pieces-jointes-et-fichier-refuse
+- Critère : « Bosco ne change pas à l'écran » (images et fichiers passent par la saisie partagée).
+- Environnement : Bosco.
+- Étapes : joindre l'image puis le CSV ; envoyer ; ouvrir la vignette ; joindre le fichier vide, puis le fichier de 21 Mo ; retirer une pièce jointe avant l'envoi.
+- Attendu : image et CSV partent et se voient dans le message ; le fichier vide et le trop gros sont refusés avec « fichier vide, non joint » et « plus de 20 Mo, non joint » ; le texte et les autres pièces restent.
+
+## bosco-commande-barre-oblique
+- Critère : « nav web et Bosco gardent leur comportement. »
+- Environnement : Bosco, puis Bosco de comparaison.
+- Étapes : taper `/` ; `/skill` et le bouton Skills ; choisir un skill avec Tab, Entrée puis un clic ; une commande inexistante.
+- Attendu : mêmes propositions et mêmes effets que dans la comparaison ; le texte d'une commande refusée n'est pas perdu.
+
+## bosco-autorisation
+- Critère : « Bosco ne change pas à l'écran » (carte partagée avec nav web).
+- Environnement : Bosco (`#dehors`), puis Bosco de comparaison.
+- Étapes : « Une fois » ; recommencer et « Refuser » avec un motif ; recommencer et « Ignorer » ; comparer la carte, sa place et le curseur.
+- Attendu : chaque réponse a son effet (le fichier n'est écrit qu'après accord, le motif arrive au modèle) ; la carte et « En attente de vous » se vident ; même carte que dans la comparaison, avec ses boutons.
+
+## bosco-rechargement-de-la-page
+- Critère : « Bosco ne change pas à l'écran. »
+- Environnement : Bosco, une conversation avec réponses, un brouillon avec texte, une carte en attente.
+- Étapes : recharger la page ; répondre à la carte ; envoyer un message ; ouvrir la même conversation depuis la liste.
+- Attendu : conversation entière, sans doublon ; carte toujours répondable ; brouillon traité comme dans la comparaison ; la réponse arrive.
+
+## bosco-rien-de-nouveau-a-l-ecran
+- Critère : « Bosco n'affiche ni Copy, ni couleur de `diff`, ni étiquette, ni durée, ni étoile. » Chemins en texte simple.
+- Environnement : Bosco (`#long`).
+- Étapes : lire la réponse ; ouvrir le choix du modèle ; survoler la jauge ; regarder la liste des conversations.
+- Attendu : aucun de ces ajouts ; même allure que la comparaison.
+
+---
+
 # Non couvert par ces essais
 
 À prouver par les tests automatiques, la CI ou la relecture :
@@ -390,4 +445,4 @@ Le panneau blanc au tout premier lancement d'un profil vide existe déjà en 0.1
 - suppression refusée par le serveur ; commande refusée par une erreur HTTP, une réponse `ok: false` ou un événement après `/skill` ; « règles indisponibles » ;
 - construction depuis un clone neuf, VSIX universel, Windows ; imports et dépendances retirés ; tests de nav web et de Bosco ;
 - documentation à jour et solde des lignes ;
-- Bosco inchangé à l'écran (ni Copy, ni couleur, ni étiquette, ni durée, ni étoile) : sa page est absente de cette VM ; aussi Remote-SSH, plusieurs dossiers, archive en lecture seule (aucun moyen d'utilisateur connu pour la provoquer), AltGr sur clavier français.
+- Bosco au-delà de sa conversation (Aujourd'hui, Travail, Workflows, administration), son affichage sur téléphone et Telegram ; aussi Remote-SSH, plusieurs dossiers, archive en lecture seule (aucun moyen d'utilisateur connu pour la provoquer), AltGr sur clavier français.

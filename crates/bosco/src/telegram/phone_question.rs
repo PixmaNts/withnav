@@ -305,6 +305,14 @@ fn reason_words(reason: &str) -> String {
 /// that does not say it whole, and then it is not offered here.
 fn reach(label: &str, tool: &str, persona: &str, folder: &str) -> Option<String> {
     let (scope, rule) = label.strip_prefix("Always (")?.split_once("): ")?;
+    if let Some(categories) = rule.strip_prefix("danger ") {
+        let categories = categories.replace("; danger ", ", ");
+        let said = format!(
+            "« Toujours » autorisera sans redemander tout ce qui est à risque « {categories} », \
+             pour tous les personas."
+        );
+        return (units(&said) <= 400).then_some(said);
+    }
     let resource = rule.strip_prefix(tool)?.strip_prefix(' ')?;
     let calls = match resource {
         "*" => "tous les appels à cet outil".to_owned(),

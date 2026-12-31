@@ -7,7 +7,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use withnav_harness::permission::rules::RuleFilter;
 use withnav_harness::permission::store::PermissionStore;
 
 #[path = "support/eventually.rs"]
@@ -439,32 +438,11 @@ async fn an_app_lives_from_its_proposal_to_a_restart() {
     assert_eq!(rows, 3);
     drop(server);
 
-    let rules = || {
-        let store = PermissionStore::open(home.data()).unwrap();
-        let mut rules = store.list(&RuleFilter::default()).unwrap();
-        rules.retain(|rule| rule.action.starts_with("app_"));
-        (store, rules)
-    };
-    let (store, before) = rules();
-    assert!(before.iter().any(|rule| rule.action == "app_write"));
-    assert!(before.iter().all(|rule| rule.action != "app_allow"));
-    let withdrawn = before
-        .iter()
-        .find(|rule| rule.action == "app_look")
-        .unwrap();
-    store.revoke(withdrawn.id).unwrap();
-
     let server = home.serve();
     assert_eq!(server.page().await["display"]["summary"], "3 notes.");
     assert_eq!(
         server.get("/api/v1/apps").await["items"][0]["state"],
         "active"
-    );
-    let (_, after) = rules();
-    assert_eq!(
-        after.len(),
-        before.len() - 1,
-        "a rule the owner withdrew stays withdrawn"
     );
 }
 

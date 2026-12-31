@@ -348,6 +348,16 @@ fn control(actor: &AgentActor, tool: &str) -> Control {
         Control::Bypass
     } else if actor.listed || approval == Some(Approval::Unasked) {
         Control::Listed
+    } else if let Some(guarded) = actor
+        .host
+        .gate
+        .as_ref()
+        .and_then(|gate| gate.guards(&actor.permission_session, tool))
+    {
+        Control::Guarded {
+            attended: guarded.attended,
+            harmless: guarded.own_tool || actor.only_reads(tool),
+        }
     } else {
         Control::Normal
     }
@@ -631,13 +641,18 @@ pub(super) async fn authorize_bound(
                     }
                     RefusedBy::Rule(named)
                 }
-                None => RefusedBy::Judgement(findings(&decision)),
+                None => match catastrophe(&decision) {
+                    Some(what) => RefusedBy::Catastrophe(what.to_owned()),
+                    None => RefusedBy::Judgement(findings(&decision)),
+                },
             };
             let message = actor
                 .host_refusal(call, &Refusal { asks: false, by })
                 .unwrap_or(message);
             settle_row(actor, call, &decision, previous, Outcome::Denied, None);
-            let by = if decision.trace.effect == Some(Effect::Deny) {
+            let by = if catastrophe(&decision).is_some() {
+                "floor"
+            } else if decision.trace.effect == Some(Effect::Deny) {
                 "rule"
             } else {
                 "flow"
@@ -1094,12 +1109,24 @@ fn findings(decision: &Decision) -> Vec<Finding> {
         .collect()
 }
 
+/// The catastrophe that refused the call, if one did.
+fn catastrophe(decision: &Decision) -> Option<&str> {
+    decision
+        .trace
+        .floor
+        .as_deref()?
+        .strip_prefix("catastrophe: ")
+}
+
 /// What would put this call to a human.
 fn asked_by(decision: &Decision) -> RefusedBy {
     let trace = &decision.trace;
     let floor = trace.floor.as_deref();
     if floor.is_some_and(|floor| floor.starts_with("credential")) {
         return RefusedBy::Credential;
+    }
+    if let Some(needs) = &trace.needs {
+        return RefusedBy::Needs(needs.clone());
     }
     match trace.flow_verdict {
         Some("ask_captain") => RefusedBy::Judgement(findings(decision)),

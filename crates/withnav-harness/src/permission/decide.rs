@@ -14,6 +14,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::{
+    danger,
     floor::{self, Floor, FloorContext, resolve_path},
     rules::{Effect, Rule, RuleFilter, RuleScope, literal},
     shell::ShellCommand,
@@ -40,6 +41,13 @@ pub enum Control {
     /// rule asks or denies. A `Normal` call whose flows never answer is the other
     /// frame outside a conversation: only a written rule lets it run.
     Listed,
+    /// The host lets every call run but the dangerous ones ([`danger`]); written rules, the
+    /// floor and the loop check still apply. `attended`: someone is there to answer.
+    /// `harmless`: the tool changes nothing, or is the host's own.
+    Guarded {
+        attended: bool,
+        harmless: bool,
+    },
 }
 
 /// The rules' answer for a call that no `deny` stopped.
@@ -135,6 +143,8 @@ pub enum ApprovedBy {
     Flow,
     /// The Captain validated this exact content and no rule applies to it.
     Validation,
+    /// A guarded call with nothing dangerous in it and no rule to name.
+    Unflagged,
 }
 
 impl ApprovedBy {
@@ -145,6 +155,7 @@ impl ApprovedBy {
             Self::Bypass => "bypass",
             Self::Flow => "flow",
             Self::Validation => "validation",
+            Self::Unflagged => "unflagged",
         }
     }
 }
@@ -187,6 +198,8 @@ pub struct Trace {
     pub flow_runs: Vec<crate::agent::flow_hook::PermissionFlowAnswer>,
     pub command_matches: Value,
     pub floor: Option<String>,
+    /// Why a guarded call needs someone's answer: a rule that asks, or what is dangerous in it.
+    pub needs: Option<String>,
     pub doom_loop: bool,
     /// Nothing decided this call: a read inside the readable roots, which no
     /// rule, floor, bypass, flow or Captain answered. The table records the
@@ -285,6 +298,8 @@ pub struct Lookup {
     /// stops or asks about it.
     temp_write: bool,
     rules: Evaluation,
+    /// Empty but under [`Control::Guarded`].
+    guard: Guard,
     /// The rule for a loop, read only when the call repeats enough and no
     /// written deny stops it. Its failure is kept apart: it only matters at
     /// the loop check, after the deny and the floor.
@@ -297,9 +312,9 @@ impl Lookup {
         self.rules.deny.as_ref().or(self.rules.rule.as_ref())
     }
 
-    /// Whether a written `deny` rule stops the call.
+    /// Whether a written `deny` rule, or a catastrophe, stops the call.
     pub fn denied(&self) -> bool {
-        self.rules.deny.is_some()
+        self.rules.deny.is_some() || self.guard.deny.is_some() || self.guard.refused.is_some()
     }
 
     /// Whether a call the parallel review allowed may still run as the question left it: no
@@ -308,7 +323,7 @@ impl Lookup {
     /// deny rule written while the review ran still stops it.
     pub fn unchanged_since_question(&self, rule_id: Option<i64>) -> bool {
         self.floor == Floor::None
-            && self.rules.deny.is_none()
+            && !self.denied()
             && self.rules.rule.as_ref().map(|rule| rule.id) == rule_id
             && !matches!(&self.doom, Ok(Some(rule)) if rule.effect == Effect::Deny)
             && self.doom.is_ok()
@@ -325,6 +340,7 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
             free_read: false,
             temp_write: false,
             rules: Evaluation::default(),
+            guard: Guard::default(),
             doom: Ok(None),
         });
     }
@@ -335,10 +351,16 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
     let floor = floor::check(input.call, input.commands, input.cx);
     let free_read = input.store.is_some() && floor == Floor::None && reads_inside_roots(input);
     let temp_write = input.store.is_some() && floor == Floor::None && writes_inside_temp(input);
-    let rules = if free_read {
+    // A guarded host reads the written rules for a read inside the roots too.
+    let guarded = matches!(input.control, Control::Guarded { .. });
+    let rules = if free_read && !guarded {
         Evaluation::default()
     } else {
         evaluate(input)?
+    };
+    let guard = match input.control {
+        Control::Guarded { harmless, .. } => guard(input, harmless)?,
+        _ => Guard::default(),
     };
     let doom = if input.repeats >= DOOM_LOOP_THRESHOLD && rules.deny.is_none() {
         input
@@ -361,8 +383,75 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
         free_read,
         temp_write,
         rules,
+        guard,
         doom,
     })
+}
+
+/// What a guarded call puts at risk, less what an "Always" already lets through.
+#[derive(Default)]
+struct Guard {
+    /// A catastrophe.
+    refused: Option<&'static str>,
+    /// A written `deny` of a category.
+    deny: Option<Rule>,
+    /// A target that cannot be known before the line runs.
+    unknown: Option<String>,
+    /// The "Always" rules of what is dangerous and not yet allowed.
+    left: Vec<RuleProposal>,
+    /// The rule that let a category through.
+    allowed: Option<i64>,
+}
+
+fn guard(input: &Input<'_>, harmless: bool) -> Result<Guard, Error> {
+    let tool = input.call.name.as_str();
+    let found = match tool {
+        "bash" => danger::classify(
+            input.call.args["command"].as_str().unwrap_or_default(),
+            input.cx,
+        ),
+        "write" | "edit" => {
+            let bound = input.bound.map(Path::to_string_lossy);
+            let sensitive = [path_argument(input.call), bound.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|path| danger::sensitive_file(path, input.cx));
+            danger::Dangers {
+                categories: sensitive
+                    .then_some(danger::Category::SensitiveFiles)
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }
+        }
+        _ => Default::default(),
+    };
+    let mut guard = Guard {
+        refused: found.refused,
+        unknown: found.unknown,
+        ..Guard::default()
+    };
+    let always = |action: &str, resource: &str| RuleProposal {
+        action: action.to_owned(),
+        resource: resource.to_owned(),
+        scope: RuleScope::Global,
+    };
+    for category in found.categories {
+        let name = category.name();
+        let rule = input.store.map_or(Ok(None), |store| {
+            store.matching("danger", name, &input.cx.workspace, input.agent)
+        })?;
+        match rule {
+            Some(rule) if rule.effect == Effect::Allow => guard.allowed = Some(rule.id),
+            Some(rule) if rule.effect == Effect::Deny => guard.deny = Some(rule),
+            _ => guard.left.push(always("danger", name)),
+        }
+    }
+    // A server's tool that may change something is a category of its own.
+    if tool.starts_with("mcp__") && !harmless {
+        guard.left.push(always(tool, "*"));
+    }
+    Ok(guard)
 }
 
 /// Decide one tool call, reading the rules on the calling thread.
@@ -403,6 +492,7 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
         free_read,
         temp_write,
         rules,
+        guard,
         doom,
     } = lookup;
     let mut trace = Trace::default();
@@ -426,7 +516,7 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
     trace.command_matches = rules.matches.clone();
     trace.rule_id = rules.rule.as_ref().map(|rule| rule.id);
     trace.effect = rules.rule.as_ref().map(|rule| rule.effect);
-    if let Some(rule) = rules.deny {
+    if let Some(rule) = rules.deny.or(guard.deny) {
         trace.rule_id = Some(rule.id);
         trace.effect = Some(Effect::Deny);
         let message = format!(
@@ -437,6 +527,17 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
             verdict: Verdict::Deny {
                 rule: Some(rule),
                 message,
+            },
+            trace,
+        };
+    }
+
+    if let Some(what) = guard.refused {
+        trace.floor = Some(format!("catastrophe: {what}"));
+        return Decision {
+            verdict: Verdict::Deny {
+                rule: None,
+                message: format!("refused: {what} is never run"),
             },
             trace,
         };
@@ -464,6 +565,14 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
         Floor::Protected(target) => trace.floor = Some(format!("protected: {target}")),
         Floor::NamesProtected(target) => trace.floor = Some(format!("names protected: {target}")),
         Floor::None => {}
+    }
+    if let Some(target) = &guard.unknown {
+        trace.floor = Some(format!("unresolved: {target}"));
+        return ask(
+            format!("{target} cannot be resolved, so WithNav cannot tell what it names"),
+            Vec::new(),
+            trace,
+        );
     }
 
     if input.control == Control::Asked {
@@ -539,6 +648,58 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
                 );
             }
         }
+    }
+
+    // A guarded call runs unless a rule asks or it is dangerous. A skill is decided as
+    // elsewhere, and so is everything when the rules cannot be opened.
+    if let Control::Guarded { attended, .. } = input.control
+        && input.store.is_some()
+        && input.call.name != "skill"
+    {
+        if rules.result == RuleResult::Ask {
+            let reason = "a permission rule asks for this call";
+            trace.needs = Some(reason.into());
+            return ask(reason.into(), Vec::new(), trace);
+        }
+        // A written allow covers the call, but a shell line, whose danger it cannot foresee.
+        let written = rules.result == RuleResult::Allow && input.call.name != "bash";
+        if written || guard.left.is_empty() {
+            trace.rule_id = trace.rule_id.or(guard.allowed);
+            trace.unconstrained = trace.rule_id.is_none();
+            let by = match trace.rule_id {
+                Some(_) => ApprovedBy::Rule,
+                None => ApprovedBy::Unflagged,
+            };
+            return run(by, trace);
+        }
+        // For the danger alone, the decision model may approve; it never refuses by itself.
+        let clear = floor == Floor::None;
+        if attended && clear {
+            let answer = flows
+                .flow(&FlowQuery {
+                    rule: RuleResult::NoRule,
+                    matched: None,
+                    floor: &floor,
+                    protected_check: None,
+                })
+                .await;
+            trace.flow_verdict = Some(answer.as_str());
+            if answer == FlowAnswer::Allow {
+                return run(ApprovedBy::Flow, trace);
+            }
+        }
+        let names: Vec<&str> = guard
+            .left
+            .iter()
+            .map(|rule| match rule.action.as_str() {
+                "danger" => &rule.resource,
+                _ => &rule.action,
+            })
+            .map(String::as_str)
+            .collect();
+        let reason = format!("this call is dangerous: {}", names.join(", "));
+        trace.needs = Some(reason.clone());
+        return ask(reason, if clear { guard.left } else { Vec::new() }, trace);
     }
 
     // 6. A free read inside the readable roots (`free_read`) runs with no rule and no
@@ -2500,6 +2661,81 @@ mod tests {
             .unwrap();
         let decision = f.decide(Control::Bypass, &bash("ls"));
         assert!(matches!(decision.verdict, Verdict::AskCaptain { .. }));
+    }
+
+    const GUARDED: Control = Control::Guarded {
+        attended: true,
+        harmless: false,
+    };
+
+    #[test]
+    fn a_guarded_call_asks_only_for_what_is_dangerous_and_not_yet_allowed() {
+        let f = fixture();
+        let none = FlowAnswer::ApplyRule;
+        for call in [
+            bash("df -h"),
+            file("write", "notes"),
+            file("write", "../outside/notes"),
+            file("read", "../outside/notes"),
+            fetch("https://docs.rs"),
+            call("task_create", json!({})),
+        ] {
+            let (decision, asked) = f.decide_with(GUARDED, &call, 1, none);
+            assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged), "{call:?}");
+            assert_eq!(asked, 0, "{call:?}");
+        }
+        let both = bash("rm y && systemctl restart x");
+        let (decision, asked) = f.decide_with(GUARDED, &both, 1, none);
+        let named: Vec<_> = proposals(&decision)
+            .into_iter()
+            .map(|r| r.resource)
+            .collect();
+        assert_eq!(
+            (named, asked),
+            (vec!["deletion".into(), "services".into()], 1)
+        );
+        // "Always" of one category leaves the other; no bash rule stands for it.
+        f.add("bash", "*", Effect::Allow);
+        f.add("danger", "deletion", Effect::Allow);
+        let (decision, _) = f.decide_with(GUARDED, &both, 1, none);
+        assert_eq!(proposals(&decision)[0].resource, "services");
+        let (decision, _) = f.decide_with(GUARDED, &bash("rm y"), 1, none);
+        assert_eq!(run_by(&decision), Some(ApprovedBy::Rule));
+        // The decision model may approve a dangerous call, never refuse it.
+        let restart = bash("systemctl restart x");
+        let (decision, _) = f.decide_with(GUARDED, &restart, 1, FlowAnswer::Allow);
+        assert_eq!(run_by(&decision), Some(ApprovedBy::Flow));
+        let (decision, _) = f.decide_with(GUARDED, &restart, 1, FlowAnswer::Deny);
+        assert!(matches!(decision.verdict, Verdict::AskCaptain { .. }));
+        let alone = Control::Guarded {
+            attended: false,
+            harmless: false,
+        };
+        let (decision, asked) = f.decide_with(alone, &restart, 1, FlowAnswer::Allow);
+        assert!(matches!(decision.verdict, Verdict::AskCaptain { .. }));
+        assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn a_guarded_call_keeps_written_rules_and_catastrophes() {
+        let f = fixture();
+        f.add("danger", "deletion", Effect::Allow);
+        f.add("bash", "df *", Effect::Ask);
+        for line in ["df -h", "rm \"$UNKNOWN/f\"", "rm ~/.ssh/id_ed25519"] {
+            let (decision, asked) = f.decide_with(GUARDED, &bash(line), 1, FlowAnswer::Allow);
+            assert!(
+                matches!(&decision.verdict, Verdict::AskCaptain { always, .. } if always.is_empty()),
+                "{line} {decision:?}"
+            );
+            assert_eq!(asked, 0, "{line}");
+        }
+        let (decision, _) = f.decide_with(GUARDED, &bash("rm -rf /"), 1, FlowAnswer::Allow);
+        assert!(matches!(decision.verdict, Verdict::Deny { rule: None, .. }));
+        // A written deny holds for a read inside the folder.
+        let notes = f.cx.workspace.join("notes");
+        f.add("read", &literal(&notes.to_string_lossy()), Effect::Deny);
+        let (decision, _) = f.decide_with(GUARDED, &file("read", "notes"), 1, FlowAnswer::Allow);
+        assert!(matches!(decision.verdict, Verdict::Deny { .. }));
     }
 
     #[test]

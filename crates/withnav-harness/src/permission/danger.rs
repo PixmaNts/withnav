@@ -34,11 +34,31 @@ pub enum Category {
     Database,
 }
 
+impl Category {
+    /// The resource of the `danger` rule that lets the category through.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Deletion => "deletion",
+            Self::Disks => "disks",
+            Self::Services => "services",
+            Self::Containers => "containers",
+            Self::GitHistory => "git_history",
+            Self::System => "system",
+            Self::Permissions => "permissions",
+            Self::DataOut => "data_out",
+            Self::SensitiveFiles => "sensitive_files",
+            Self::Database => "database",
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Dangers {
     /// A catastrophe, refused whatever was allowed before; says what was recognised.
     pub refused: Option<&'static str>,
     pub categories: BTreeSet<Category>,
+    /// A deleted or written target that is only named once the line runs.
+    pub unknown: Option<String>,
 }
 
 const RECURSIVE_DELETION: &str = "a recursive deletion of /, the home or a system folder";
@@ -58,6 +78,7 @@ pub fn classify(line: &str, cx: &FloorContext) -> Dangers {
     let mut scan = Scan {
         cx,
         found: Dangers::default(),
+        searched: false,
     };
     scan.line(line, 0, "");
     scan.found
@@ -216,6 +237,8 @@ fn after_options<'a, 'w>(program: &str, args: &'a [&'w str]) -> &'a [&'w str] {
 struct Scan<'a> {
     cx: &'a FloorContext,
     found: Dangers,
+    /// A part of the line is searched as text: there a variable names no unknown target.
+    searched: bool,
 }
 
 /// Whether `text` names a program that downloads.
@@ -270,6 +293,7 @@ impl Scan<'_> {
 
     /// A line the grammar cannot read: every word may start a command.
     fn text(&mut self, line: &str, depth: usize) {
+        let outer = std::mem::replace(&mut self.searched, true);
         if fork_bomb(line) {
             self.found.refused = Some("a fork bomb");
         }
@@ -278,6 +302,7 @@ impl Scan<'_> {
         if line.contains("<<") || line.contains('#') {
             self.words_of(&line.replace(['\'', '"'], " "), depth);
         }
+        self.searched = outer;
     }
 
     fn words_of(&mut self, text: &str, depth: usize) {
@@ -306,7 +331,18 @@ impl Scan<'_> {
         }
     }
 
+    fn named(&mut self, target: &str) {
+        let rest = ["$HOME", "${HOME}"]
+            .iter()
+            .find_map(|name| target.strip_prefix(name))
+            .unwrap_or(target);
+        if !self.searched && rest.contains(['$', '`']) {
+            self.found.unknown = Some(target.to_owned());
+        }
+    }
+
     fn written(&mut self, path: &str) {
+        self.named(path);
         if disk(&absolute(path, self.cx)) {
             self.found.refused = Some(RAW_WRITE);
         } else if sensitive_file(path, self.cx) {
@@ -367,8 +403,10 @@ impl Scan<'_> {
                 None
             }
             "rm" => {
-                if short(args, 'r') || short(args, 'R') || has(args, "--recursive") {
-                    for target in positionals(args, "") {
+                let recursive = short(args, 'r') || short(args, 'R') || has(args, "--recursive");
+                for target in positionals(args, "") {
+                    self.named(target);
+                    if recursive {
                         self.deleted_recursively(target);
                     }
                 }
@@ -376,13 +414,19 @@ impl Scan<'_> {
             }
             "shred" | "truncate" => {
                 for target in positionals(args, "") {
+                    self.named(target);
                     if disk(&absolute(target, self.cx)) {
                         self.found.refused = Some(RAW_WRITE);
                     }
                 }
                 Some(Category::Deletion)
             }
-            "rmdir" | "unlink" => Some(Category::Deletion),
+            "rmdir" | "unlink" => {
+                for target in positionals(args, "") {
+                    self.named(target);
+                }
+                Some(Category::Deletion)
+            }
             "find" => return self.find(args, depth, input),
             "dd" => args.iter().find_map(|arg| {
                 let target = arg.strip_prefix("of=")?;
@@ -560,6 +604,9 @@ impl Scan<'_> {
                 .iter()
                 .take_while(|arg| !arg.starts_with(['-', '(', '!']))
                 .count();
+            for start in &args[..starts] {
+                self.named(start);
+            }
             // Narrowed by a test, a start folder is not what goes.
             if args[starts..] == ["-delete"] {
                 for start in &args[..starts] {
@@ -881,6 +928,28 @@ mod tests {
             ("for x in a; do : # l'eau\nrm $x; done", &[Deletion]),
             ("if true; then echo x >| /etc/a; fi", &[SensitiveFiles]),
         ]);
+    }
+
+    #[test]
+    fn a_target_named_only_at_run_time_is_unknown() {
+        for line in [
+            "rm \"$INCONNU/f\"",
+            "rm -rf $(cat list)",
+            "echo x > $LOG",
+            "cp a \"$dir\"",
+            "bash -c 'rmdir $d'",
+            "find $dir -delete",
+        ] {
+            assert!(classify(line, &cx()).unknown.is_some(), "{line}");
+        }
+        for line in [
+            "rm \"$HOME/notes\"",
+            "echo $USER",
+            "cat \"$f\"",
+            "for f in *; do rm \"$f\"; done",
+        ] {
+            assert_eq!(classify(line, &cx()).unknown, None, "{line}");
+        }
     }
 
     #[test]

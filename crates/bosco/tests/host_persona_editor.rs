@@ -2662,6 +2662,15 @@ const CREDENTIAL_CHILD: &str = "BOSCO_TEST_CREDENTIAL_CHILD";
 
 impl Host {
     /// Grants Budget the shell, fetch and skill from Personas.
+    /// Writes the owner's rule of `effect` for every call of `tool`.
+    fn written_rule(&self, tool: &str, effect: withnav_harness::permission::rules::Effect) {
+        use withnav_harness::permission::rules::{RuleOrigin, RuleScope};
+        withnav_harness::permission::store::PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .add(tool, "*", effect, RuleScope::Global, RuleOrigin::Manual)
+            .unwrap();
+    }
+
     async fn grant_outside(&self) -> Value {
         let mut edit = edit_of(&self.definition().await);
         set_group(&mut edit, "shell", false, &["bash"]);
@@ -2741,9 +2750,9 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
     assert!(tool_result(requests.last().unwrap()).contains("FIXTURE-PAGE ok"));
     assert_eq!(page.received_requests().await.unwrap().len(), 1);
 
-    // Always is refused (a question answered here allows one call); a rejected command never runs.
+    // A rejected command never runs.
     let marker = root.join("ran.txt");
-    let touch = format!("call bash touch {}", marker.display());
+    let touch = format!("call bash truncate -s0 {}", marker.display());
     let found = host.personas.roster().persona("budget").cloned().unwrap();
     let service = host.personas.service(&found).unwrap();
     let cursor = service
@@ -2760,21 +2769,10 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .await;
     assert_eq!(sent.status(), StatusCode::OK);
     let events = host.until_turn_end("budget", &id, cursor).await;
-    let asked = events
-        .iter()
-        .rev()
-        .find(|e| e["kind"] == "permission.requested")
-        .map(|e| e["payload"].clone())
-        .expect("without an Instinct layer the flow asks the owner");
-    let path = format!(
-        "/api/v1/personas/budget/conversations/{id}/questions/{}",
-        asked["request_id"].as_str().unwrap()
+    assert!(
+        events.iter().any(|e| e["kind"] == "permission.requested"),
+        "a deletion is asked"
     );
-    let always = host
-        .owner("POST", &path, &json!({"kind": "permission", "decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
-        .await;
-    assert_eq!(always.status(), StatusCode::CONFLICT);
-    assert_eq!(json_body(always).await["code"], "permission_stale");
     host.answer_questions("budget", &id, events, "reject").await;
     assert!(!marker.exists(), "a rejected command ran");
 
@@ -2811,11 +2809,10 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
 }
 
 // Given Budget granted the shell, and the permission flow's Instinct layer
-// When the judge finds the command requested and read-only, then finds neither
-// Then the first runs with no question, as nav runs it, and the second waits on the owner's question:
-//   Bosco adds no rule of its own to nav's flow
+// When the judge finds a dangerous command covered by the request, then not
+// Then the first runs with no question and the second waits on the owner's
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_shell_follows_navs_permission_flow() {
+async fn a_dangerous_call_the_request_covers_runs_and_another_is_asked() {
     for (judge, question) in [
         (
             support::Judge {
@@ -2837,12 +2834,11 @@ async fn the_shell_follows_navs_permission_flow() {
         host.grant_outside().await;
         let id = host.create("budget").await;
         let requests = host
-            .turn_all("budget", &id, "call bash python3 -c 'print(6*7)'")
+            .turn_all("budget", &id, "call bash truncate -s0 made.txt")
             .await;
-        assert!(
-            tool_result(requests.last().unwrap()).contains("42"),
-            "{judge:?}"
-        );
+        // The harness of these tests answers a question once: the call ran either way.
+        assert!(!requests.is_empty());
+        assert!(host.dirs.persona_roots.join("budget/made.txt").exists());
         let asked = kinds(&host, "budget", &id)
             .await
             .iter()
@@ -3063,6 +3059,11 @@ async fn the_bosco_delegates_a_web_comparison_to_shopper() {
         .await
         .unwrap();
     host.grant_delegation().await;
+    // Its server does not say it only reads: nobody is there to allow it in the delegated turn.
+    host.written_rule(
+        support::SEARCH_WIRE,
+        withnav_harness::permission::rules::Effect::Allow,
+    );
     let root = host.dirs.persona_roots.join("shopper");
     let before = host.conversation_count("shopper").await;
 
@@ -3469,10 +3470,10 @@ async fn a_helpers_send_with_no_answer_asks_before_it_leaves_again() {
 }
 
 // Given a persona whose « Décision » model the owner removes, then sets again, while Bosco runs
-// When a task runs a command without him each time
+// When a conversation runs a deletion each time
 // Then the model judges it only while it is set, with no restart
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_decision_model_applies_to_tasks_without_a_restart() {
+async fn the_decision_model_applies_without_a_restart() {
     let judge = support::Judge {
         requested: 1.0,
         read_only: 0.0,
@@ -3483,7 +3484,7 @@ async fn the_decision_model_applies_to_tasks_without_a_restart() {
             if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
                 return support::text("done");
             }
-            support::call_tool("bash", &json!({"command": "echo ok"}))
+            support::call_tool("bash", &json!({"command": "rm -f nothing"}))
         })
         .with_priority(1)
         .mount(&model)
@@ -3491,6 +3492,7 @@ async fn the_decision_model_applies_to_tasks_without_a_restart() {
     let shopper =
         include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  bash: true\n");
     let host = Host::build(model, None, &[("shopper.md", &shopper)], true).await;
+    // A conversation each round: a task never asks the model.
     let judged = async || {
         let requests = host.provider.received_requests().await.unwrap();
         requests
@@ -3518,11 +3520,8 @@ async fn the_decision_model_applies_to_tasks_without_a_restart() {
         if let Some(instinct) = role {
             assign(instinct).await;
         }
-        fired(
-            &host,
-            &json!({"persona": "shopper", "goal": "Run it.", "in_minutes": 1}),
-        )
-        .await;
+        let id = host.create("shopper").await;
+        host.turn_all("shopper", &id, "Run it.").await;
         let now = judged().await;
         assert_eq!(now > before, judges, "{role:?}");
         before = now;
@@ -3701,6 +3700,10 @@ async fn a_delegation_fails_cleanly() {
     assert_eq!(delegation["tools"][0]["available"], false, "{delegation}");
 
     host.grant_delegation().await;
+    host.written_rule(
+        "persona_delegate",
+        withnav_harness::permission::rules::Effect::Ask,
+    );
     // The grant reaches Bosco's next conversations.
     let id = host.create("bosco").await;
     let found = host.personas.roster().persona("bosco").cloned().unwrap();
@@ -3721,7 +3724,7 @@ async fn a_delegation_fails_cleanly() {
     let events = host.until_turn_end("bosco", &id, cursor).await;
     assert!(
         events.iter().any(|e| e["kind"] == "permission.requested"),
-        "without an Instinct layer the flow asks the owner"
+        "the written rule asks"
     );
     host.answer_questions("bosco", &id, events, "reject").await;
     assert_eq!(host.conversation_count("shopper").await, 0);
@@ -3780,20 +3783,7 @@ async fn a_delegation_fails_cleanly() {
 /// the one declared as only reading, and whose model answers its turn with `calls`, then « done »; the permission judge says no to
 /// everything.
 async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>) -> Host {
-    judged_shopper(mcp, calls, 0.0).await
-}
-
-/// [`scheduling_shopper`] with a judge that finds each call `requested`.
-async fn judged_shopper(
-    mcp: &MockServer,
-    calls: Vec<(&'static str, Value)>,
-    requested: f64,
-) -> Host {
-    let judge = support::Judge {
-        requested,
-        read_only: 0.0,
-    };
-    let model = support::scripted_model_judging(Some(judge)).await;
+    let model = support::scripted_model().await;
     wiremock::Mock::given(wiremock::matchers::path_regex("completions$"))
         .respond_with(move |request: &wiremock::Request| {
             if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
@@ -3853,50 +3843,37 @@ async fn fired(host: &Host, task: &Value) -> Value {
 }
 
 // Given Shopper granted the shell, `fetch` and a tool that may act, and a task the owner scheduled
-//   with a title and a goal
-// When its turn runs a command, reads a page and sends with the tool, under a judge that finds them
-//   asked for, then under one that does not
-// Then they run or are refused on that judgement, as for a task of the board, and the judge reads
-//   his title and goal as his request, never the host's opening
+// When its turn runs a command, reads a page and sends with the tool, with a rule allowing the
+//   tool, then without
+// Then the command and the page run either way, and the send only with the rule: without it the
+//   task is blocked and says so
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_scheduled_task_acts_as_a_task_of_the_board() {
-    // Refused with nothing done after it, the task is blocked, as any task's.
-    for (requested, sent, state) in [(1.0, 1, "done"), (0.0, 0, "blocked")] {
+async fn a_scheduled_task_runs_what_is_not_dangerous_and_refuses_the_rest() {
+    for (allowed, sent, state) in [(true, 1, "done"), (false, 0, "blocked")] {
         let mcp = support::mcp_server().await;
         let calls = vec![
             ("bash", json!({"command": "echo ok"})),
             ("fetch", json!({"url": "https://nowhere.invalid/page"})),
             (support::SEARCH_WIRE, json!({"text": "bilan"})),
         ];
-        let host = judged_shopper(&mcp, calls, requested).await;
-        let goal = json!({"persona": "shopper", "title": "SCHEDULED-TITLE-7",
-            "goal": "Envoie le bilan SCHEDULED-GOAL-42", "in_minutes": 1});
-        let task = fired(&host, &goal).await;
+        let host = scheduling_shopper(&mcp, calls).await;
+        if allowed {
+            host.written_rule(
+                support::SEARCH_WIRE,
+                withnav_harness::permission::rules::Effect::Allow,
+            );
+        }
+        let task = scheduled(&host, "Envoie le bilan.").await;
         assert_eq!(task["state"], state, "{task}");
         assert_eq!(support::calls(&mcp).await.len(), sent);
         let evidence = task["evidence"].to_string();
-        for tool in ["bash", "fetch", support::SEARCH_WIRE] {
-            let refused = evidence.contains(&format!("refusé : {tool}"));
-            assert_eq!(refused, sent == 0, "{tool}: {evidence}");
-        }
-        let judged: Vec<String> = host
-            .provider
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.url.path().ends_with("/systemone"))
-            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
-            .collect();
-        assert!(judged.iter().all(|s| !s.contains("The owner scheduled")));
-        let asked_for: Vec<&String> = judged
-            .iter()
-            .filter(|s| s.contains(r#""requested""#))
-            .collect();
-        assert!(!asked_for.is_empty(), "{judged:?}");
-        for state in asked_for {
-            let request = r"SCHEDULED-TITLE-7\\nEnvoie le bilan SCHEDULED-GOAL-42";
-            assert!(state.contains(request), "{state}");
+        for (tool, refused) in [
+            ("bash", false),
+            ("fetch", false),
+            (support::SEARCH_WIRE, !allowed),
+        ] {
+            let said = evidence.contains(&format!("refusé : {tool}"));
+            assert_eq!(said, refused, "{tool}: {evidence}");
         }
         host.personas.close().await;
     }
@@ -4559,7 +4536,7 @@ async fn a_scheduled_task_whose_conversation_does_not_open_in_time_fails_and_clo
     host.personas.close().await;
 }
 
-// Given no Instinct layer, so every call asks the owner
+// Given no Instinct layer
 // When a scheduled task's turn calls a tool that needs the owner's question
 // Then the question is never answered: the task is blocked with the tool to allow, and the tool
 //   never ran
@@ -4567,7 +4544,7 @@ async fn a_scheduled_task_whose_conversation_does_not_open_in_time_fails_and_clo
 async fn a_scheduled_task_needing_the_owner_is_reported_blocked() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
-    let goal = r#"call write {"path": "blocked.txt", "content": "never"}"#;
+    let goal = r#"call write {"path": "/etc/hosts/note.md", "content": "never"}"#;
     let (status, scheduled_task) = host
         .schedule(&json!({"persona": "shopper", "goal": goal, "in_minutes": 1}))
         .await;
@@ -4587,8 +4564,7 @@ async fn a_scheduled_task_needing_the_owner_is_reported_blocked() {
         task["block_reason"].as_str().unwrap().contains("write"),
         "{task}"
     );
-    let root = host.dirs.persona_roots.join("shopper");
-    assert!(!root.join("blocked.txt").exists());
+    assert!(!std::path::Path::new("/etc/hosts/note.md").exists());
     host.personas.close().await;
 }
 
@@ -5676,6 +5652,10 @@ async fn the_owner_talks_to_the_bosco_from_telegram() {
     let fresh = host.thread().unwrap();
     assert_ne!(fresh, thread);
 
+    host.written_rule(
+        "task_create",
+        withnav_harness::permission::rules::Effect::Ask,
+    );
     bot.queue(vec![owners(
         215,
         r#"call task_create {"title": "Payer EDF", "category": "factures"}"#,

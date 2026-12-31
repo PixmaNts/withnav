@@ -90,6 +90,15 @@ pub enum GatePoint {
     SaveRule,
 }
 
+/// What a host that lets every call run but the dangerous ones says about one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Guarded {
+    /// Someone is there to answer a question.
+    pub attended: bool,
+    /// The tool is the host's own, not a server's whose calls may change something.
+    pub own_tool: bool,
+}
+
 /// What a [`ToolGate`] is asked about. The session and agent come from the harness, never from
 /// the model's arguments.
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +134,10 @@ pub enum GateVerdict {
 pub enum RefusedBy {
     /// A rule the Captain wrote, as `action resource`.
     Rule(String),
+    /// A catastrophe, never run; says what was recognised.
+    Catastrophe(String),
+    /// A call that needs the owner's answer, and why.
+    Needs(String),
     /// The fixed floor: a credential.
     Credential,
     /// The fixed floor: a path that cannot be resolved, or the product's own files.
@@ -170,6 +183,12 @@ pub struct Refusal {
 /// one gate instance answers for a whole conversation tree. An implementation fails closed: an
 /// error, an unknown session or an unavailable source is a [`GateVerdict::Refuse`].
 pub trait ToolGate: Send + Sync + std::fmt::Debug {
+    /// Whether the decision lets `session`'s calls of `tool` run unless they are dangerous or a
+    /// written rule says otherwise; `None`, the default, decides every call as WithNav does.
+    fn guards(&self, _session: &str, _tool: &str) -> Option<Guarded> {
+        None
+    }
+
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
 
     /// The text the model reads for a call the permission decision did not let run. For a

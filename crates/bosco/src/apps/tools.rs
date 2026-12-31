@@ -12,8 +12,6 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
-use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
-use withnav_harness::permission::store;
 use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use super::call::Done;
@@ -24,7 +22,6 @@ use super::trial::Ask;
 use super::triggers::Seen;
 use super::{Apps, Pressed, Running, real};
 use crate::persona_host::PersonaHost;
-use crate::personas::Persona;
 
 pub(crate) const SOURCES: &str = "app_sources";
 pub(crate) const LOOK: &str = "app_look";
@@ -40,28 +37,6 @@ pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, U
 /// The one that needs the owner's answer each time: it lets the trials of a draft reach further,
 /// with his data. The others only read, or write a draft nobody runs.
 pub const OWNER_ASKED: [&str; 1] = [ALLOW];
-
-/// Lets Bosco look outside, write, try and propose the drafts of apps and use the ones in
-/// service without a question at each call (ten questions hid the one decision that counts, trial of
-/// 2026-12-23). These run programs or read outside, unlike the tools that ask nothing
-/// ([`Approval::Unasked`]): each is an ordinary permission rule, seen and withdrawn in
-/// Administration › Droits, under a written `deny`; one the owner withdrew is not written again.
-/// [`ALLOW`] has none: he answers it each time.
-pub(crate) fn allow_work(data_dir: &std::path::Path) -> Result<(), store::Error> {
-    let store = store::PermissionStore::open(data_dir)?;
-    let known = store.list(&RuleFilter {
-        include_revoked: true,
-        scope: None,
-    })?;
-    let bosco = RuleScope::Agent(Persona::Bosco.id().to_owned());
-    for tool in [LOOK, WRITE, TRY, PROPOSE, USE] {
-        if known.iter().any(|rule| rule.action == tool) {
-            continue;
-        }
-        store.add(tool, "*", Effect::Allow, bosco.clone(), RuleOrigin::Manual)?;
-    }
-    Ok(())
-}
 
 pub(crate) fn install(apps: &Arc<Apps>, conversation: &str, actor: &mut AgentActor) {
     for name in TOOLS {

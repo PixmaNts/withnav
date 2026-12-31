@@ -67,8 +67,6 @@ async fn work(
         update(10, OWNER_ID, OWNER_ID, "private", text),
     )
     .await;
-    let delegation = question(&bot).await;
-    say(&bot, &channel, delegation.press(11, "o")).await;
     (bot, host, channel)
 }
 

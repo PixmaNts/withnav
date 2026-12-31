@@ -166,8 +166,6 @@ impl PersonaHost {
         engine.set_personas(roster.personas().map(Persona::id));
         crate::dirs::create_private(&dirs.data_dir.join("personas"))?;
         install_skills(dirs, &roster, &roots)?;
-        crate::apps::allow_work(&dirs.data_dir)
-            .map_err(|e| HostError::Skills(format!("the rules of Bosco's own tools: {e}")))?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             engine: engine.clone(),

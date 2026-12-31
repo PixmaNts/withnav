@@ -74,11 +74,13 @@ In a system flake, add this repository as an input and apply `overlays.default`.
 
 ## From source
 
-You need Rust 1.98 or later, and Node.js 18 or later for the extension.
+You need Rust 1.98 or later, and Node.js 22 or later for the extension, whose side panel is built from
+`webui/`.
 
 ```sh
 cargo build --release --bins
 install -m755 target/release/nav ~/.local/bin/
+(cd webui && npm ci)
 (cd vscode-withnav && npm ci && npm run package)
 code --install-extension vscode-withnav/withnav-*.vsix
 ```

@@ -95,7 +95,7 @@ diagnostics and user feedback, and hosts the Cognition chat view.
   the [Windows install notes](https://withnav.dev/docs/install.html#native-windows-x64).
 - The "WithNav" output channel starts with the line `Using nav binary (...)`: setting, bundled or
   path.
-- Node.js 18+ to build.
+- Node.js 22+ to build.
 
 ## Build and package
 

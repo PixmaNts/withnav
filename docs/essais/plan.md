@@ -5,7 +5,7 @@ questions ont leur réponse).
 
 ## Environnements
 
-Tout se joue dans une VM d'essai (`./run.sh` dans tmux, VNC 5961),
+Tout se joue dans une VM d'essai,
 jamais sur le poste du propriétaire, même sur écran virtuel. Elle est éteinte après l'essai. Modèle
 factice, aucune vraie clé, aucun appel payant. nav web s'y ouvre dans Chromium (`nav web --no-open`).
 

@@ -348,7 +348,16 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
     if input.control == Control::Listed && input.store.is_none() {
         return Err(Error::Invalid("the rule table cannot be opened".into()));
     }
-    let floor = floor::check(input.call, input.commands, input.cx);
+    let floor = match input.control {
+        Control::Guarded { .. } => {
+            let cx = FloorContext {
+                skip_empty_words: true,
+                ..input.cx.clone()
+            };
+            floor::check(input.call, input.commands, &cx)
+        }
+        _ => floor::check(input.call, input.commands, input.cx),
+    };
     let free_read = input.store.is_some() && floor == Floor::None && reads_inside_roots(input);
     let temp_write = input.store.is_some() && floor == Floor::None && writes_inside_temp(input);
     // A guarded host reads the written rules for a read inside the roots too.
@@ -1223,6 +1232,7 @@ mod tests {
             config_dir: Some(root.join("config")),
             data_dir: Some(root.join("data")),
             home: Some(root.join("home")),
+            ..FloorContext::default()
         };
         Fixture { dir, store, cx }
     }
@@ -2703,6 +2713,25 @@ mod tests {
         let (decision, asked) = f.decide_with(alone, &restart, 1, FlowAnswer::Allow);
         assert!(matches!(decision.verdict, Verdict::AskCaptain { .. }));
         assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn an_empty_string_in_a_line_that_cannot_be_read_asks_nothing_of_a_guarded_call() {
+        let f = fixture();
+        for line in [
+            "python3 <<EOF\nprint('')\nEOF",
+            "if [ \"$x\" = \"\" ]; then echo a; fi",
+        ] {
+            let (decision, _) = f.decide_with(GUARDED, &bash(line), 1, FlowAnswer::ApplyRule);
+            assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged), "{line}");
+            // `nav` keeps asking about a word it cannot resolve.
+            let normal = f.decide(Control::Normal, &bash(line));
+            assert_eq!(
+                normal.trace.floor.as_deref(),
+                Some("unresolved: "),
+                "{line}"
+            );
+        }
     }
 
     #[test]

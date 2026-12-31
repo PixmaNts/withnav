@@ -289,6 +289,7 @@ pub(super) fn floor_context(actor: &AgentActor) -> FloorContext {
         config_dir: actor.permission_dirs.config.clone(),
         data_dir: actor.permission_dirs.data.clone(),
         home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        ..FloorContext::default()
     }
 }
 

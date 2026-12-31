@@ -95,6 +95,9 @@ pub struct FloorContext {
     /// Holds `withnav.db` and its write-ahead files.
     pub data_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
+    /// An empty string in a shell line names no file. Set for a guarded call, where asking
+    /// about it would refuse a task over a heredoc; `nav` keeps asking.
+    pub skip_empty_words: bool,
 }
 
 /// The system temporary directories: `std::env::temp_dir()` and, on Unix, `/tmp`.
@@ -696,9 +699,12 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     #[cfg(windows)]
     let command = &normalized;
     #[cfg(windows)]
-    let all = command.words.clone();
+    let mut all = command.words.clone();
     #[cfg(unix)]
-    let all = source_words(command);
+    let mut all = source_words(command);
+    if cx.skip_empty_words {
+        all.retain(|word| !word.is_empty());
+    }
     let (program, rest, operands) = operands(command, &all);
     let program = program.as_deref().map(basename);
     // Every literal file the command names or writes, found before any check
@@ -1288,6 +1294,7 @@ mod tests {
             config_dir: Some(root.join("config")),
             data_dir: Some(root.join("data")),
             home: Some(root.join("home")),
+            ..FloorContext::default()
         };
         Fixture { _dir: dir, cx }
     }

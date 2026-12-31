@@ -70,9 +70,16 @@ that is not declared, or a duplicate key is rejected.
 All clients share one server. A client refuses to join a server of another WithNav version, or one
 started with another configuration folder or `models.json`. The message names what differs:
 `server protocol mismatch`, `server build mismatch`, `server config dir mismatch` or
-`server models path mismatch`. Close the editors and terminals that use WithNav (an open editor
-starts the server again), run `nav serve stop`, then start your client. `nav serve status` shows the
-running server's version. If a turn is still running, `stop` waits for it; `--force` stops it too.
+`server models path mismatch`.
+
+After an update, the VS Code extension stops the server of an older version itself when the window
+starts. It leaves it running, and says so, while a turn runs or waits for an authorisation there, and
+when the server is another build of the same version or a newer one.
+
+To do it by hand: close the editors and terminals that use WithNav (an open editor starts the server
+again), run `nav serve stop`, then start your client. `nav serve status` shows the running server's
+version. `stop` refuses while a turn runs or waits for an authorisation; `--force` stops it too, and
+the request waiting for your answer is lost.
 
 ### `default_agent '<name>' is unknown` or `has no usable model`
 

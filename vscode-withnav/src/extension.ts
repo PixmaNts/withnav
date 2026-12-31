@@ -172,12 +172,8 @@ function resolveServer(): ServerChoice {
 
 async function replaceOldServer(nav: string): Promise<void> {
   const run = async (args: string[]) => (await promisify(execFile)(nav, args, { timeout: 15_000 })).stdout;
-  const stuck = await stopOldServer(run);
-  if (stuck) {
-    void vscode.window.showWarningMessage(
-      `WithNav: the server of nav ${stuck} is still working. Reload the window once it has finished, or stop it now with "${nav}" serve stop --force`,
-    );
-  }
+  const stays = await stopOldServer(run, nav);
+  if (stays) void vscode.window.showWarningMessage(`WithNav: ${stays}`);
 }
 
 async function startClient(): Promise<void> {

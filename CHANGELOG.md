@@ -40,7 +40,9 @@ requests land in `develop`.
 - nav web and VS Code: « Bypass off: the session was reopened » is said only when the bypass was on,
   no longer at each reload.
 - **nav, VS Code**: after an update, the server of the previous version is replaced when the window
-  starts, unless a turn is running there: it then says how to stop it.
+  starts, unless a turn runs or waits for an authorisation there: it then says how to stop it.
+- **nav**: `nav serve stop` refuses while a turn waits for an authorisation, which stopping would
+  lose.
 - **Bosco**: a tool call that may have acted and whose answer was lost (a delay, a cut connection, an
   error) is no longer made again without you. The persona reads that it may have been done; if it makes
   the same call again in that conversation, Bosco asks you, even under « Toujours autoriser ». A call a helper

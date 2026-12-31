@@ -421,18 +421,32 @@ pub fn check(call: &ToolCall, commands: &[ShellCommand], cx: &FloorContext) -> F
         "write" | "edit" => native(call, cx, true),
         "bash" => {
             // With a host's folders to keep, a `cd` is followed: in `cd there && sed -i … file`
-            // nothing else names them.
-            let mut here = Cow::Borrowed(cx);
+            // nothing else names them. The split line does not say which `cd` is a subshell's,
+            // so a folder one went to is kept beside those before, never in their place.
+            let mut folders = vec![Cow::Borrowed(cx)];
             commands
                 .iter()
-                .map(|command| {
-                    let floor = bash(command, &here);
-                    if cx.host.is_some()
-                        && let Some(folder) = entered(command, &here)
-                    {
-                        here.to_mut().workspace = folder;
+                .flat_map(|command| {
+                    let floors: Vec<Floor> =
+                        folders.iter().map(|here| bash(command, here)).collect();
+                    if cx.host.is_some() {
+                        let entered: Vec<PathBuf> = folders
+                            .iter()
+                            .filter_map(|here| entered(command, here))
+                            .collect();
+                        for workspace in entered {
+                            // Bounded: each relative `cd` could otherwise double them.
+                            if folders.len() < 16
+                                && folders.iter().all(|here| here.workspace != workspace)
+                            {
+                                folders.push(Cow::Owned(FloorContext {
+                                    workspace,
+                                    ..cx.clone()
+                                }));
+                            }
+                        }
                     }
-                    floor
+                    floors
                 })
                 .min_by_key(|floor| match floor {
                     Floor::Credential(_) => 0,
@@ -777,11 +791,17 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
         .redirections
         .iter()
         .map(|redirection| redirection.target.as_str());
+    // `dd` names its files as `if=` and `of=`, behind `sudo` or in a loop too.
+    let dd = all.iter().filter_map(|word| {
+        word.strip_prefix("if=")
+            .or_else(|| word.strip_prefix("of="))
+    });
     if let Some(word) = operands
         .iter()
         .map(String::as_str)
         .chain(redirected)
         .chain(outputs.iter().copied())
+        .chain(dd)
         .find(|word| names_credential(word, cx))
     {
         return Floor::Credential(word.to_owned());

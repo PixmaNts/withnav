@@ -2751,6 +2751,8 @@ mod tests {
             format!("tee {at}/persona-mcp.json"),
             format!("sqlite3 {at}/engine.db 'UPDATE t SET a=1 WHERE id=1'"),
             format!("cd {at} && sed -i s/a/b/ models.json"),
+            // The `cd` of a subshell, which the split line does not tell from another.
+            format!("cd {at} && (cd /tmp); sed -i s/a/b/ settings.json"),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::Allow);
             assert!(
@@ -2769,6 +2771,25 @@ mod tests {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::ApplyRule);
             assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged), "{line}");
         }
+    }
+
+    #[test]
+    fn dd_asks_for_a_secret_it_reads_or_writes_and_for_no_ordinary_file() {
+        let f = fixture();
+        for line in [
+            "dd if=.env of=copie",
+            "sudo dd of=.env if=notes",
+            "for x in a; do dd if=.env of=copie; done",
+        ] {
+            let (decision, _) = f.decide_with(GUARDED, &bash(line), 1, FlowAnswer::Allow);
+            assert!(
+                matches!(&decision.verdict, Verdict::AskCaptain { always, .. } if always.is_empty()),
+                "{line} {decision:?}"
+            );
+        }
+        let ordinary = bash("dd if=notes of=copie bs=1M");
+        let (decision, _) = f.decide_with(GUARDED, &ordinary, 1, FlowAnswer::ApplyRule);
+        assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged));
     }
 
     #[test]

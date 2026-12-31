@@ -5,10 +5,7 @@ import * as vscode from "vscode";
 import { settingsHtml } from "./settingsHtml";
 import { SettingsHost } from "./settingsHost";
 import { parseSettingsMessage, type HostToSettings } from "./settingsProtocol";
-
-export interface SettingsConnection {
-  settingsRequest(path: string, init?: RequestInit, signal?: AbortSignal): Promise<Response>;
-}
+import type { Server } from "./server";
 
 /** The `.md` defining an agent: the last directory wins, as the server loads user then project agents. */
 export function findAgentDefinition(dirs: string[], id: string): string | undefined {
@@ -21,7 +18,7 @@ export function findAgentDefinition(dirs: string[], id: string): string | undefi
 }
 
 /** "WithNav: Open Settings": one editor tab, revealed when it is already open. */
-export function registerSettingsView(context: vscode.ExtensionContext, backend: SettingsConnection): vscode.Disposable {
+export function registerSettingsView(context: vscode.ExtensionContext, server: Pick<Server, "ready" | "request">): vscode.Disposable {
   let panel: vscode.WebviewPanel | undefined;
   const command = vscode.commands.registerCommand("withnav.openSettings", () => {
     if (panel) {
@@ -42,7 +39,13 @@ export function registerSettingsView(context: vscode.ExtensionContext, backend: 
 
     const pending = new AbortController();
     const host = new SettingsHost(
-      { request: (p, init) => backend.settingsRequest(p, init, pending.signal) },
+      {
+        request: async (p, init) => {
+          // The 15 s of a settings request start once nav is there: waiting for it has its own delay.
+          await server.ready(pending.signal);
+          return server.request(p, { ...init, headers: { "content-type": "application/json" } }, AbortSignal.any([pending.signal, AbortSignal.timeout(15_000)]));
+        },
+      },
       (message: HostToSettings) => void webview.postMessage(message),
       {
         workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,

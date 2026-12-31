@@ -36,7 +36,6 @@ mod rights;
 mod runs;
 mod scheduled_tasks;
 mod serving;
-mod source;
 mod tasks;
 mod test_cases;
 mod workflow_models;

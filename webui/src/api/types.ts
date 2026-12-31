@@ -216,6 +216,8 @@ export interface ContextSnapshot {
   incarnation?: string;
   revision: number;
   breakdown: Record<string, number>;
+  output_reserve?: number;
+  margin?: number;
   last_usage?: { prompt_tokens: number; completion_tokens: number } | null;
 }
 

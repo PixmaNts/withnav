@@ -167,8 +167,8 @@ fn if_match(headers: &HeaderMap) -> Result<u64, Refusal> {
         .ok_or_else(|| problem::malformed().into())
 }
 
-/// The Owner class never admits the bearer; said again on the routes that carry the owner's words
-/// or folders, so those are only ever reached behind that guard.
+/// Said again on the routes that carry the owner's words or folders, so those are only ever
+/// reached behind the Owner guard.
 pub(super) struct ByOwner;
 
 impl<S: Send + Sync> FromRequestParts<S> for ByOwner {

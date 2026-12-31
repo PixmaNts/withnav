@@ -23,7 +23,6 @@ mod logs;
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const BEARER: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BOT_TOKEN: &str = "123456:fake-bot-token-never-shown";
 const STATE: &str = "/api/v1/admin/telegram";
@@ -120,7 +119,7 @@ impl Host {
         let runtime = TelegramRuntime::new(start.outer, start.api.map(Into::into), start.running)
             .with_start_problem(start.failure);
         let runtime = std::sync::Arc::new(runtime);
-        let state = HostState::new(engine.clone(), browser_db.clone(), BEARER.into(), &config)
+        let state = HostState::new(engine.clone(), browser_db.clone(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas))
             .with_bosco_dirs(&dirs)
@@ -221,28 +220,6 @@ fn channel() -> Value {
 
 fn code(body: &Value) -> &str {
     body["code"].as_str().unwrap_or("")
-}
-
-#[tokio::test]
-async fn a_bearer_is_never_the_owner_of_the_channel_routes() {
-    let host = Host::new(Start::default()).await;
-    for (method, path) in [
-        ("GET", STATE),
-        ("PUT", STATE),
-        ("PUT", TOKEN_PATH),
-        ("DELETE", TOKEN_PATH),
-        ("POST", TEST_PATH),
-        ("POST", DETECT_PATH),
-    ] {
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {BEARER}"))
-            .body(Body::empty())
-            .unwrap();
-        let response = host.app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
-    }
 }
 
 #[tokio::test]

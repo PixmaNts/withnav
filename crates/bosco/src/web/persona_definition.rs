@@ -1,6 +1,6 @@
 //! `GET` and `PUT /api/v1/personas/{persona}/definition`: the owner's editor of a persona's
 //! definition file, over [`crate::persona_editor::PersonaEditor`]. Both are Owner routes: the
-//! file names folders and grants the read-only bearer has no use for.
+//! file names folders and grants.
 
 use axum::Json;
 use axum::body::Bytes;

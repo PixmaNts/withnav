@@ -296,8 +296,7 @@ mod tests {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let token = "0123456789abcdef0123456789abcdef".to_owned();
-        let mut state = HostState::new(engine, dir.path().join("browser.db"), token, &config)
+        let mut state = HostState::new(engine, dir.path().join("browser.db"), &config)
             .unwrap()
             .with_config_dir(dir.path().to_owned());
         let mut tries = Tries::default();

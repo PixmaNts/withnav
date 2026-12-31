@@ -20,14 +20,14 @@ Vous pouvez aussi le demander à Bosco dans une conversation.
 
 Vos tâches apparaissent aussi dans « Aujourd’hui », avec « Terminer ».
 
-**Confier une tâche à un persona ne la démarre pas.** Ouvrez-la, cliquez sur « Lancer » et confirmez. Il travaille seul, dans sa propre conversation, et sa réponse s’affiche sur la tâche. « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée.
+**Confier une tâche à un persona ne la démarre pas.** Ouvrez-la, cliquez sur « Lancer » et confirmez. Il travaille seul, dans sa propre conversation, et sa réponse s’affiche sur la tâche. « Arrêter » interrompt le travail, sans défaire ce qui est fait. « Relancer » reprend une tâche échouée, ou arrêtée après avoir peut-être envoyé ou modifié quelque chose au-dehors : elle ne se rouvre pas, pour que rien ne reparte sans vous.
 
 ## Laisser un persona prendre ses tâches
 
 1. Ouvrez « Personas » et choisissez le persona.
 2. Activez « Tâches automatiques activées », puis enregistrez.
 
-Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une tâche à la fois par persona, quatre en tout, six par heure et par persona. Ces limites se changent dans « Administration », « Réglages », « Tâches automatiques ».
+Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une tâche à la fois par persona, quatre en tout, six par heure et par persona. Une tâche arrêtée ou échouée après avoir peut-être envoyé ou modifié quelque chose au-dehors ne part jamais toute seule, même reprise par vous puis rendue au persona : lancez-la vous-même. Ces limites se changent dans « Administration », « Réglages », « Tâches automatiques ».
 
 ## Lire les états
 
@@ -38,7 +38,7 @@ Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une t�
 | « En attente » | Mise de côté par vous, ou attend un événement | Rien |
 | « Bloquée » | Il manque un accord ou une information | Lisez « Bloquée parce que » |
 | « Échouée » | N’a pas abouti | « Relancer » |
-| « Terminée », « Annulée » | Finie | La rouvrir si besoin |
+| « Terminée », « Annulée » | Finie | La rouvrir si besoin ; « Relancer » si « Arrêter » l’a coupée après un possible envoi |
 
 « Tableau » montre des colonnes, et « Déplacer… » change l’état. « Liste » ajoute des filtres.
 
@@ -52,7 +52,7 @@ Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une t�
 
 Chaque passage est une tâche, avec sa réponse : « voir la tâche » l’ouvre.
 
-- **Une tâche programmée n’agit pas à l’extérieur.** Pendant le passage, ni commande ni lecture de page web, et aucune question : ce qui demanderait votre accord est refusé.
+- **Une tâche programmée agit comme les autres tâches sans vous**, avec les droits du persona, `bash` et `fetch` compris ([sans vous](personas.md)). Aucune question : ce qui demanderait votre accord est refusé. Le titre et le but que vous validez sont votre demande : un but large (« réponds aux mails ») peut couvrir un envoi qu’un message piégé suggère.
 - « Arrêter les prochains » met fin à une tâche répétée. « Annuler » retire une tâche unique.
 - Une réponse gardée « Redemandée » figure dans la même liste.
 - Elle ne part que si Bosco tourne. Si elle a manqué plusieurs passages, elle ne part qu’une fois au retour de Bosco.

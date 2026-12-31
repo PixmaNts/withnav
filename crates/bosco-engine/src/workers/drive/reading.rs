@@ -1,7 +1,7 @@
 //! What the steps of a driven run read: its event, the committed results of earlier steps and the
 //! values their expressions give.
 
-use super::SOURCES;
+use super::{RETIRED_HTTP_SOURCES, SOURCES};
 use crate::store::drive::StepContext;
 use bosco_core::definitions::blocks;
 use bosco_core::definitions::workflow::{Expressions, Loop, StepKind, Workflow};
@@ -178,7 +178,7 @@ pub(super) fn reading(
     zone: &'static dyn Zone,
 ) -> Option<Reading> {
     if !SOURCES.contains(&context.source_id.as_str())
-        && !context.source_id.starts_with(crate::source::ID_PREFIX)
+        && !context.source_id.starts_with(RETIRED_HTTP_SOURCES)
     {
         return None;
     }

@@ -1,8 +1,8 @@
 //! The owner's scheduled tasks, run by the serving host: at each deadline, one unattended
 //! turn of the scheduled task's persona, the same turn as a delegation ([`crate::delegation`]): its own
-//! service, model, definition, grants read live, memory and folder; but no shell nor fetch, and
-//! its goal is not taken as the owner's request: he has not agreed that one acts outside while he
-//! is away.
+//! service, model, definition, grants read live, memory and folder, the shell and fetch it holds
+//! included. Its title and goal, which the owner wrote or accepted, are his request to the
+//! permission flow (ADR 0029).
 //!
 //! The engine claims each firing with its task before any model is called
 //! ([`bosco_engine::Engine::claim_due_scheduled_task`]): no firing overlaps the previous one's
@@ -100,6 +100,7 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedScheduledTask)
         Job::Scheduled {
             claim,
             scheduled_task: scheduled_task.id.clone(),
+            title: scheduled_task.title.clone(),
             goal: scheduled_task.goal.clone(),
         },
     )

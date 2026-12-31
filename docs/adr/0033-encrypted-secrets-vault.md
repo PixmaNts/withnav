@@ -37,15 +37,15 @@ outside the backed-up home as the fallback), never stored beside the vault.
   `~/.config/bosco/vault.key`. A key file must be a regular file in an owner-only mode (0400 or
   0600; systemd delivers credentials as 0400) and outside the assistant home that backups copy;
   any other permissions, length or location is refused, naming the path and never the bytes.
-- **Service credentials.** The host bearer token, the Telegram bot token and the provider keys
+- **Service credentials.** The Telegram bot token and the provider keys
   are delivered to the service as systemd encrypted credentials (`LoadCredentialEncrypted=`) in
-  `$CREDENTIALS_DIRECTORY`, named `host-token`, `telegram-bot-token` and each provider's
+  `$CREDENTIALS_DIRECTORY`, named `telegram-bot-token` and each provider's
   `api_key_env`; the vault key is the `vault-key` credential above. A credential file must be a
   regular file (never a symlink), owner-only (0400 or 0600) or, in a system service, root's file
   in mode 0440, and reads with one trailing newline trimmed; any other shape or permission is refused,
   naming the path and never the value, and no value is logged. A credential wins over the
-  environment variable of the same name, which stays as a fallback: `serve` reads `host-token`
-  before `BOSCO_TOKEN` (still validated), `telegram-bot-token` before
+  environment variable of the same name, which stays as a fallback: `serve` reads
+  `telegram-bot-token` before
   `BOSCO_TELEGRAM_BOT_TOKEN` (the vault secret `telegram_bot_token` stays the last fallback,
   so Telegram still reaches the owner while the vault is locked). For `serve` only, and before
   the Tokio runtime or any other thread exists, each provider key credential is placed in the

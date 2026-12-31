@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use bosco_n1_worker::ErrorCode;
 #[cfg(unix)]
 use bosco_n1_worker::call::probe;

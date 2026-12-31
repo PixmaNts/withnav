@@ -44,7 +44,7 @@ Open the link in your browser within 5 minutes. It works once. If you set the pu
 
 ## The vault
 
-Without a key, the [secrets vault](install.md#6-create-the-secrets-vault) stays locked: the page can keep no secret, and you cannot set up an identity provider.
+Without a key, the [secrets vault](install.md#5-create-the-secrets-vault) stays locked: the page can keep no secret, and you cannot set up an identity provider.
 
 1. Make the key, once:
 

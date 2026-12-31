@@ -10,7 +10,6 @@ export const keys = {
   commands: ["commands"] as const,
   skills: (id: string) => ["skills", id] as const,
   intent: (ws: string) => ["intent", ws] as const,
-  context: (id: string) => ["context", id] as const,
   ledger: (id: string) => ["ledger", id] as const,
   sessionMemory: (id: string) => ["memory", "session", id] as const,
   settings: (ws: string) => ["settings", ws] as const,

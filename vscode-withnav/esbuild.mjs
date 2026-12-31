@@ -16,21 +16,18 @@ async function main() {
     external: ["vscode"],
     logLevel: "info",
   });
-  const webview = await esbuild.context({
-    entryPoints: ["src/webview/chat.ts"],
+  // nav web's chat as the side panel; its packages resolve in webui/node_modules.
+  const web = await esbuild.context({
+    entryPoints: ["../webui/src/vscode/main.tsx"],
     bundle: true,
+    outdir: "out/web",
+    platform: "browser",
     format: "iife",
+    jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"production"' },
     minify: production,
     sourcemap: !production,
     sourcesContent: false,
-    platform: "browser",
-    outfile: "out/chat.js",
-    logLevel: "info",
-  });
-  const styles = await esbuild.context({
-    entryPoints: ["src/webview/chat.css"],
-    minify: production,
-    outfile: "out/chat.css",
     logLevel: "info",
   });
   const settings = await esbuild.context({
@@ -44,11 +41,12 @@ async function main() {
     sourcesContent: false,
     logLevel: "info",
   });
+  const contexts = [ctx, web, settings];
   if (watch) {
-    await Promise.all([ctx.watch(), webview.watch(), styles.watch(), settings.watch()]);
+    await Promise.all(contexts.map((c) => c.watch()));
   } else {
-    await Promise.all([ctx.rebuild(), webview.rebuild(), styles.rebuild(), settings.rebuild()]);
-    await Promise.all([ctx.dispose(), webview.dispose(), styles.dispose(), settings.dispose()]);
+    await Promise.all(contexts.map((c) => c.rebuild()));
+    await Promise.all(contexts.map((c) => c.dispose()));
   }
 }
 

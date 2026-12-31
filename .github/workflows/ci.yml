@@ -95,6 +95,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build
+      # nav embeds the committed dist/; a new asset shows as untracked, which `git diff` would miss.
+      - name: The committed page matches the build (run `npm run build` and commit dist/)
+        run: git status --porcelain -- dist | (! grep .)
 
   # Bosco's web page. It imports nav web's chat from webui/src and resolves every package from
   # its own lockfile. The binary embeds the committed dist-single/, so that file must match the sources.
@@ -167,7 +171,12 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: vscode-withnav/package-lock.json
+          cache-dependency-path: |
+            vscode-withnav/package-lock.json
+            webui/package-lock.json
       - run: npm ci
+      # The side panel is built from webui/src, with webui's packages.
+      - run: npm ci
+        working-directory: webui
       - run: npm run compile
       - run: npm test

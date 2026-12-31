@@ -263,6 +263,7 @@ pub(crate) enum Job {
     Scheduled {
         claim: Claim,
         scheduled_task: String,
+        title: String,
         goal: String,
     },
     /// A delegation: its task is created under the conversation once it is open.
@@ -318,10 +319,7 @@ async fn prepare(host: &HostCore, target: &Persona, job: Job) -> Prepared {
                 });
             let prompt = task_instruction(&task, start);
             Prepared {
-                opening: Opening {
-                    request,
-                    scheduled: false,
-                },
+                opening: Opening { request },
                 source,
                 prompt,
                 evidence: Vec::new(),
@@ -331,14 +329,16 @@ async fn prepare(host: &HostCore, target: &Persona, job: Job) -> Prepared {
         Job::Scheduled {
             claim,
             scheduled_task,
+            title,
             goal,
         } => Prepared {
+            // Only the owner schedules a persona's turn (his form, or a proposal he accepted), so
+            // the title and goal he validated then are his request.
             opening: Opening {
                 request: Some(SuppliedRequest {
-                    captain: goal.clone(),
+                    captain: format!("{title}\n{goal}"),
                     wording: None,
                 }),
-                scheduled: true,
             },
             source: SOURCE_SCHEDULE,
             prompt: format!("{SCHEDULE_BRIEF}{goal}"),
@@ -375,10 +375,7 @@ async fn prepare(host: &HostCore, target: &Persona, job: Job) -> Prepared {
                 result_request: false,
             };
             Prepared {
-                opening: Opening {
-                    request,
-                    scheduled: false,
-                },
+                opening: Opening { request },
                 source: SOURCE_DELEGATION,
                 prompt: format!("{DELEGATION_BRIEF}{goal}"),
                 evidence: Vec::new(),

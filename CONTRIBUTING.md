@@ -55,10 +55,11 @@ cargo build -p bosco -p bosco-n1-worker
 cd crates/bosco/web && npm ci && npm run build
 ```
 
-**VS Code extension** (`vscode-withnav/`).
+**VS Code extension** (`vscode-withnav/`). Its side panel is built from `webui/src`, so the web
+client's packages are needed too.
 
 ```sh
-cd vscode-withnav && npm ci && npm run compile
+(cd webui && npm ci) && cd vscode-withnav && npm ci && npm run compile
 ```
 
 The repository has no `.vscode/launch.json`, so there is no ready-made F5 configuration. To try
@@ -96,10 +97,10 @@ cargo fmt --check
 
 `test-support` compiles the test points that many integration tests need.
 
-If you changed the extension:
+If you changed the extension, or `webui/src` which its side panel is built from:
 
 ```sh
-cd vscode-withnav && npm run compile && npm test
+(cd webui && npm ci) && cd vscode-withnav && npm run compile && npm test
 ```
 
 If you changed the web client:
@@ -121,6 +122,12 @@ alone (`cargo test -p withnav --features test-support`), the crate boundaries
 [`.github/workflows/ci.yml`](https://github.com/PixmaNts/withnav/blob/develop/.github/workflows/ci.yml).
 
 In the description, say what changed for the user and how you verified it.
+
+### Where a test goes
+
+Unit tests live in the source file they test (a large set may sit beside it, as `tests.rs` or a
+`tests/` module), a crate's functional tests in its `tests/` folder, and integration tests in
+`tests/` at the workspace root. Do not create a folder for a single test file.
 
 ### Known traps of the test suite
 

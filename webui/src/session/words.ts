@@ -17,10 +17,15 @@ const SOURCE_LABEL: Record<string, string> = {
   override: "a session override",
 };
 
+import type { ContextSnapshot } from "../api/types";
+import { elapsed, tokens } from "../lib/format";
+
 export const NAV_WORDS = {
   /** An agent's name where the product has its own; null keeps nav's crew badge. */
   agentName: (_id: string): string | null => null,
   cancel: "Cancel",
+  /** A code block's button, colours and label; null: the block stays plain. */
+  code: { copy: "Copy", copied: "Copied", mermaid: "Mermaid diagram source" } as { copy: string; copied: string; mermaid: string } | null,
   composer: {
     commands: "Commands",
     commandRows: {
@@ -36,11 +41,21 @@ export const NAV_WORDS = {
     skillUsage: "usage: /skill <name> [request]",
     /** The message sent for `/skill <name>` without a request. */
     applySkill: (skill: string) => `Apply the ${skill} skill.`,
-    switchAgent: "Switch Nav between work and route planning (Tab on an empty message)",
+    switchAgent: "Choose the agent (Tab on an empty message switches between work and route planning)",
     model: "Model and variant for this session",
     delegate: "Delegate",
     delegateHint: "Ask Nav to do this work itself instead of guiding you through it",
     contextHint: (estimate: string, window: string, budget: string) => `Estimate of the next request: ${estimate} of a ${window} window (input budget ${budget}).`,
+    /** What the gauge's hover adds; `null` where the product keeps to the one line. */
+    contextDetail: ((context: ContextSnapshot) => {
+      const b = context.breakdown;
+      const used = context.last_usage;
+      return [
+        `System: ${tokens(b.system ?? 0)}`, `Rules: ${tokens(b.rules ?? 0)}`, `Skills catalog: ${tokens(b.skills_catalog ?? 0)}`, `Tools: ${tokens(b.tools ?? 0)}`, `Messages: ${tokens(b.messages ?? 0)}`,
+        `Output reserve: ${tokens(context.output_reserve ?? 0)}`, `Safety margin: ${tokens(context.margin ?? 0)}`,
+        `Last request · provider count: ${used ? `${tokens(used.prompt_tokens)} prompt + ${tokens(used.completion_tokens)} completion` : "—"}`,
+      ].join("\n");
+    }) as ((context: ContextSnapshot) => string) | null,
     stop: "Stop",
     stopHint: "Stop the session (the next message resumes it)",
     send: "Send",
@@ -105,6 +120,8 @@ export const NAV_WORDS = {
     openChild: (agent: string) => `Open @${agent}`,
   },
   transcript: {
+    /** How long a finished turn took; null: not shown. */
+    duration: elapsed as ((ms: number) => string) | null,
     delegation: "Delegation",
     skill: (name: string) => `skill ${name}`,
     thinking: "Thinking. This can take a minute.",
@@ -124,6 +141,7 @@ export const NAV_WORDS = {
     reason: (reason: string) => reason,
     group: (agent: string, tool: string) => `Permission: ${agent} wants to use ${tool}`,
     shortened: "Arguments shortened by the server; the full call is not shown.",
+    replaceAll: "Replaces every occurrence of the old text.",
     run: "Run",
     write: "Write",
     edit: "Edit",

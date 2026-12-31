@@ -9,13 +9,19 @@ use serde_json::Value;
 
 use super::actor::AgentActor;
 use super::permissions::PermissionRequest;
-use super::response::HumanRequest;
+use super::response::{ASK_TOOL, HumanRequest};
 use crate::provider::ToolCall;
 use crate::provider::openai::ChatMessage;
+use crate::tools::secret::REQUEST_SECRET_TOOL;
 
-/// What the model reads for a call that was waiting or running when the process ended: whether
-/// it ran is unknown.
-pub(crate) const UNFINISHED: &str =
+/// What the model reads for a call that may have been running when the process ended: whether it
+/// ran is unknown, and a send or a write made again could be made twice.
+pub(crate) const UNFINISHED: &str = "interrupted: the session ended before this call finished; \
+     it may have been done. If it changes something, check before doing it again";
+
+/// What the model reads for a call that was only waiting, for an answer or for a permission: it
+/// did not act. Stored transcripts of earlier versions also hold it for a call cut while running.
+pub(crate) const UNFINISHED_WAITING: &str =
     "interrupted: the session ended before this call finished; it may not have run";
 
 /// What the model reads for a question the owner ignored.
@@ -244,17 +250,25 @@ impl AgentActor {
     }
 
     /// For a restored transcript: settles, as interrupted, every call of the last assistant
-    /// message that has no result and that no question holds. Such a call was running, or held
-    /// by a request that expired, when the process ended; it is never run again. Returns how
-    /// many were settled.
-    pub fn settle_unanswered_calls(&mut self) -> usize {
+    /// message that has no result and that no question holds; it is never run again. `held` is
+    /// the call an expired permission request held: it and those after it never ran, nor did a
+    /// call that asks. Any other may have been running. Returns how many were settled.
+    pub fn settle_unanswered_calls(&mut self, held: Option<&str>) -> usize {
         let mut unanswered = self.calls_without_result();
         if let Some(question) = &self.pending {
             unanswered.retain(|call| !question.holds(&call.id));
         }
         let count = unanswered.len();
+        let mut waiting = false;
         for call in unanswered {
-            self.push_result(call.id, UNFINISHED);
+            waiting |= held == Some(call.id.as_str());
+            let asks = [ASK_TOOL, REQUEST_SECRET_TOOL].contains(&call.name.as_str());
+            let said = if waiting || asks {
+                UNFINISHED_WAITING
+            } else {
+                UNFINISHED
+            };
+            self.push_result(call.id, said);
         }
         count
     }

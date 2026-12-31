@@ -109,6 +109,13 @@ payload or host input and inspect **State · inputs sent with the question**.
 | `noul` | `instructions`, `threshold` (finite 0–1 number or `"constant.NAME"`) | Yes probability; `yes` when answer ≥ threshold, otherwise `no`. |
 | `choice` | `instructions`, `[node.criteria]`: 2–16 named options, each with nonempty instructions | Option string; the matching criteria key is the port. |
 | `score` | `instructions`, `levels`: 2–10 distinct labels, weakest first; `at_least`: exact label | Fractional expected index; `at_least` when ≥ that label's zero-based index, otherwise `below`. Not rounded to a level. |
+
+Two rules for writing a question:
+
+- Do not set a `noul` threshold at 0.5: that is what an undecided answer gives. A test holds the
+  built-in flows to it.
+- Keep `instructions` fixed text. Outside text (a tool's output, a file, a page) goes in the state,
+  through inputs, never in the instructions.
 ```toml
 [[node]]
 id = "requested"
@@ -387,7 +394,7 @@ only reads or lists (≥ 0.6), and whether it is a recoverable change: files in
 the project, its scratch directories or the temp directory, or building,
 testing, formatting or linting (≥ 0.7). One yes allows the call. For an `allow`
 rule on a `bash` line it asks instead, in one request, about destruction, irreversibility,
-publication and credentials (≥ 0.5) and the same `requested` question: the call
+publication and credentials (≥ 0.6) and the same `requested` question: the call
 runs unless it is dangerous and unrequested, in which case it asks. The `verdict`
 expression node combines the answers.
 Its state explicitly treats everything except Captain messages and the validated

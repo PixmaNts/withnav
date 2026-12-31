@@ -12,12 +12,7 @@ use crate::{AutoTaskLimits, DelegatedTask, Engine, EngineError, NewTask, OwnerCl
 impl Engine {
     /// Propose a workflow no persona prepared in a conversation.
     pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(false, bytes, None, None).await
-    }
-
-    /// [`Engine::propose_workflow`] for a source definition.
-    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(true, bytes, None, None).await
+        self.propose_definition(bytes, None, None).await
     }
 
     /// A task persona `creator` creates, waiting for no other.
@@ -98,11 +93,6 @@ impl Engine {
     pub async fn wake_due_clocks(&self) -> Result<u64, EngineError> {
         self.admit_due_clocks(self.clock_now_ms()?).await?;
         self.drive_source_runs(crate::clock::SOURCE).await
-    }
-
-    /// Drive the runs an owner's finishing of a task started.
-    pub async fn drive_owner_done(&self) -> Result<u64, EngineError> {
-        self.drive_source_runs(crate::owner_done::SOURCE).await
     }
 
     /// Drive the runs of the persona calls.

@@ -1,8 +1,7 @@
 //! Workflows and their runs: reading them, and the owner's acts on one: pause, cancel a run,
 //! retire, restore, start by hand, go back to an earlier version.
 //!
-//! A version's definition stays behind the Owner-only `/definition` route: the history, open to
-//! the bearer, lists metadata only.
+//! A version's definition is read at its own `/definition` route: the history lists metadata only.
 
 use axum::Json;
 use axum::extract::State;
@@ -20,6 +19,17 @@ use bosco_engine::{
 use super::HostState;
 use super::problem::{self, Refusal};
 use super::request::{Empty, Object, PathOf, QueryOf, engine_read, found};
+
+/// `GET /api/v1/outages`: what does not work now, a failed nightly backup included.
+pub(super) async fn outages(State(state): State<HostState>) -> Result<impl IntoResponse, Refusal> {
+    let backups = state.automatic_backups();
+    let outages = engine_read(state.engine, move |engine| {
+        let mut outages = engine.outages()?;
+        outages.backup = backups.and_then(|backups| backups.failing());
+        Ok(outages)
+    });
+    Ok(Json(outages.await?))
+}
 
 pub(super) async fn list(
     State(state): State<HostState>,

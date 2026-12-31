@@ -227,7 +227,7 @@ changed without editing JSON:
 
 - In the browser: the gear in the top bar.
 - In the terminal: `/config`. Changes are written to `config.json` with `ctrl+s`.
-- In VS Code: the **WithNav: Open Settings** command, or the gear in the Nav chat.
+- In VS Code: the **WithNav: Open Settings** command, or the gear in the Nav panel's title bar.
 
 All three write the same `config.json`. Gateways are read-only there, and API keys are never
 shown. Layer models apply after you restart WithNav. The rest applies to new sessions.

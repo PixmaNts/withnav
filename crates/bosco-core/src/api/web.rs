@@ -210,8 +210,22 @@ pub struct TaskItem {
     /// The outside agent this task was entrusted to; absent for every other task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<TaskAgent>,
+    /// An attempt that did not run to its end had made a call that may act outside, such as a
+    /// send, and none has succeeded since; the board never starts such a task by itself.
+    /// Absent unless set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub may_have_sent: bool,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
+}
+
+impl TaskItem {
+    /// Whether a persona's task is taken again only by the owner's confirmed relaunch, never put
+    /// back to do, where the board would start it alone: it failed, or it was stopped after it
+    /// may have sent something.
+    pub fn relaunches(&self) -> bool {
+        self.state == "failure" || (self.state == "cancelled" && self.may_have_sent)
+    }
 }
 
 /// `GET /api/v1/auto-tasks`: the configured automatic-start defaults, the live count running
@@ -553,7 +567,7 @@ pub struct RunQuestion {
     pub display: Option<Display>,
 }
 
-/// A version to accept: of a workflow or a source in its proposal, of an app in its question.
+/// A version to accept: of a workflow in its proposal, of an app in its question.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DefinitionChange {
     /// `workflow` today.
@@ -575,8 +589,8 @@ pub struct DefinitionChange {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn_rights: Vec<WithdrawnRight>,
     /// The other workflows whose behaviour the change can alter, by id, as they stand when the
-    /// question is read: those not retired whose active version calls the workflow, or starts on the
-    /// source's event. Absent when they could not be read.
+    /// question is read: those not retired whose active version calls the workflow. Absent when they
+    /// could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_readers: Option<Vec<String>>,
     /// The proposed definition in one sentence: `starts`, then `does`.
@@ -591,10 +605,6 @@ pub struct DefinitionChange {
     /// The workflow is retired: approving this version does not bring it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
-    /// For a source change, its schedule in one sentence (the cron sentence the server renders);
-    /// absent for a workflow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<String>,
     /// The whole proposed definition, as indented canonical JSON. For a new target every line
     /// is an addition.
     pub definition: String,
@@ -788,41 +798,10 @@ pub struct ClockTrigger {
     pub run_state: Option<String>,
 }
 
-/// One approved HTTP input source, as `GET /api/v1/sources` lists it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceItem {
-    /// The source's id: `source.<definition id>`.
-    pub id: String,
-    /// The active definition version.
-    pub active_version: u64,
-    /// The approval generation; each approved version advances it.
-    pub generation: i64,
-    /// `active`, or `stopped` once the owner stops it.
-    pub state: String,
-    /// `unknown`, `checked` or `could_not_check`.
-    pub health: String,
-    /// When the last successful fetch was recorded, RFC 3339 in UTC; absent until one succeeds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success: Option<String>,
-    /// The short fixed reason of the last failed fetch or run; absent after a success.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    /// When the last failed check was recorded, RFC 3339 UTC; absent after a success.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error_at: Option<String>,
-}
-
-/// `GET /api/v1/sources`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Sources {
-    pub sources: Vec<SourceItem>,
-}
-
 /// `GET /api/v1/outages`: what does not work now.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Outages {
     pub workflows: Vec<WorkflowOutage>,
-    pub sources: Vec<SourceOutage>,
     /// The enabled workflows that reached their runs of the day.
     pub capped: Vec<CappedWorkflow>,
     /// The last nightly backup, when it failed.
@@ -853,17 +832,6 @@ pub struct WorkflowOutage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     /// When the first of the runs that ended so without another ending since did, RFC 3339 in UTC.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<String>,
-}
-
-/// An active HTTP input source that failed its last three checks or more.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceOutage {
-    pub source_id: String,
-    /// The last failure's short fixed reason, as [`SourceItem::last_error`].
-    pub reason: String,
-    /// When the first of these checks failed, RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
 }
@@ -953,29 +921,6 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// The one task whose completion by the owner wakes a workflow, as its approved version names
-/// it, and where that stands.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct OwnerDoneTrigger {
-    /// The task, by id.
-    pub task_id: String,
-    /// The revision the task has before the owner finishes it; only that transition, from to do
-    /// to done, wakes the workflow, once.
-    pub revision: u64,
-    /// `pending`: the task is still an ordinary task to do at that revision; the owner's finish
-    /// or move to done wakes the workflow if it is then enabled and its persona not paused
-    /// (otherwise that completion wakes nothing and is not replayed). `stale`: the task changed
-    /// (edited, reopened, finished while the workflow could not take it, by someone else, or
-    /// removed) without waking it: it never will. `started`: its one run exists (`run_id`,
-    /// `run_state`).
-    pub state: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
-    /// The run's state, as in [`RunItem::state`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_state: Option<String>,
-}
-
 /// A workflow as its list shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowItem {
@@ -1002,9 +947,6 @@ pub struct WorkflowItem {
     /// Its recurring schedule, for a workflow subscribed to `clock.cron@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<CronTrigger>,
-    /// Its one task, for a workflow subscribed to `kanban.owner_done@1`; absent otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_done: Option<OwnerDoneTrigger>,
 }
 
 /// A workflow's active version as stored: the owner's read of its definition.
@@ -1393,6 +1335,9 @@ pub struct RunEffect {
     /// `fetch` rule that would.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needed_rule: Option<String>,
+    /// The call failed because no answer came: nothing says the other side rejected it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
 }
 
 /// One run with its path, outputs and effects.
@@ -1439,8 +1384,6 @@ pub enum Session {
         expires_at: String,
         timezone: String,
     },
-    /// The service's read-only bearer token.
-    Bearer,
     /// Authentication is off: whoever reaches the host is the owner.
     NoAuthentication { timezone: String },
 }
@@ -1602,6 +1545,7 @@ mod tests {
                 result_request: false,
                 after: vec![],
                 agent: None,
+                may_have_sent: false,
                 revision: 3,
             },
             evidence: vec![],
@@ -1666,10 +1610,6 @@ mod tests {
     fn queries_refuse_unknown_fields_and_sessions_name_their_credential() {
         assert!(serde_json::from_value::<TaskQuery>(json!({"colour": "red"})).is_err());
         assert!(serde_json::from_value::<PairExchange>(json!({"code": "c", "x": 1})).is_err());
-        assert_eq!(
-            serde_json::to_value(Session::Bearer).unwrap(),
-            json!({"via": "bearer"})
-        );
     }
 
     #[test]
@@ -1683,6 +1623,7 @@ mod tests {
             incident_task_id: None,
             text_truncated: false,
             needed_rule: None,
+            unanswered: false,
         };
         assert_eq!(
             serde_json::to_value(effect).unwrap(),

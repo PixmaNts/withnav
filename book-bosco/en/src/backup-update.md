@@ -53,7 +53,7 @@ A copy marked **« faite par une autre version, ne se restaure qu’avec elle »
    mv ~/bosco-home/config/persona-mcp.json ~/bosco-home/config/persona-mcp.off
    ```
 
-   As soon as it starts, the workflows active in the backup run again, with the rights of that day. Without these servers, they cannot use their tools. Telegram, your model, the HTTP sources and the `bash` and `fetch` tools stay active.
+   As soon as it starts, the workflows active in the backup run again, with the rights of that day. Without these servers, they cannot use their tools. Telegram, your model and the `bash` and `fetch` tools stay active.
 
 5. Start, then pair your browser. The restore disconnected all devices and cancelled the pending links. If `pair` answers that the first start is not finished, wait a few seconds and run it again. If you open Bosco at another address than `http://127.0.0.1:8711`, add it with `--url`:
 
@@ -73,7 +73,7 @@ If the password was on, it still works, as it was on the day of the backup.
 
 Bosco does not redo what he had started. He stops the runs in progress, skips missed starts and blocks the automatic tasks still to do. An incident in « Travail » lists them.
 
-A source, or a workflow that reads a mailbox, may handle a second time what arrived after the backup. Pause it if that matters.
+A workflow that reads a mailbox may handle a second time what arrived after the backup. Pause it if that matters.
 
 Keep `~/bosco-before` until everything works. Never run both folders at the same time.
 
@@ -96,13 +96,13 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 3. Resume the installation at step 3, without the first command, which creates `~/bosco-home`.
-4. At step 6, instead of creating a vault, put back your copy of the key:
+4. At step 5, instead of creating a vault, put back your copy of the key:
 
    ```sh
    install -m 600 KEY_PATH ~/.config/bosco/vault.key
    ```
 
-5. Before step 7, which starts Bosco, unplug the MCP servers as in step 4 [above](#restore-on-the-same-machine).
+5. Before step 6, which starts Bosco, unplug the MCP servers as in step 4 [above](#restore-on-the-same-machine).
 6. Finish the installation, then [pair your browser](first-start.md#1-open-the-page): the restore disconnected all devices.
 7. Check the rights, then plug the MCP servers back in, as in steps 6 and 7 above.
 
@@ -158,7 +158,7 @@ ln -s $VERSION ~/bosco-home/bin/current
 systemctl --user start bosco
 ```
 
-The service, its token and the vault key are outside this folder: they stay. Then [open the page and connect a model](first-start.md).
+The service and the vault key are outside this folder: they stay. Then [open the page and connect a model](first-start.md).
 
 Keep `~/bosco-0.16.0`: only 0.16.0 reads it, and its backups. To go back to it:
 

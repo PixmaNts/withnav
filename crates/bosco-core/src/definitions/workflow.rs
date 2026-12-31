@@ -81,6 +81,8 @@ pub struct Callable {
 pub struct Subscription {
     pub event: String,
     pub at: Option<String>,
+    /// Written by the `kanban.owner_done@1` subscriptions of an earlier version, whose stored
+    /// definitions must still read; refused in a new one.
     pub task_id: Option<String>,
     pub revision: Option<u64>,
     pub expression: Option<String>,

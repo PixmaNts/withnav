@@ -18,6 +18,7 @@
 //! call's tool error and nothing runs. WithNav passes none, and its sessions behave exactly as
 //! they do without the seam.
 
+use crate::bus::event::EventEnvelope;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -206,6 +207,39 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     /// `None`: it does not, and the model reads that no answer came.
     fn leaves_again(&self, _only_reads: bool, _sent: u32) -> Option<std::time::Duration> {
         None
+    }
+
+    /// What the model reads after the words of a call that got no answer and does not leave
+    /// again; `None` leaves the tool's words alone.
+    fn unanswered_note(&self, _tool: &str, _only_reads: bool) -> Option<&'static str> {
+        None
+    }
+
+    /// Why this very call is the Captain's to allow whatever allows it, because it may already
+    /// have been made: the question's reason. `None`: the decision stands.
+    fn doubt(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _only_reads: bool,
+        _args: &serde_json::Value,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The stored events of the resumed conversation `session` and of its subagents, oldest
+    /// first: the host reads back what a stop of the process made it forget.
+    fn recall(&self, _session: &str, _events: &[EventEnvelope]) {}
+
+    /// What a call a subagent made came to, told to the conversation `caller` that started it: a
+    /// call left without an answer is its doubt too.
+    fn helper_finished(
+        &self,
+        _caller: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+        _result: &crate::tools::ToolResult,
+    ) {
     }
 
     /// Observes a tool result before the runtime publishes it. A result can

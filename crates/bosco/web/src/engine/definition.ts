@@ -96,12 +96,6 @@ export function cronSchedule(definition: Definition) {
   return found && { expression: found.expression!, timezone: found.timezone!, catch_up: found.catch_up ?? "once" }
 }
 
-/** The task and revision of a definition subscribed to `kanban.owner_done@1`. */
-export function ownerDoneBinding(definition: Definition) {
-  const found = subscription(definition, "kanban.owner_done@1")
-  return found && { task_id: found.task_id!, revision: found.revision! }
-}
-
 /** One MCP or app call a workflow's `tool` step makes: what it sends and the fields it keeps. */
 export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; takes: Record<string, string>; result: [string, string][]; access?: string }
 
@@ -211,20 +205,4 @@ export function taskWaits(definition: Definition) {
     if (find_tasks && hasFindCriteria(find_tasks)) finds.push({ step, find: find_tasks, findTasks: true })
   }
   return { creations, finds, autoStarts, resultRequests }
-}
-
-/** The source a change would install, or null for a workflow. */
-export function proposedSource({ change, proposed }: Reading) {
-  if (change.target_kind !== "source") return null
-  const source = proposed.root as unknown as {
-    id: string; description: string; fetch: { url: string }; schedule: { expression: string; timezone: string }; program: string
-    event: { payload: Schema; id_field: string }
-  }
-  const { payload, id_field } = source.event
-  return {
-    id: source.id, description: source.description, url: source.fetch.url,
-    schedule: change.schedule ?? `${source.schedule.expression} (${source.schedule.timezone})`,
-    program: source.program, eventKind: `source.${source.id}@1`, idField: id_field,
-    fields: Object.entries(payload.properties ?? {}).map(([name, field]) => ({ name, text: schemaText(field), optional: !payload.required?.includes(name) })),
-  }
 }

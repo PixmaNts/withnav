@@ -3,7 +3,7 @@ import type { Offered } from "./definition"
 import { cleanup, render } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProposedChange, RunQuestion } from "./api"
-import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS } from "./proposed-definition"
+import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS } from "./proposed-definition"
 import { LOOP_LIMITS } from "./loop-words"
 import { FIND_TASKS_ROUTES } from "./task-step-facts"
 import { CALLABLE_LIMITS } from "./workflow-callable"
@@ -21,7 +21,7 @@ const spaces = (text: string) => text.replace(/\u00a0/g, " ").replace(/\u202f/g,
 /** The fixed explanations of a proposal, longest first so that none is replaced inside another. */
 const FIXED = Object.entries({
   AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, ASK_STEPS_LIMITS, CALLABLE_LIMITS, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_LIMITS, DECIDE_LIMITS,
-  APP_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS,
+  APP_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS,
   CRON_CATCH_UP_ONCE: CRON_CATCH_UP.once, CRON_CATCH_UP_ALL: CRON_CATCH_UP.all, CRON_CATCH_UP_SKIP: CRON_CATCH_UP.skip,
   TEXT_IS_DATA: "Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.",
   WAITING_TASK: "Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.",
@@ -97,17 +97,10 @@ const NESTS: [string, (inner: unknown) => unknown][] = [
 const STARTS: [string, object][] = [
   ["clock", { event: "clock.once@1", at: "2027-01-02T08:00:00Z" }], 
   ["cron", { event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris" }], 
-  ["owner done", { event: "kanban.owner_done@1", task_id: "t-1", revision: 2 }], 
   ["note", { event: "owner.note@1" }],
 ]
 
 const callable = { description: "Range.", input: { type: "object", properties: { a: { type: "string" } }, required: ["a"] }, allow: ["shopper"], pin: ["shopper"] }
-
-const source = {
-  lang: 1, kind: "source", id: "prices", description: "Lit les prix", schedule: { expression: "*/5 * * * *", timezone: "UTC" }, fetch: { url: "https://example.org/feed.json" },
-  program: "1", event: { payload: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, id_field: "id" },
-}
-const proposedSource = (definition: string, change: Partial<ProposedChange> = {}) => runQuestionOf(definition, { rights: ["net:https://example.org"], change: { target_kind: "source", ...change } })
 
 const modified = (definition: string, base: string | undefined, extra: Extra = {}) =>
   runQuestionOf(definition, { ...extra, change: { base_version: 1, version: 2, base_definition: base, base_sentence: "Avant." } })
@@ -125,7 +118,6 @@ const PROPOSALS: [string, RunQuestion][] = [
   ["modification new trigger", modified(workflow([output], { subscribe: [{ event: "clock.once@1", at: "2027-01-02T08:00:00Z" }] }), workflow([output]))],
   ["rights the definition does not ask", runQuestionOf(workflow([tool]))],
   ["hidden character in a tool", runQuestionOf(workflow([{ ...tool, tool: { ...tool.tool, name: "a\u202eb" } }]), { rights: ["mcp:banque/a\u202eb"] })],
-  ["source", proposedSource(JSON.stringify(source))],
 ]
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })

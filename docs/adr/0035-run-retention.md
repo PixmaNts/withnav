@@ -33,7 +33,7 @@ twice or sending something twice, so deleting them by age would break those guar
 
 | Table | Erased | Kept, and why |
 | --- | --- | --- |
-| `event` | `payload`, once every run it started is erased | source and id, `content_hash`: a repeated event is a duplicate, or a conflict when changed, never a new run; the ids of clock and cron occurrences, which say what was already admitted (0017, 0032) |
+| `event` | `payload`, once every run it started is erased | source and id, `content_hash`: a repeated event is a duplicate, or a conflict when changed, never a new run; the ids of clock and cron occurrences, which say what was already admitted (0017) |
 | `node_result` | `result` | the path, durations and token counts (a decision's are copied out first) |
 | `effect` | `outcome` | key, state, incident: an effect is never sent a second time |
 | `run` | nothing | state, dates, version, cause, `finished_sequence` for the outages shown |

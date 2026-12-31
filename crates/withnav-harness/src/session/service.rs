@@ -388,7 +388,6 @@ pub struct Service {
     pub(crate) child_operations: Arc<Mutex<HashMap<SessionId, CancellationToken>>>,
     catalog: crate::provider::catalog::ModelCatalog,
     pub client_cache: Arc<crate::provider::openai::ClientCache>,
-    preparation_snapshot: Option<Arc<resolve::PreparationConfig>>,
     /// The shadow goal checks of every root session: the one running, the recent starts.
     pub(super) goal_checks: Arc<super::goal_check::GoalChecks>,
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
@@ -809,7 +808,7 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
     ) -> Result<Self, ServerError> {
-        Self::start_composed(config, hooks, host, client_cache, None, None)
+        Self::start_composed(config, hooks, host, client_cache, None)
     }
 
     /// Uses an explicit tool-only MCP scope instead of `config.json`'s MCP servers.
@@ -820,7 +819,7 @@ impl Service {
         client_cache: Arc<crate::provider::openai::ClientCache>,
         scope: crate::mcp::config::ToolScope,
     ) -> Result<Self, ServerError> {
-        Self::start_composed(config, hooks, host, client_cache, Some(scope), None)
+        Self::start_composed(config, hooks, host, client_cache, Some(scope))
     }
 
     fn start_composed(
@@ -829,7 +828,6 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
         scope: Option<crate::mcp::config::ToolScope>,
-        snapshot: Option<resolve::PreparationConfig>,
     ) -> Result<Self, ServerError> {
         // No fallback: a conversation that cannot be saved is not served.
         let mut history =
@@ -854,9 +852,6 @@ impl Service {
         let catalog = crate::provider::catalog::ModelCatalog::new(Some(config.data_dir.clone()));
         let mcp = match scope {
             Some(scope) => crate::mcp::McpManager::start_tool_scope(scope),
-            None if snapshot.is_some() => {
-                crate::mcp::McpManager::start(&crate::settings::Settings::default())
-            }
             None => crate::mcp::McpManager::start(
                 &crate::settings::load(&config.config_dir).unwrap_or_default(),
             ),
@@ -897,7 +892,6 @@ impl Service {
             child_operations: Arc::default(),
             catalog,
             client_cache,
-            preparation_snapshot: snapshot.map(Arc::new),
             goal_checks: Arc::default(),
             permission_reviews: Arc::default(),
             #[cfg(test)]
@@ -2693,6 +2687,28 @@ impl Service {
         }
     }
 
+    /// Gives the host's gate what is stored of a resumed conversation and of its subagents.
+    async fn recall_calls(&self, id: SessionId) -> Result<(), ServerError> {
+        let host = self.host();
+        let Some(gate) = host.gate.as_ref() else {
+            return Ok(());
+        };
+        let mut sessions = self
+            .history
+            .child_ids(id)
+            .await
+            .map_err(ServerError::History)?;
+        sessions.push(id);
+        let mut events = Vec::new();
+        for session in sessions {
+            events.extend(self.events_after(session, None).await?);
+        }
+        // One timeline: a call made again later settles an earlier one, whoever made it.
+        events.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at));
+        gate.recall(&id.to_string(), &events);
+        Ok(())
+    }
+
     /// The shared mint: resolves the model, builds the actor, spawns the
     /// sequencer (continuing at `last_seq + 1` when resuming),
     /// publishes `session.start` (fresh only), spawns the runtime with the
@@ -3160,13 +3176,16 @@ impl Service {
             temp: crate::permission::floor::system_temp_roots(),
         };
         actor.permission_session = session_id.to_string();
+        if resumed.is_some() && child_parent.is_none() {
+            self.recall_calls(session_id).await?;
+        }
         actor.attachment_loader = self.attachments.clone().map(|store| {
             Arc::new(super::attachments::SessionLoader {
                 store,
                 session_id: session_id.to_string(),
             }) as crate::agent::images::SharedLoader
         });
-        if self.preparation_snapshot.is_none() && self.host().only_model.is_none() {
+        if self.host().only_model.is_none() {
             actor.compaction_decision = compaction_decision(
                 self.config.models_path.as_deref(),
                 &workspace,
@@ -3256,7 +3275,7 @@ impl Service {
                     },
                 );
                 let refused = actor.restore_question(kept).await;
-                actor.settle_unanswered_calls();
+                actor.settle_unanswered_calls(open.last().map(|(_, call, _)| call.as_str()));
                 // A question the host refused at this resume is settled for good: stored now,
                 // so a later resume never finds it waiting again.
                 if refused {
@@ -3307,8 +3326,7 @@ impl Service {
         workspace: &Path,
     ) -> Result<(), ServerError> {
         actor.compaction_writer = None;
-        if self.preparation_snapshot.is_none()
-            && self.host().only_model.is_none()
+        if self.host().only_model.is_none()
             && let Ok((models, _)) = crate::provider::config::load_models(
                 self.config.models_path.as_deref(),
                 workspace,
@@ -3518,12 +3536,13 @@ impl Service {
         {
             emitter = emitter.with_permission_mirror(session_id, parent_id, parent.sequencer);
         }
-        let root_watchdog = if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        let root_watchdog = if child_parent.is_none() {
             Some(self.prepare_root_watchdog(&workspace, session_id)?)
         } else {
             None
         };
         let sequencer = Sequencer::spawn(session_id, emitter, next_seq);
+        actor.events = Some(sequencer.clone());
         let progress_sequencer = sequencer.clone();
         actor.compaction_progress = Some(Arc::new(move |pass, total| {
             let _ = progress_sequencer.publish(Candidate::new(
@@ -3622,14 +3641,25 @@ impl Service {
         let (inbox_tx, inbox) = ActorInbox::channel();
         let permissions = inbox.permission_sender();
         let saver_history = history.clone();
-        let on_turn_end: Option<crate::bus::runtime::TurnEndHook> =
-            Some(Box::new(move |transcript: &[ChatMessage]| {
+        let said = sequencer.clone();
+        let on_turn_end: Option<crate::bus::runtime::TurnEndHook> = Some(Box::new(
+            move |transcript: &[ChatMessage]| {
                 let history = history.clone();
                 let transcript = transcript.to_vec();
+                let said = said.clone();
                 Box::pin(async move {
-                    let _ = history.save_transcript(session_id, transcript).await;
+                    let Err(error) = history.save_transcript(session_id, transcript).await else {
+                        return;
+                    };
+                    tracing::error!(session = %session_id, %error, "the transcript could not be saved");
+                    let _ = said.publish(Candidate::new(
+                        EventKind::CommandResult,
+                        serde_json::json!({"operation_id": Ulid::generate(), "name": "save", "ok": false,
+                            "error": "this turn could not be saved: what it did may be forgotten after a restart"}),
+                    ));
                 })
-            }));
+            },
+        ));
         let completion: Option<crate::bus::runtime::CompletionHook> =
             if let Some(parent) = child_parent {
                 let service = self.clone();
@@ -3680,7 +3710,13 @@ impl Service {
         let mut runtime_status =
             runtime::RuntimeStatus::with_selection(AgentSelection::new(agents, role));
         runtime_status.permissions_unavailable = actor.permissions_unavailable.clone();
-        if let Some(parent) = child_parent.and_then(|parent| self.handle(parent)) {
+        if let Some((parent_id, parent)) =
+            child_parent.and_then(|id| self.handle(id).map(|parent| (id, parent)))
+        {
+            actor.caller = Some(crate::agent::actor::Caller {
+                agent: parent.selected().role.id.as_str().to_owned(),
+                session: parent_id.to_string(),
+            });
             let captain = parent
                 .status
                 .captain_messages
@@ -3843,15 +3879,11 @@ impl Service {
         }));
         // A new workspace entry loads its flows and reads their validations
         // from the permission database: built on the blocking pool.
-        let runtime = if self.preparation_snapshot.is_some() {
-            None
-        } else {
-            let (host, workspace) = (self.flows.clone(), workspace.clone());
-            tokio::task::spawn_blocking(move || host.runtime(&workspace))
-                .await
-                .ok()
-                .flatten()
-        };
+        let (host, its_workspace) = (self.flows.clone(), workspace.clone());
+        let runtime = tokio::task::spawn_blocking(move || host.runtime(&its_workspace))
+            .await
+            .ok()
+            .flatten();
         let flows = child_parent.is_none().then(|| runtime.clone()).flatten();
         actor.tool_flows = match &flows {
             Some(runtime) => Some(super::flows::hook(
@@ -3911,7 +3943,7 @@ impl Service {
             Arc::clone(&actor.host.contract),
         );
         let skills = actor.skills.clone();
-        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        if child_parent.is_none() {
             let session = super::recompose::OpenSession {
                 id: session_id,
                 editor,
@@ -3922,7 +3954,7 @@ impl Service {
             status.install_recomposer(self.recomposer(session, built_with));
         }
         // Installed before the runtime starts, so the first question already finds it.
-        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        if child_parent.is_none() {
             self.install_permission_review(
                 &status,
                 &sequencer,
@@ -3964,7 +3996,7 @@ impl Service {
         let sender = SessionSender::new(handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
-        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        if child_parent.is_none() {
             self.watch_goal_checks(&handle, session_id).await;
         }
         let cancel = handle.session_cancel.clone();

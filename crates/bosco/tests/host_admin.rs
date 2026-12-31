@@ -34,7 +34,6 @@ use clock::HandClock;
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 
 struct Home {
@@ -105,7 +104,7 @@ impl Home {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_config_dir(dirs.config_dir.clone())
             .with_model_admin(admin.clone());
@@ -190,25 +189,6 @@ impl Home {
             .await
             .unwrap()
     }
-
-    async fn bearer(&self, method: &str, path: &str, body: Option<Value>) -> Response {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
-        if body.is_some() {
-            request = request.header(header::CONTENT_TYPE, "application/json");
-        }
-        self.app
-            .clone()
-            .oneshot(
-                request
-                    .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-    }
 }
 
 async fn body(response: Response) -> Value {
@@ -219,10 +199,6 @@ async fn body(response: Response) -> Value {
 async fn only_the_owner_can_read_provider_presets() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let path = "/api/v1/admin/presets";
-    assert_eq!(
-        home.bearer("GET", path, None).await.status(),
-        StatusCode::FORBIDDEN
-    );
     let response = home.read(&home.cookie().await, path).await;
     assert_eq!(response.status(), StatusCode::OK);
     let presets = body(response).await;
@@ -252,9 +228,9 @@ async fn only_the_owner_can_read_provider_presets() {
 }
 
 // Given an imported home whose connection is flagged as a proxy
-// When the owner asks for a capability suggestion, a bearer client asks, and the alias is unknown
-// Then the proxy alias is refused with 422 `proxy_alias` before any lookup, the bearer client is
-//   refused, and an unknown alias is a plain 404
+// When the owner asks for a capability suggestion, and the alias is unknown
+// Then the proxy alias is refused with 422 `proxy_alias` before any lookup, and an unknown alias
+//   is a plain 404
 #[tokio::test]
 async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
@@ -282,10 +258,6 @@ async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
     let refused = home.owner(&cookie, "POST", path, None).await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body(refused).await["code"], json!("proxy_alias"));
-    assert_eq!(
-        home.bearer("POST", path, None).await.status(),
-        StatusCode::FORBIDDEN
-    );
     let unknown = home
         .owner(
             &cookie,
@@ -927,12 +899,6 @@ async fn replacement_round_trip_and_owner_boundary() {
     let before = home.admin.state().unwrap();
     let path = "/api/v1/admin/models/local%2Fprobe/replace";
     let request = json!({"to": "local/replacement", "revision": before.revision});
-    assert_eq!(
-        home.bearer("POST", path, Some(request.clone()))
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
     let wrong = home
         .owner(
             &cookie,
@@ -957,10 +923,6 @@ async fn replacement_round_trip_and_owner_boundary() {
     let undo = format!(
         "/api/v1/admin/models/replace/{}/undo",
         result["undo_token"].as_str().unwrap()
-    );
-    assert_eq!(
-        home.bearer("POST", &undo, None).await.status(),
-        StatusCode::FORBIDDEN
     );
     assert_eq!(
         home.owner(&cookie, "POST", &undo, None).await.status(),
@@ -1363,10 +1325,9 @@ async fn two_homes_keep_their_own_files() {
 }
 
 // Given an owner's paired browser on an imported home
-// When a named secret is stored, listed, replaced and deleted, and a bearer asks the same routes
+// When a named secret is stored, listed, replaced and deleted
 // Then the list shows its name and set time and never its value, the file is private, the
-//   replacement replaces it, deleting removes it (a second delete is 404), and the bearer gets
-//   403 owner_only
+//   replacement replaces it, and deleting removes it (a second delete is 404)
 #[tokio::test]
 async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_returned() {
     const FIRST: &str = "sk-host-secret-never-echoed";
@@ -1464,21 +1425,6 @@ async fn named_secrets_are_stored_listed_replaced_and_deleted_without_being_retu
     assert_eq!(again.status(), StatusCode::NOT_FOUND);
     let answer = body(home.read(&cookie, "/api/v1/admin/secrets").await).await;
     assert_eq!(answer["items"], json!([]));
-
-    for (method, path, payload) in [
-        ("GET", "/api/v1/admin/secrets", None),
-        (
-            "PUT",
-            "/api/v1/admin/secrets/other_name",
-            Some(json!({"value": "sk-bearer-must-not-store"})),
-        ),
-        ("DELETE", "/api/v1/admin/secrets/other_name", None),
-    ] {
-        let response = home.bearer(method, path, payload).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
-        let refused = body(response).await;
-        assert_eq!(refused["code"], json!("owner_only"), "{method} {path}");
-    }
 }
 
 // Given an owner's paired browser
@@ -1651,12 +1597,11 @@ async fn settings_refuse_an_invalid_value_naming_its_field() {
 }
 
 // Given an owner's paired browser
-// When the bearer reads or writes settings, or a second write names the revision the first one
-//   replaced
-// Then the bearer gets 403 owner_only, and the stale write gets 409 settings_changed with the
+// When a second write names the revision the first one replaced
+// Then the stale write gets 409 settings_changed with the
 //   file unchanged
 #[tokio::test]
-async fn settings_refuse_the_bearer_and_a_stale_revision() {
+async fn settings_refuse_a_stale_revision() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let first = body(home.read(&cookie, "/api/v1/admin/settings").await).await;
@@ -1664,11 +1609,6 @@ async fn settings_refuse_the_bearer_and_a_stale_revision() {
         json!({"revision": first["revision"],
             "auto_tasks": {"per_persona": per_persona, "total": 9, "per_hour": 9}})
     };
-    for (method, payload) in [("GET", None), ("PUT", Some(write(2)))] {
-        let response = home.bearer(method, "/api/v1/admin/settings", payload).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method}");
-        assert_eq!(body(response).await["code"], json!("owner_only"));
-    }
 
     let written = home
         .owner(&cookie, "PUT", "/api/v1/admin/settings", Some(write(2)))
@@ -1707,9 +1647,9 @@ async fn a_write_without_a_revision_is_malformed() {
     );
 }
 
-// Given an owner's home with a stored named secret, invalid secret writes and bearer calls
+// Given an owner's home with a stored named secret, invalid secret writes
 // When the owner tries each route
-// Then invalid names and values change nothing and echo no value, and the bearer gets 403
+// Then invalid names and values change nothing and echo no value
 #[tokio::test]
 async fn secret_writes_hold_their_file_and_echo_no_value() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
@@ -1752,14 +1692,6 @@ async fn secret_writes_hold_their_file_and_echo_no_value() {
         assert!(!answer.to_string().contains(&secret), "{answer}");
         assert_eq!(std::fs::read(&store).unwrap(), before, "{path}");
     }
-    assert_eq!(
-        home.bearer("GET", secrets, None).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        home.bearer("DELETE", &name, None).await.status(),
-        StatusCode::FORBIDDEN
-    );
     assert_eq!(std::fs::read(&store).unwrap(), before);
 }
 
@@ -2009,21 +1941,6 @@ async fn only_one_decision_test_runs_at_a_time_and_only_the_owner_may_ask() {
         decision_test(&home, &cookie, DECISION).await["ok"],
         json!(true)
     );
-
-    let bearer = home
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(&target)
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
 }
 
 // The sentence the page shows when the built-in model is missing from the catalogue rests on this.
@@ -2104,10 +2021,6 @@ async fn conversation_settings_default_to_the_harness_values() {
     );
     assert_eq!(state["metacognition_assigned"], false);
     assert_eq!(state["applies"], "next_message");
-    assert_eq!(
-        home.bearer("GET", CONVERSATIONS, None).await.status(),
-        StatusCode::FORBIDDEN
-    );
 }
 
 // Given a config.json holding keys of other clients and of the administration
@@ -2173,12 +2086,6 @@ async fn a_refused_conversation_save_leaves_the_file_untouched() {
         .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(body(response).await["code"], "settings_changed");
-    assert_eq!(
-        home.bearer("PUT", CONVERSATIONS, Some(stale))
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
@@ -2282,9 +2189,9 @@ fn the_administration_writes_config_json_under_the_settings_lock() {
 
 // Given a home that never saved the retention setting, with one run finished 31 days ago and one
 //   10 days ago
-// When the bearer asks, the owner reads it, saves out of bounds, malformed, shorter without and
+// When the owner reads it, saves out of bounds, malformed, shorter without and
 //   with his agreement, and at a revision already used
-// Then only the owner is served; the default is 30 days, on; the bad saves are refused naming the
+// Then the default is 30 days, on; the bad saves are refused naming the
 //   reason; a shorter duration is refused with the number of runs until it is confirmed; and the
 //   last purge and the erased runs are shown, the runs still served and marked
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2292,10 +2199,6 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let path = "/api/v1/admin/retention";
-    assert_eq!(
-        home.bearer("GET", path, None).await.status(),
-        StatusCode::FORBIDDEN
-    );
     let read = async || body(home.read(&cookie, path).await).await;
     assert_eq!(
         read().await,
@@ -2536,9 +2439,6 @@ async fn the_owner_chooses_a_time_zone_that_applies_at_once() {
         assert_eq!(std::fs::read(&file).unwrap(), written);
         assert_eq!(home.engine.owner_zone().0, "Asia/Tokyo");
     }
-    let bearer = home.bearer("GET", PATH, None).await;
-    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
-    assert_eq!(body(bearer).await["code"], "owner_only");
 
     // The other settings share the file: their earlier revision is stale now.
     let current = body(home.read(&cookie, "/api/v1/admin/settings").await).await;

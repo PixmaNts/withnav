@@ -156,7 +156,7 @@ the background and the others connect to it. It keeps running when clients leave
 | Subcommand | Meaning |
 | --- | --- |
 | `status` | Whether a server runs, its process id, version and port. |
-| `stop` | Stops the server once no turn is running; `--force` stops the running turns too. Works with a server of another WithNav version. |
+| `stop` | Stops the server; refused while a turn runs or waits for an authorisation, which would be lost. `--force` stops them too. Works with a server of another WithNav version. |
 
 The server listens on `127.0.0.1` only and always requires a token. It writes its port and token
 to `~/.local/share/withnav/server/owner.json`, readable by you only (mode `0600` in a `0700`

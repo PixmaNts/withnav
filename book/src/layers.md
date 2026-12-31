@@ -73,6 +73,6 @@ replaced by the elision marker.
 
 ## Where you see the choices
 
-The terminal's right panel and the VS Code chat header tooltip show the model of each lower layer
-and of the current agent, marked when overridden. In the editor clients, assignments are
-read-only; change them in `config.json` or a Settings screen.
+The terminal's right panel shows the model of each lower layer and of the current agent, marked when
+overridden; in VS Code, the Settings page shows the layers and the model picker the agent's model.
+Change the assignments in `config.json` or in a Settings screen.

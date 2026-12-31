@@ -905,33 +905,6 @@ input.st-input::placeholder {
   margin: 4px 0 12px;
   line-height: 1.5;
 }
-.st-switch {
-  width: 38px;
-  height: 21px;
-  border-radius: 11px;
-  border: 0;
-  background: var(--bd);
-  position: relative;
-  flex-shrink: 0;
-  transition: background 0.15s;
-}
-.st-switch span {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--mu);
-  transition: left 0.15s, background 0.15s;
-}
-.st-switch[aria-checked="true"] {
-  background: var(--ac);
-}
-.st-switch[aria-checked="true"] span {
-  left: 20px;
-  background: var(--acfg);
-}
 .st-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -960,38 +933,6 @@ input.st-input::placeholder {
   font-size: 12px;
   line-height: 1.45;
   margin-top: 3px;
-}
-.st-onoff {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-top: 8px;
-}
-.st-onoff-card {
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  padding: 10px 12px;
-  background: var(--bg);
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.st-onoff-card b {
-  font-size: 12px;
-  font-weight: 500;
-}
-.st-onoff-card span {
-  color: var(--mu);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.st-onoff-card[aria-pressed="true"] {
-  border-color: var(--ac);
-  cursor: default;
-}
-.st-onoff-card:hover:not([aria-pressed="true"]) {
-  border-color: color-mix(in srgb, var(--ac) 40%, var(--bd));
 }
 .st-dirs {
   display: flex;
@@ -1266,7 +1207,6 @@ input.st-input::placeholder {
   .st-themes,
   .st-grid,
   .st-steps,
-  .st-onoff,
   .st-table-head,
   .st-table-row {
     grid-template-columns: minmax(0, 1fr);

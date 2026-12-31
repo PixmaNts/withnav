@@ -37,8 +37,6 @@ pub(crate) struct KindDefinition {
 pub(crate) enum Untestable {
     /// No open proposal of a version has this id.
     Missing,
-    /// It offers a source.
-    NotWorkflow,
     Blocked(Vec<Diagnostic>),
 }
 

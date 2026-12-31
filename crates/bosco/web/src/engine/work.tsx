@@ -27,7 +27,7 @@ import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, afterWords, partyInline, STATE_HINT, StateBadge, assigneeValue, autoHoldWords, dateFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, relaunchRefusal, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
+  canLaunch, canRelaunch, canStartWait, interruptionWords, manualWait, personaTask, relaunchRefusal, relaunches, startedByWords, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; asks?: AgentQuestion[]; at: Date; reread: () => void }
@@ -526,13 +526,13 @@ function TaskDetailPage({ id, reread, tasks }: Props & { id: string }) {
   const startedBy = startedByWords(task)
   const after = afterWords(task)
   const holdWords = autoHoldWords(task)
-  // A failed persona task is relaunched only by the owner's confirmation in one request, which
-  // claims it directly from failure. It is never reopened to todo first: the board dispatcher
-  // could claim that todo before confirmation or after a cancel, and a failed attempt may
-  // already have called an outside tool (owner decision, 2026-12-20).
-  const failedPersona = task.state === "failure" && !task.agent && personaTask(task)
-  const relaunchable = failedPersona && canRelaunch(task, personas)
-  const relaunchBlocked = failedPersona && !relaunchable
+  // A persona task that failed, or was stopped after it may have sent something, is relaunched
+  // only by the owner's confirmation in one request, which claims it where it is. It is never
+  // reopened to todo first: the board dispatcher could claim that todo before confirmation or
+  // after a cancel, and the attempt may already have called an outside tool.
+  const relaunchOnly = relaunches(task) && !task.agent && personaTask(task)
+  const relaunchable = relaunchOnly && canRelaunch(task, personas)
+  const relaunchBlocked = relaunchOnly && !relaunchable
     ? relaunchRefusal(task, personas) ?? "Cette tâche ne peut pas être relancée."
     : null
 

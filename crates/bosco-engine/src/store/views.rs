@@ -2,6 +2,7 @@
 //! read transaction, and its watermark is the change log's highest sequence in that snapshot.
 #![allow(clippy::disallowed_macros)]
 
+use super::kanban::may_have_sent;
 use super::{Store, StoreError};
 use bosco_core::api::web::{
     Page, Party, Provenance, RunQuestion, RunQuestionSubject, TaskAgent, TaskDependencyItem,
@@ -33,14 +34,18 @@ pub(crate) struct QuestionFilter {
 // The creation sequence is the row id. Tasks and questions are never deleted, and the store never
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
-const TASK_COLUMNS: &str =
+const TASK_COLUMNS: &str = concat!(
     "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,
     creator_kind,creator_id,due_at,source_label,revision,evidence,data,result,waiting_for,
     block_reason,lock_owner,last_lock_generation,
     EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id) AS external,
     EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id) AS indexed,
     EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id) AS auto_start,
-    EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id) AS result_request";
+    EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id) AS result_request,
+    ",
+    may_have_sent!("task.id"),
+    " AS may_have_sent"
+);
 const QUESTION_COLUMNS: &str = "run_question.rowid,run_question.id,run_question.state,run_question.run_id,run_question.node_id,run_question.iteration,run_question.request,run_question.options,run_question.binding,run_question.created_at,run_question.expires_at,run_question.answered_at,run_question.answer,run_question.client,w.reason";
 const QUESTION_FROM: &str =
     "run_question LEFT JOIN run_question_withdrawal w ON w.question_id=run_question.id";
@@ -374,6 +379,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         result_request: row.get("result_request")?,
         after: Vec::new(),
         agent: None,
+        may_have_sent: row.get("may_have_sent")?,
         revision: unsigned(row, "revision")?,
     })
 }

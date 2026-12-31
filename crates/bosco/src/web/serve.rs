@@ -23,7 +23,6 @@ pub async fn serve(
     listen: SocketAddr,
     flags: PublicAccess,
 ) -> anyhow::Result<bool> {
-    let token = bearer()?;
     dirs.create()?;
     let access = public_access(&dirs, &flags)?;
     let engine = open_home(&dirs).await?;
@@ -36,7 +35,7 @@ pub async fn serve(
     let _open_mark = warn_if_open(&dirs, &config)?;
     let restarter = Restarter::of_this_process();
     let conversations = Conversations::from_host(&personas);
-    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+    let mut state = HostState::new(engine.clone(), dirs.browser_db(), &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
         .with_bosco_dirs(&dirs)
@@ -109,20 +108,6 @@ fn public_access(dirs: &BoscoDirs, flags: &PublicAccess) -> anyhow::Result<Publi
     let (saved, _) =
         crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     saved.with(flags).map_err(anyhow::Error::msg)
-}
-
-/// The read-only bearer token, from the systemd credential `host-token` or, when it is absent,
-/// `BOSCO_TOKEN`.
-fn bearer() -> anyhow::Result<String> {
-    let token = crate::credentials::credential_or_env(
-        crate::credentials::HOST_TOKEN_CREDENTIAL,
-        crate::service::BEARER_ENV,
-    )?
-    .ok_or_else(|| {
-        anyhow::anyhow!("the host-token credential or BOSCO_TOKEN must be set before serving")
-    })?;
-    crate::auth::validate_token(&token).map_err(anyhow::Error::msg)?;
-    Ok(token)
 }
 
 /// engine.db, opened and brought in line with the home before anything serves or acts.
@@ -209,9 +194,6 @@ fn start_acting(engine: &Engine, state: &HostState) -> JoinSet<()> {
     // a previous server left are run; a tool step waits there, within its own time, for its
     // persona's MCP server to be ready.
     let mut acting = engine.run_workers();
-    // The installed HTTP input sources: due occurrences claimed and fetched in their own tasks,
-    // bounded so one slow fetch never blocks the others.
-    acting.spawn(crate::source_schedule::run_source_schedule(engine.clone()));
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     acting.spawn(state.clone().run_auto_tasks());

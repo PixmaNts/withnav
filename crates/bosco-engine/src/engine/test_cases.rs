@@ -22,8 +22,6 @@ pub enum TestCasesOutcome {
     Ran(Box<TestCasesReport>),
     /// No open proposal of a version has this id.
     Missing,
-    /// It offers a source, which takes no case.
-    NotWorkflow,
     /// The proposal can no longer be accepted as it is.
     Blocked(Vec<Diagnostic>),
 }
@@ -44,7 +42,6 @@ impl Engine {
         {
             Ok(snapshot) => snapshot,
             Err(Untestable::Missing) => return Ok(TestCasesOutcome::Missing),
-            Err(Untestable::NotWorkflow) => return Ok(TestCasesOutcome::NotWorkflow),
             Err(Untestable::Blocked(why)) => return Ok(TestCasesOutcome::Blocked(why)),
         };
         let reports = crate::workers::test_cases::run_cases(

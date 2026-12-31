@@ -51,10 +51,9 @@ impl PublicLimits {
     }
 }
 
-/// How a request on a Read or Owner route authenticated.
+/// How a request on an Owner route authenticated.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Caller {
-    Bearer,
     Cookie {
         expires_at: i64,
     },
@@ -72,7 +71,6 @@ pub(super) fn guarded(
     let state = state.clone();
     match class {
         Class::Public => handler.route_layer(from_fn_with_state(state, public)),
-        Class::Read => handler.route_layer(from_fn_with_state(state, read)),
         Class::Owner => handler.route_layer(from_fn_with_state(state, owner)),
         Class::OwnerAct => handler
             .route_layer(middleware::from_fn(page_header))
@@ -151,21 +149,13 @@ impl NoCredential {
     }
 }
 
-/// The caller's credential: a bearer if one is presented (valid or not), else the cookie, whose
-/// browser is then recorded as seen at `address`. While authentication is off nobody needs the cookie
-/// and it is not read.
+/// The caller's credential: the cookie, whose browser is then recorded as seen at `address`. While
+/// authentication is off nobody needs the cookie and it is not read.
 async fn authenticate(
     state: &HostState,
     headers: &HeaderMap,
     address: Option<IpAddr>,
 ) -> Result<Caller, NoCredential> {
-    if headers.contains_key(header::AUTHORIZATION) {
-        return if auth::authorized(headers, &state.token) {
-            Ok(Caller::Bearer)
-        } else {
-            Err(NoCredential::Unauthenticated)
-        };
-    }
     if state.open_as.is_some() {
         return Ok(Caller::Anyone);
     }
@@ -190,22 +180,6 @@ async fn authenticate(
     }
 }
 
-async fn read(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
-    match authenticate(
-        &state,
-        request.headers(),
-        client_address(request.extensions()),
-    )
-    .await
-    {
-        Ok(caller) => {
-            request.extensions_mut().insert(caller);
-            next.run(request).await
-        }
-        Err(refusal) => refusal.response(),
-    }
-}
-
 async fn owner(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
     let caller = match authenticate(
         &state,
@@ -214,7 +188,6 @@ async fn owner(State(state): State<HostState>, mut request: Request, next: Next)
     )
     .await
     {
-        Ok(Caller::Bearer) => return problem::forbidden("owner_only"),
         Ok(caller) => caller,
         Err(refusal) => return refusal.response(),
     };

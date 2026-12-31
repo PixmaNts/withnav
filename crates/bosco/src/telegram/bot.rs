@@ -280,11 +280,9 @@ impl Inner {
 
     /// One part of a text, sent like any message ([`Self::send_message`]).
     async fn send_part(&self, target: &Target, part: &str) -> Result<(), ChannelError> {
-        let mut body = json!({"chat_id": target.chat_id, "text": part});
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
-        }
-        self.send_message(&body).await.map(|_| ())
+        self.send_message(&message_body(target, part))
+            .await
+            .map(|_| ())
     }
 
     /// One Bot API call; its errors never hold the URL, which holds the token.

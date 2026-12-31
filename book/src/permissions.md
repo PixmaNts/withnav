@@ -212,7 +212,8 @@ On a skill-validation question, **Always** stores a validation of that exact con
 not a rule.
 
 Change or remove a saved rule with `nav permissions`. A subagent's requests are answered in its
-parent's conversation.
+parent's conversation. A `deny` or `ask` rule written for the agent that started a subagent binds
+the subagent too: it never has more rights than that agent.
 
 A subagent receives your genuine messages and, separately, the task and guidance its parent agent
 gave it. Delegation may request ordinary actions; only your own words can request changes to
@@ -260,15 +261,15 @@ nav permissions revoke-validation <id>
 **Bypass** lets one session skip ordinary permission prompts.
 
 - Turn it on with `/bypass on` (and `/bypass off`), `alt+p` in the terminal, the **WithNav: Toggle
-  Bypass Permissions** command in VS Code, the **Bypass** button in the browser, or
-  `nav run --yes`.
+  Bypass Permissions** command or the shield of the panel in VS Code, the **Bypass** button in the
+  browser, or `nav run --yes`.
 - With it on, a call that a rule `ask` or the permission flow would have asked about runs once
   instead.
 - A `deny` rule still denies. Requests for WithNav's own configuration, credentials and keys
   **still ask you**. `nav run --yes` stops with exit code 3 on one.
 - It is off for every new or resumed session and is never saved. A session's subagents follow it.
-- A clear warning shows while it is on: `⚠ bypass` in the terminal, a badge in VS Code and the
-  browser.
+- A clear warning shows while it is on: `⚠ bypass` in the terminal, an orange crossed shield in VS
+  Code, a warning in the browser.
 - It is not a sandbox: `bash` keeps its access to your machine.
 
 ## Yolo

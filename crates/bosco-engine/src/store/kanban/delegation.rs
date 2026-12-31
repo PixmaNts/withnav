@@ -177,6 +177,16 @@ pub(in crate::store) fn task_interruption(
     }))
 }
 
+/// A task that succeeded settles what its earlier cut attempts may have sent: they count as
+/// completed from then on. A blocked end does not.
+fn settle_cut_attempts(tx: &Transaction<'_>, task: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE delegation_attempt SET outcome='completed' WHERE task_id=?1 AND ended_at IS NOT NULL",
+        [task],
+    )?;
+    Ok(())
+}
+
 fn close_attempt(
     tx: &Transaction<'_>,
     task: &str,
@@ -358,9 +368,9 @@ pub(in crate::store) fn start_locked(
 }
 
 /// The shared start write: moves `task_id` from `from` to running under `session_id`'s lock,
-/// bumping the revision and lock generation once. A manual relaunch uses `Failure` so a failed
-/// task never passes through `todo`, where the automatic dispatcher could claim it before the
-/// owner confirms or after a cancel (observed 2026-12-20). Returns the lock's generation, or
+/// bumping the revision and lock generation once. A manual relaunch starts from the failed or
+/// stopped state, so the task never passes through `todo`, where the automatic dispatcher could
+/// claim it before the owner confirms or after a cancel (observed 2026-12-20). Returns the lock's generation, or
 /// `None` when the row no longer matches; nothing is written then.
 fn start_from_locked(
     tx: &Transaction<'_>,
@@ -411,14 +421,35 @@ fn start_from_locked(
     Ok((changed == 1).then_some(generation))
 }
 
+/// Whether an attempt of task `$task` that did not run to its end had made a call that may act
+/// outside, such as a send, with no attempt succeeding since ([`settle_cut_attempts`]). Every
+/// attempt counts, not the last alone: one stopped or blocked before any call leaves the earlier
+/// send just as open to a second time.
+macro_rules! may_have_sent {
+    ($task:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM delegation_attempt a
+             JOIN delegation_attempt_call c ON c.task_id=a.task_id AND c.generation=a.generation
+             WHERE a.task_id=",
+            $task,
+            " AND a.outcome<>'completed' AND c.read_only=0 AND c.outcome IS NOT 'not_started')"
+        )
+    };
+}
+pub(in crate::store) use may_have_sent;
+
 /// A task `t` the automatic loop may start by itself, its persona, its predecessors and the bounds
 /// aside.
-const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
+const STARTS_ALONE: &str = concat!(
+    "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
     AND t.assignee_kind='persona'
     AND NOT EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=t.id)
     AND (t.creator_kind IN ('owner','persona')
          OR (t.creator_kind='workflow'
-             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))";
+             AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
+    AND NOT ",
+    may_have_sent!("t.id")
+);
 
 /// Blocks, for `reason`, the tasks to do that the automatic loop would start for `personas`, now
 /// or once their predecessors are done: the owner puts back to do those he still wants. Their
@@ -901,6 +932,9 @@ impl Store {
                         None => outcome,
                     });
                 }
+            }
+            if close.target == TaskState::Done {
+                settle_cut_attempts(tx, &close.task_id)?;
             }
             let evidence = serde_json::Value::from(evidence).to_string();
             tx.execute(

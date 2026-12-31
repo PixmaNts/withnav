@@ -112,6 +112,9 @@ pub struct Input<'a> {
     /// consulted, bypass is disabled, and no reusable approval is proposed.
     pub store: Option<&'a PermissionStore>,
     pub agent: &'a str,
+    /// The agent that started this one, for a helper: a written `deny` or `ask` that binds it
+    /// binds the helper too.
+    pub caller: Option<&'a str>,
     /// Identical consecutive calls in this turn, this one included; see [`DoomTracker`].
     pub repeats: usize,
     /// The Captain validated the exact content this call admits (a skill):
@@ -737,16 +740,48 @@ fn items(input: &Input<'_>) -> Result<Vec<Item>, Error> {
         )?),
         None => None,
     };
+    let bound_caller = match (input.bound, input.caller) {
+        (Some(_), Some(caller)) => Some(crate::permission::rules::agent_in_workspace(
+            caller,
+            &input.cx.workspace,
+        )?),
+        _ => None,
+    };
+    // How much a rule holds a call back.
+    let weight = |rule: &Option<Rule>| match rule.as_ref().map(|rule| rule.effect) {
+        Some(Effect::Deny) => 2,
+        Some(Effect::Ask) => 1,
+        Some(Effect::Allow) | None => 0,
+    };
     let find = |action: &str, resource: &str| {
-        input.store.map_or(Ok(None), |store| {
-            store.matching_bound(
-                action,
-                resource,
-                &input.cx.workspace,
-                input.agent,
-                bound_agent.as_ref(),
-            )
-        })
+        input
+            .store
+            .map_or(Ok(None), |store| -> Result<Option<Rule>, Error> {
+                let workspace = &input.cx.workspace;
+                let own = store.matching_bound(
+                    action,
+                    resource,
+                    workspace,
+                    input.agent,
+                    bound_agent.as_ref(),
+                )?;
+                let Some(caller) = input.caller else {
+                    return Ok(own);
+                };
+                // Never more than its caller: what refuses or asks it does the same to its helper.
+                let its = store.matching_bound(
+                    action,
+                    resource,
+                    workspace,
+                    caller,
+                    bound_caller.as_ref(),
+                )?;
+                Ok(if weight(&its) > weight(&own) {
+                    its
+                } else {
+                    own
+                })
+            })
     };
     let project = |action: &str, resource: String| RuleProposal {
         action: action.to_owned(),
@@ -960,7 +995,7 @@ fn opaque_deny(input: &Input<'_>) -> Result<Option<Rule>, Error> {
             RuleScope::Project(path) => {
                 crate::tools::resolved_path_key(path) == crate::tools::resolved_path_key(&workspace)
             }
-            RuleScope::Agent(name) => name == input.agent,
+            RuleScope::Agent(name) => name == input.agent || input.caller == Some(name.as_str()),
             // Saved for file calls only, and never consulted for a shell command.
             RuleScope::AgentInWorkspace { .. } => false,
         }))
@@ -1077,6 +1112,7 @@ mod tests {
                 cx: &self.cx,
                 store: Some(&self.store),
                 agent: "build",
+                caller: None,
                 repeats,
                 validated: false,
                 bound: None,
@@ -1110,6 +1146,7 @@ mod tests {
                 cx: &self.cx,
                 store: Some(&self.store),
                 agent: "build",
+                caller: None,
                 repeats: 1,
                 validated: true,
                 bound: None,
@@ -2498,6 +2535,7 @@ mod tests {
                 cx: &self.cx,
                 store: Some(&self.store),
                 agent: "build",
+                caller: None,
                 repeats,
                 validated: false,
                 bound: None,

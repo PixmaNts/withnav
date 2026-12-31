@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 pub const CREDENTIALS_ENV: &str = "CREDENTIALS_DIRECTORY";
 /// The credential holding the 32-byte secrets vault key.
 pub const VAULT_KEY_CREDENTIAL: &str = "vault-key";
-/// The credential holding the owner API's read-only bearer token.
-pub const HOST_TOKEN_CREDENTIAL: &str = "host-token";
 /// The credential holding the Telegram bot token.
 pub const TELEGRAM_BOT_TOKEN_CREDENTIAL: &str = "telegram-bot-token";
 
@@ -108,15 +106,6 @@ pub fn read_credential(name: &str) -> Result<Option<String>, CredentialError> {
         return Ok(None);
     };
     read_credential_from(&dir, name)
-}
-
-/// The credential's value when present, else the environment variable's value; the credential
-/// always wins over the environment.
-pub fn credential_or_env(credential: &str, env: &str) -> Result<Option<String>, CredentialError> {
-    if let Some(value) = read_credential(credential)? {
-        return Ok(Some(value));
-    }
-    Ok(std::env::var(env).ok())
 }
 
 #[cfg(test)]

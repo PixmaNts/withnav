@@ -25,7 +25,7 @@ the better shape once several editors or a terminal must share one navigator.
 - **Two channels, one process.** The conversation stays on HTTP and SSE. The editor's Language Server
   connection reaches the same server through `GET /v1/lsp`, and `nav lsp` is only the bridge from stdio.
 - **The server outlives its clients.** Quitting a client only disconnects it. The server stops on
-  `nav serve stop` (refused while a turn runs, unless `--force`), on a termination signal, or when its
+  `nav serve stop` (refused while a turn runs or waits for an authorisation, unless `--force`), on a termination signal, or when its
   lock file is deleted (on Unix, also when it is replaced). In that last case the data directory was removed or moved, and no
   client could find the server any more.
 - **Loopback and a token, always.** The server listens on `127.0.0.1` only. It writes its port and a new
@@ -36,7 +36,8 @@ the better shape once several editors or a terminal must share one navigator.
   open the editor's channel.
 - **A client refuses a server that does not match**: another protocol, another WithNav build, another
   configuration directory, or another catalogue than the one given with `--models`. It names
-  `nav serve stop` and never replaces a live server.
+  `nav serve stop` and never replaces a live server. One exception, after an update: the VS Code
+  extension asks a server of an older version to stop, unforced, before it starts `nav lsp`.
 
 The code is in `src/server/owner.rs` (lock, record, proof), `src/app/connect.rs` (find, check, start) and
 `src/app/serve.rs` (the life of the owner).

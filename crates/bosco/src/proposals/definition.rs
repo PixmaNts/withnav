@@ -1,5 +1,5 @@
-//! A workflow or a source version, as `workflow_propose`, `source_propose`, a return to an
-//! earlier version or a model replacement proposes it. The engine keeps it, checks it and accepts
+//! A workflow version, as `workflow_propose`, a return to an earlier version or a model
+//! replacement proposes it. The engine keeps it, checks it and accepts
 //! it itself: what the owner reads is read again each time, against the home as it is.
 
 use bosco_core::api::web::{Diagnostic, ProposalItem};
@@ -11,7 +11,6 @@ use crate::persona_host::HostCore;
 /// What stands for the content of the engine's own proposal `item`.
 pub(super) fn content(item: &ProposalItem) -> Content {
     let mut sheet = Sheet::accepted_by("Activer");
-    // A source has no page of its own: the workflows' page lists them.
     sheet.link = Some(match &item.target {
         Some(id) if item.kind == "workflow" => format!("#workflows/{id}"),
         _ => "#workflows".to_owned(),
@@ -58,12 +57,6 @@ fn why(problems: &[Diagnostic]) -> Option<String> {
         "unavailable_model" => "un modèle qu’il appelle n’est plus disponible",
         "unknown_persona" | "unknown_callable_persona" | "unavailable_persona" => {
             "un persona qu’il nomme n’est plus servi"
-        }
-        "unknown_task" | "task_not_todo" | "task_revision_changed" => {
-            "la tâche qu’il attend a changé"
-        }
-        "event_kind_schema_mismatch" => {
-            "cette source a déjà d’autres champs installés, que des workflows lisent"
         }
         _ => return Some(format!("elle n’est plus valide ({})", problem.message)),
     };

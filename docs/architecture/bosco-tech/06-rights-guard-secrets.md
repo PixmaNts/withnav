@@ -50,7 +50,8 @@ read, before a question to a human, before an « Always » rule is saved, and im
 - **It is not a wrapper around each tool.** A refresh of an MCP server's tools would install unwrapped ones,
   and loading a skill or asking a question is not a tool call.
 - A session with a gate refuses the harness's two modes that skip permissions (yolo and bypass).
-- A subagent shares its parent's gate.
+- A subagent shares its parent's gate, and the written « deny » and « ask » rules of the persona that
+  started it.
 
 In the owner's conversation, the owner answers a permission question in the web app or on Telegram. In a turn
 the owner is not part of, the call is refused to the persona, which goes on; the task ends `blocked` when it
@@ -80,8 +81,8 @@ events. Different behaviour for Bosco is written on its side, never by moving a 
 **`bash`** may be granted to a persona by name; no built-in persona holds it. It starts in the persona's
 folder but is **neither confined to it nor a sandbox**: a command can read, write and reach the network as the
 service's account can. A persona calls it in the owner's own conversation, through the permission flow, where
-each question allows one call, never « Always »; or in a task that is not scheduled, where a call that would be
-asked is refused.
+each question allows one call, never « Always »; or in a task, scheduled ones included, where a call that would
+be asked is refused.
 
 **`fetch`** may be granted the same way. It reads any http(s) address, the local network included, after the
 same permission flow.
@@ -104,10 +105,9 @@ on a local MCP program. Grant them as you would give access to the account.
 ## 4. Owner identity and answers
 
 - **Only the owner answers a question or a proposal**: in a paired browser, or with a Telegram button pressed by the owner's
-  account in a configured chat. The API's bearer token only reads.
+  account in a configured chat.
 - **Only an authenticated owner speaks as the owner.** A message becomes the owner's words (`OwnerText`) after
-  a paired browser's request with its header and origin, or a Telegram message of the configured owner. The
-  bearer token is a machine credential: a script that holds it must not speak as the owner.
+  a paired browser's request with its header and origin, or a Telegram message of the configured owner.
 - **Expiry is judged when the answer is processed.** An answer counts only for a pending question, bound to exactly
   what it showed, and applies once.
 - Telegram answers questions, never a proposal.

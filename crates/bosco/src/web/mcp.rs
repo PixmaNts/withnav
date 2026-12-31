@@ -562,6 +562,164 @@ fn disabled(declaration: &Value) -> Value {
     off
 }
 
+/// The id of the server edited: the path's, or for a new one the body's.
+fn edited_id(target: Option<Target>, edit: &mut Edit) -> Result<String, Refusal> {
+    match (target, edit.id.take()) {
+        (Some(Ok(RoutePath(id))), None) | (None, Some(id)) => Ok(id),
+        (Some(Err(_)), _) => Err(problem::not_found().into()),
+        _ => Err(problem::malformed().into()),
+    }
+}
+
+/// Refuses an edit that does not fit what is declared: a new server under a taken id, a change
+/// of an unknown one, a declaration or a token where the action takes none.
+fn check_edit(action: Action, previous: Option<&Value>, edit: &Edit) -> Result<(), Refusal> {
+    if action == Action::Create && previous.is_some() {
+        return Err(issue(
+            StatusCode::CONFLICT,
+            "mcp_exists",
+            "This server id is already declared",
+        )
+        .into());
+    }
+    if action != Action::Create && previous.is_none() {
+        return Err(problem::not_found().into());
+    }
+    if edit.server.is_some() == (action == Action::Remove)
+        || (edit.server.is_none() && edit.token.is_some())
+    {
+        return Err(problem::malformed().into());
+    }
+    Ok(())
+}
+
+/// Puts the header naming a new secret into the declaration when a token was typed; returns the
+/// secret's name and value.
+fn add_token(
+    state: &HostState,
+    dir: &Path,
+    id: &str,
+    edit: &mut Edit,
+) -> Result<Option<(String, String)>, Refusal> {
+    let (Some(typed), Some(server)) = (edit.token.take(), &mut edit.server) else {
+        return Ok(None);
+    };
+    let Some(value) = connections::clean_token(&typed.value) else {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "mcp_invalid",
+            "invalid value for header (value omitted)".to_owned(),
+        )
+        .into());
+    };
+    let Ok(name) = connections::free_secret_name(dir, id, |name| {
+        super::admin::secret_users(&state.engine, dir, name)
+    }) else {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "mcp_invalid",
+            "names a secret which cannot be read".to_owned(),
+        )
+        .into());
+    };
+    server
+        .headers
+        .retain(|header, _| !header.eq_ignore_ascii_case(&typed.header));
+    server.headers.insert(
+        typed.header.clone(),
+        Some(connections::reference(&typed.header, &name)),
+    );
+    Ok(Some((name, value.to_owned())))
+}
+
+/// Whether a declaration's `fields` say it is in service; none says nothing is.
+fn enabled(fields: Option<&Value>) -> bool {
+    fields.is_some_and(|fields| fields["enabled"] != false)
+}
+
+/// Refuses a change of the program run, or of where stored references are sent, that the owner
+/// has not confirmed.
+fn check_confirmations(
+    before: Option<&Value>,
+    after: Option<&Value>,
+    edit: &Edit,
+) -> Result<(), Refusal> {
+    // A variable (a preloaded library, a search path) changes what a program does as surely as an
+    // argument. A disabled server asks too: what is stored is what a later enabling would run.
+    let changes_command = after.is_some_and(|after| {
+        after["type"] == "stdio"
+            && (before.is_none_or(|before| {
+                before["command"] != after["command"] || before["env"] != after["env"]
+            }) || (enabled(Some(after)) && !enabled(before)))
+    });
+    if changes_command && !edit.confirm_command {
+        return Err(issue(
+            StatusCode::CONFLICT,
+            "mcp_confirm_command",
+            "Confirm running this command on Bosco's host",
+        )
+        .into());
+    }
+    let has_headers = |entry: &Value| {
+        entry["headers"]
+            .as_object()
+            .is_some_and(|headers| !headers.is_empty())
+    };
+    if !edit.confirm_origin
+        && let (Some(before), Some(after)) = (before, after)
+        && has_headers(before)
+        && has_headers(after)
+        && origin(&before["url"]) != origin(&after["url"])
+    {
+        return Err(issue(
+            StatusCode::CONFLICT,
+            "mcp_origin_changed",
+            "Confirm sending header references to the new origin",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Stores the typed token, then the declarations, over `previous` as it was read.
+fn store(
+    dir: &Path,
+    previous: Option<&str>,
+    text: &str,
+    token: Option<&(String, String)>,
+) -> Result<(), Refusal> {
+    // The secret first: a declaration never names one that is not stored.
+    if let Some((name, value)) = token
+        && let Err(error) = crate::secrets::set(dir, name, value)
+    {
+        tracing::warn!(%error, "storing an MCP token failed");
+        return Err(issue(
+            StatusCode::CONFLICT,
+            "vault_locked",
+            "the secrets vault is locked",
+        )
+        .into());
+    }
+    write_servers(dir, previous, text).map_err(|not| match not {
+        NotWritten::Linked => Refusal::from(issue(
+            StatusCode::CONFLICT,
+            "mcp_linked",
+            "persona-mcp.json is a symbolic link; edit its target by hand",
+        )),
+        NotWritten::Changed => issue(
+            StatusCode::CONFLICT,
+            "mcp_changed",
+            "MCP configuration changed; reload before saving",
+        )
+        .into(),
+        NotWritten::Failed(error) => {
+            tracing::error!(%error, "writing persona-mcp.json failed");
+            problem::internal().into()
+        }
+    })?;
+    Ok(())
+}
+
 async fn write(
     state: HostState,
     target: Option<Target>,
@@ -589,63 +747,16 @@ async fn write(
         )
         .into());
     }
-    let id = match (target, edit.id.take()) {
-        (Some(Ok(RoutePath(id))), None) | (None, Some(id)) => id,
-        (Some(Err(_)), _) => return Err(problem::not_found().into()),
-        _ => return Err(problem::malformed().into()),
-    };
+    let id = edited_id(target, &mut edit)?;
     let previous = entries.get(&id);
-    if action == Action::Create && previous.is_some() {
-        return Err(issue(
-            StatusCode::CONFLICT,
-            "mcp_exists",
-            "This server id is already declared",
-        )
-        .into());
-    }
-    if action != Action::Create && previous.is_none() {
-        return Err(problem::not_found().into());
-    }
-    if edit.server.is_some() == (action == Action::Remove)
-        || (edit.server.is_none() && edit.token.is_some())
-    {
-        return Err(problem::malformed().into());
-    }
+    check_edit(action, previous, &edit)?;
     let before = previous.map(fields).cloned();
     // The token's header is added as a reference to a secret that is stored only once the whole
     // save is accepted.
-    let mut token = None;
-    if let (Some(typed), Some(server)) = (edit.token.take(), &mut edit.server) {
-        let Some(value) = connections::clean_token(&typed.value) else {
-            return Err(refused(
-                StatusCode::BAD_REQUEST,
-                "mcp_invalid",
-                "invalid value for header (value omitted)".to_owned(),
-            )
-            .into());
-        };
-        let Ok(name) = connections::free_secret_name(dir, &id, |name| {
-            super::admin::secret_users(&state.engine, dir, name)
-        }) else {
-            return Err(refused(
-                StatusCode::BAD_REQUEST,
-                "mcp_invalid",
-                "names a secret which cannot be read".to_owned(),
-            )
-            .into());
-        };
-        server
-            .headers
-            .retain(|header, _| !header.eq_ignore_ascii_case(&typed.header));
-        server.headers.insert(
-            typed.header.clone(),
-            Some(connections::reference(&typed.header, &name)),
-        );
-        token = Some((name, value.to_owned()));
-    }
+    let token = add_token(&state, dir, &id, &mut edit)?;
     // A server whose reference cannot be resolved can be withdrawn as it is.
     let mut withdraws_stuck = current.unresolved.contains_key(&id);
-    if let Some(server) = edit.server {
+    if let Some(server) = edit.server.take() {
         match declare(previous, server) {
             Ok(declaration) => {
                 withdraws_stuck &= previous.is_some_and(|kept| disabled(kept) == declaration);
@@ -682,79 +793,16 @@ async fn write(
     }
     let entries = &next.entries;
     let after = entries.get(&id).map(fields);
-    let enabled = |entry: &Value| entry["enabled"] != false;
-    let was_enabled = before.as_ref().is_some_and(enabled);
-    let is_enabled = after.is_some_and(enabled);
-    // A variable (a preloaded library, a search path) changes what a program does as surely as an
-    // argument. A disabled server asks too: what is stored is what a later enabling would run.
-    let changes_command = after.is_some_and(|after| {
-        after["type"] == "stdio"
-            && (before.as_ref().is_none_or(|before| {
-                before["command"] != after["command"] || before["env"] != after["env"]
-            }) || (is_enabled && !was_enabled))
-    });
-    if changes_command && !edit.confirm_command {
-        return Err(issue(
-            StatusCode::CONFLICT,
-            "mcp_confirm_command",
-            "Confirm running this command on Bosco's host",
-        )
-        .into());
-    }
-    let has_headers = |entry: &Value| {
-        entry["headers"]
-            .as_object()
-            .is_some_and(|headers| !headers.is_empty())
-    };
-    if !edit.confirm_origin
-        && let (Some(before), Some(after)) = (&before, after)
-        && has_headers(before)
-        && has_headers(after)
-        && origin(&before["url"]) != origin(&after["url"])
-    {
-        return Err(issue(
-            StatusCode::CONFLICT,
-            "mcp_origin_changed",
-            "Confirm sending header references to the new origin",
-        )
-        .into());
-    }
-    if !edit.confirm_in_use && (action == Action::Remove || (was_enabled && !is_enabled)) {
+    check_confirmations(before.as_ref(), after, &edit)?;
+    let disabling = enabled(before.as_ref()) && !enabled(after);
+    if !edit.confirm_in_use && (action == Action::Remove || disabling) {
         let users = users(&state, &id).await?;
         if !users.is_empty() {
             return Err(problem::problem(StatusCode::CONFLICT, "mcp_in_use", users).into());
         }
     }
     let text = next.text.clone().unwrap_or_default();
-    // The secret first: a declaration never names one that is not stored.
-    if let Some((name, value)) = &token
-        && let Err(error) = crate::secrets::set(dir, name, value)
-    {
-        tracing::warn!(%error, "storing an MCP token failed");
-        return Err(issue(
-            StatusCode::CONFLICT,
-            "vault_locked",
-            "the secrets vault is locked",
-        )
-        .into());
-    }
-    write_servers(dir, current.text.as_deref(), &text).map_err(|not| match not {
-        NotWritten::Linked => Refusal::from(issue(
-            StatusCode::CONFLICT,
-            "mcp_linked",
-            "persona-mcp.json is a symbolic link; edit its target by hand",
-        )),
-        NotWritten::Changed => issue(
-            StatusCode::CONFLICT,
-            "mcp_changed",
-            "MCP configuration changed; reload before saving",
-        )
-        .into(),
-        NotWritten::Failed(error) => {
-            tracing::error!(%error, "writing persona-mcp.json failed");
-            problem::internal().into()
-        }
-    })?;
+    store(dir, current.text.as_deref(), &text, token.as_ref())?;
     let status = if action == Action::Create {
         StatusCode::CREATED
     } else {

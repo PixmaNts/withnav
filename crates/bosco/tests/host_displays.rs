@@ -112,17 +112,12 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(
-            engine.clone(),
-            dirs.browser_db(),
-            "0123456789abcdef0123456789abcdef".into(),
-            &config,
-        )
-        .unwrap()
-        .without_authentication(&config)
-        .unwrap()
-        .with_bosco_dirs(&dirs)
-        .with_conversations(Conversations::from_host(&personas));
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
+            .unwrap()
+            .without_authentication(&config)
+            .unwrap()
+            .with_bosco_dirs(&dirs)
+            .with_conversations(Conversations::from_host(&personas));
         Self {
             _root: root,
             dirs,

@@ -3,7 +3,6 @@
 pub mod blocks;
 pub mod origin;
 pub mod rights;
-pub mod source;
 pub mod validator;
 pub mod workflow;
 

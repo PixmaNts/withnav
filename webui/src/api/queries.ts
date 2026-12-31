@@ -37,10 +37,6 @@ export const useSkills = (id: string | null, live: boolean) =>
 export const useIntent = (ws: string | null) =>
   useQuery({ queryKey: keys.intent(ws ?? ""), queryFn: () => api.intent(ws!), enabled: !!ws, refetchInterval: 20_000, retry: false });
 
-/** The context gauge of a live session; `context.updated` is live-only, so a reopened stream lacks it. */
-export const useContextSnapshot = (id: string | null, live: boolean) =>
-  useQuery({ queryKey: keys.context(id ?? ""), queryFn: () => api.context(id!), enabled: !!id && live, retry: false });
-
 /** What the session did, from the server's fold of its stored events; read again by the caller on each change. */
 export const useLedger = (id: string | null) =>
   useQuery({ queryKey: keys.ledger(id ?? ""), queryFn: () => api.ledger(id!), enabled: !!id, retry: false });

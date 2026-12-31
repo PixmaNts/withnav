@@ -43,17 +43,7 @@ L’archive contient deux programmes, `bosco` et `bosco-n1-worker`. Gardez-les e
 
 La commande écrit un service `systemd` et un fichier de réglages, sans rien démarrer. Elle affiche ensuite une liste d’étapes en anglais. Si vous avez défini `XDG_CONFIG_HOME`, remplacez `~/.config` par sa valeur dans tout ce guide. Les lignes qui contiennent `systemd-creds` sont facultatives : elles servent à chiffrer les clés pour `systemd`.
 
-## 5. Créer le jeton du serveur
-
-Bosco refuse de démarrer sans un jeton, une longue suite de caractères tirée au hasard. Il sert aux scripts qui lisent l’état de Bosco. Vous n’aurez jamais à le taper dans le navigateur.
-
-```sh
-printf 'BOSCO_TOKEN=%s\n' "$(openssl rand -hex 32)" >> ~/.config/bosco/env
-```
-
-Ce fichier n’est lisible que par vous.
-
-## 6. Créer le coffre des secrets
+## 5. Créer le coffre des secrets
 
 Le coffre chiffre les secrets que vous confierez à Bosco, comme le jeton de votre bot Telegram.
 
@@ -63,7 +53,7 @@ Le coffre chiffre les secrets que vous confierez à Bosco, comme le jeton de vot
 
 La commande finit par `state: unlocked`. La clé du coffre est dans `~/.config/bosco/vault.key`. **Copiez ce fichier en lieu sûr** : il n’est dans aucune sauvegarde.
 
-## 7. Démarrer
+## 6. Démarrer
 
 ```sh
 systemctl --user daemon-reload
@@ -73,7 +63,7 @@ loginctl enable-linger $USER
 
 La dernière commande garde Bosco actif quand vous fermez votre session.
 
-## 8. Vérifier
+## 7. Vérifier
 
 ```sh
 journalctl --user -u bosco -n 20
@@ -93,7 +83,7 @@ Ne copiez pas la seconde ligne : il y manque `--home`. La bonne commande est à
 Faites les étapes 1 à 3, puis lancez Bosco dans un terminal :
 
 ```sh
-BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosco-home serve
+~/bosco-home/bin/current/bosco --home ~/bosco-home serve
 ```
 
 Laissez ce terminal ouvert. `Ctrl-C` arrête Bosco, et avec lui tous les départs prévus.

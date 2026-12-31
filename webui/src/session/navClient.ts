@@ -4,7 +4,8 @@ import { api } from "../api/client";
 import { authHeaders, reportUnauthorized } from "../api/http";
 import type { SessionClient } from "./client";
 
-export function navSessionClient(workspace: string | null): SessionClient {
+/** `editor`: the sessions it creates have an editor beside them, so nav gets the tools that act on it. */
+export function navSessionClient(workspace: string | null, editor = false): SessionClient {
   const ws = () => {
     if (!workspace) throw new Error("Choose a workspace first.");
     return workspace;
@@ -13,7 +14,7 @@ export function navSessionClient(workspace: string | null): SessionClient {
     scope: workspace ?? "",
     list: () => api.sessions(ws()),
     summary: api.session,
-    create: (request) => api.create({ workspace: ws(), ...request }),
+    create: (request) => api.create({ workspace: ws(), ...request, ...(editor ? { editor } : {}) }),
     resume: (id) => api.create({ workspace: ws(), resume: id }),
     remove: api.remove,
     models: () => api.models(ws()),

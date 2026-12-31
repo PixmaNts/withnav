@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode, header};
 use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
+#[cfg(unix)]
 use bosco::personas::{BUILTIN, Persona};
 use bosco::profile;
 use bosco::web::{Conversations, HostConfig, HostState, router};
@@ -25,7 +26,6 @@ use wiremock::{Mock, MockServer};
 #[path = "support/personas.rs"]
 mod support;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const NOTES: &str = "---\ndescription: Keeps notes\n---\nYou keep the owner's notes.\n";
 
@@ -118,7 +118,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas));
         Self {
@@ -357,7 +357,7 @@ async fn slow_model() -> MockServer {
 // When the owner pauses it, writes to it, reads it, restarts, then resumes it
 // Then the list says it is paused, a new message or conversation is refused with the reason and
 //   reaches no model, its conversations stay readable, the pause outlives the restart, and the
-//   resume delivers again; a bearer cannot pause, and an unknown persona is not found
+//   resume delivers again; an unknown persona is not found
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_persona_refuses_new_messages_and_stays_readable() {
     let host = Host::new().await;
@@ -365,16 +365,6 @@ async fn a_paused_persona_refuses_new_messages_and_stays_readable() {
     assert_eq!(host.say("notes", &id, "Bonjour").await.0, StatusCode::OK);
     host.ended("notes", &id, 1).await;
     assert_eq!(host.entry("notes").await.unwrap(), json!({"id": "notes"}));
-    let bearer = [("authorization", &*format!("Bearer {TOKEN}"))];
-    let ((status, _), _) = host
-        .send(
-            "POST",
-            "/api/v1/personas/notes/pause",
-            &Value::Null,
-            &bearer,
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         host.post("/api/v1/personas/nobody/pause", Value::Null)
             .await
@@ -807,6 +797,7 @@ async fn a_folder_the_owner_chose_is_never_erased() {
 // When the owner deletes it, restarts twice, restores it and restarts
 // Then it does not come back by itself; its restore is refused while its data waits to be erased,
 //   offered after, and brings back the built-in definition; nothing else can be restored
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_built_in_persona_comes_back_only_when_restored() {
     let host = Host::new().await;

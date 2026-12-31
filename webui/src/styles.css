@@ -633,6 +633,10 @@ a:hover {
   background: linear-gradient(90deg, color-mix(in srgb, var(--mu) 10%, transparent), transparent);
   padding: 9px 12px;
 }
+.msg-context {
+  color: var(--mu);
+  font: 11px var(--font-mono);
+}
 .byline {
   color: var(--mu);
   font-size: 11px;
@@ -647,6 +651,15 @@ a:hover {
   color: var(--ac);
   font-size: 11.5px;
   margin-bottom: -5px;
+}
+.byline:has(.took) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.byline .took {
+  color: var(--mu);
+  font-size: 11px;
 }
 .msg-cog.plan > .byline {
   color: var(--bl);
@@ -796,10 +809,12 @@ a:hover {
   max-height: 260px;
   overflow: auto;
 }
-.preview .add {
+.preview .add,
+.md pre .add {
   color: var(--gr);
 }
-.preview .del {
+.preview .del,
+.md pre .del {
   color: var(--rd);
 }
 .preview .ctx {
@@ -890,6 +905,11 @@ a:hover {
   padding: 0;
   color: var(--at);
   font-size: 12px;
+}
+.file-link {
+  font: inherit;
+  text-align: inherit;
+  overflow-wrap: anywhere;
 }
 .link-btn:hover {
   text-decoration: underline;
@@ -995,6 +1015,16 @@ a:hover {
   padding: 8px 10px;
   overflow: auto;
   line-height: 1.6;
+}
+.code-head {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+}
+.code-head span {
+  margin-right: auto;
 }
 .md pre code {
   color: var(--tx);
@@ -1123,11 +1153,6 @@ a:hover {
 }
 .composer-error {
   color: var(--rd);
-  font-size: 12px;
-  margin-top: 6px;
-}
-.composer-hint {
-  color: var(--mu);
   font-size: 12px;
   margin-top: 6px;
 }
@@ -1298,6 +1323,11 @@ a:hover {
 .m-row.active {
   outline: 1px solid color-mix(in srgb, var(--ac) 50%, transparent);
   outline-offset: -1px;
+}
+.star {
+  margin-left: 6px;
+  color: var(--mu);
+  cursor: pointer;
 }
 .m-row .mark {
   color: var(--ac);
@@ -2076,6 +2106,10 @@ a:hover {
   }
   .p-item .group {
     display: none;
+  }
+  /* The slash list writes the name first: in the column that shrinks, its description covered it. */
+  .slash .p-item {
+    grid-template-columns: auto minmax(0, 1fr) auto;
   }
   /* Rows a finger can hit, and the workspace actions always visible (no hover). */
   .sess,

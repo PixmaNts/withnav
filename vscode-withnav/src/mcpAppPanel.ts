@@ -1,6 +1,66 @@
 import * as vscode from "vscode";
-import type { ChatBackend, McpAppDescriptor, OpenMcpApp } from "./chatProtocol";
-import { McpAppCalls } from "./mcpAppCalls";
+import { McpAppCalls, type McpAppApproval } from "./mcpAppCalls";
+import type { Server } from "./server";
+
+export interface McpAppDescriptor {
+  callId: string;
+  server: string;
+  tool: string;
+  resourceUri?: string;
+  html?: string;
+  url?: string;
+  args?: Record<string, unknown>;
+  output?: string;
+  metadata?: Record<string, unknown>;
+}
+
+/** An app on screen, with the session it was opened from: that session's rules decide its calls. */
+export interface OpenMcpApp extends McpAppDescriptor {
+  sessionId: string;
+}
+
+export interface McpResourceBody {
+  uri: string;
+  mime_type: string;
+  text?: string | null;
+  blob?: string | null;
+}
+
+/** What an app panel asks of the WithNav server. */
+export interface McpBackend {
+  mcpAppFrame?(server: string, source: { uri: string } | { html: string }): Promise<string>;
+  readMcpResource?(server: string, uri: string): Promise<McpResourceBody>;
+  callMcpTool?(sessionId: string, server: string, name: string, args: Record<string, unknown>, approval?: McpAppApproval): Promise<unknown>;
+}
+
+export function serverMcpBackend(server: Server): Required<McpBackend> {
+  /** The server's JSON answer; a refusal throws with its `reason` and `question`. */
+  async function json(path: string, body?: unknown): Promise<{ body: any; url: string }> {
+    const response = await server.request(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const answer: any = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const detail = String(answer?.error ?? `HTTP ${response.status}`);
+      // A rule's refusal is the Captain's own decision, shown to him as the server says it.
+      const message = answer?.reason === "mcp_permission_denied" ? detail : `cognition server: ${detail}`;
+      throw Object.assign(new Error(message), { reason: answer?.reason, question: answer?.question });
+    }
+    return { body: answer, url: response.url };
+  }
+  return {
+    async mcpAppFrame(name, source) {
+      // The server parks the document and answers the one-time address that serves it under its own policy.
+      const { body, url } = await json(`/v1/mcp/${encodeURIComponent(name)}/app`, source);
+      if (typeof body?.path !== "string" || !body.path.startsWith("/mcp-app/")) throw new Error("The WithNav server did not return an app document.");
+      return new URL(body.path, url).href;
+    },
+    async readMcpResource(name, uri) {
+      return (await json(`/v1/mcp/${encodeURIComponent(name)}/resource?uri=${encodeURIComponent(uri)}`)).body;
+    },
+    async callMcpTool(sessionId, name, tool, args, approval) {
+      return (await json(`/v1/mcp/${encodeURIComponent(name)}/call`, { session_id: sessionId, name: tool, arguments: args, approval })).body;
+    },
+  };
+}
 
 // One entry per open panel. The panel has a single message receiver, registered
 // when the panel is created; it reads `backend` and `app` from this entry, so a
@@ -8,7 +68,7 @@ import { McpAppCalls } from "./mcpAppCalls";
 // webview RPC run the MCP tool once per earlier open or reload.
 interface PanelEntry {
   panel: vscode.WebviewPanel;
-  backend: ChatBackend;
+  backend: McpBackend;
   app: OpenMcpApp;
   // The calls of the document on screen, and the tools the Captain allowed while the app is open.
   calls: McpAppCalls;
@@ -64,7 +124,7 @@ function randomNonce(): string {
   return Buffer.from(bytes).toString("base64");
 }
 
-export async function openMcpAppPanel(backend: ChatBackend, app: OpenMcpApp): Promise<void> {
+export async function openMcpAppPanel(backend: McpBackend, app: OpenMcpApp): Promise<void> {
   const key = `${app.server}:${app.resourceUri ?? app.url ?? app.tool}`;
   const title = `MCP App · ${app.server} (${app.tool})`;
   let entry = activePanels.get(key);

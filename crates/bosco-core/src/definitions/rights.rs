@@ -13,11 +13,7 @@
 //! host's native tools asks for `native:<name>` the same way.
 //!
 //! A workflow also reads, without a written rule, the sites its `fetch` tool steps write in plain:
-//! each is the same `net:` right as a source's ([`fetched_sites`]).
-//!
-//! A source holds one right instead: `net:<scheme>://<host>[:<port>]` for the canonical origin of
-//! its fixed fetch URL. The origin is lowercased with the default port omitted, so two spellings
-//! of one origin are one right, and the approval binds exactly that origin (`rights::NET_RIGHT`).
+//! each is a `net:` right ([`fetched_sites`]).
 
 use super::blocks;
 use super::workflow::{Step, StepKind, Tool, Workflow};
@@ -36,7 +32,7 @@ pub const NATIVE_RIGHT: &str = "native:";
 /// A definition never holds it (a server id is not empty), so it cannot be an MCP server's.
 pub const NATIVE_SERVER: &str = "";
 
-/// What starts the right to fetch one source origin: `net:<scheme>://<host>[:<port>]`.
+/// What starts the right to fetch one site: `net:<scheme>://<host>[:<port>]`.
 pub(crate) const NET_RIGHT: &str = "net:";
 
 /// Rights the proposed version holds and the base does not (`added`), and the reverse
@@ -159,15 +155,8 @@ pub fn inputs(definition: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// Every right `definition` holds: its inputs, its tool calls and the sites it reads, or for a
-/// source the canonical origin of its one fixed fetch URL.
+/// Every right `definition` holds: its inputs, its tool calls and the sites it reads.
 fn rights(definition: &Value) -> BTreeSet<String> {
-    if definition["kind"] == super::source::KIND {
-        return super::source::fetch_origin(definition)
-            .map(|origin| format!("{NET_RIGHT}{origin}"))
-            .into_iter()
-            .collect();
-    }
     let mut rights = inputs(definition);
     let Ok(workflow) = Workflow::read(definition) else {
         return rights;
@@ -331,31 +320,5 @@ mod tests {
             &secure,
             &Url::parse("http://example.org/").unwrap()
         ));
-    }
-
-    #[test]
-    fn source_rights_name_the_canonical_origin() {
-        let source = |url: &str| json!({"kind": "source", "fetch": {"url": url}});
-        assert_eq!(
-            delta(None, &source("https://example.org/feed.json")).to_value(),
-            json!({"added": ["net:https://example.org"], "removed": []})
-        );
-        assert_eq!(
-            delta(None, &source("https://example.org:8443/feed.json")).to_value(),
-            json!({"added": ["net:https://example.org:8443"], "removed": []})
-        );
-        assert_eq!(
-            delta(None, &source("https://Example.ORG:443/feed.json")).to_value(),
-            json!({"added": ["net:https://example.org"], "removed": []})
-        );
-        let base = source("https://example.org/feed.json");
-        let moved = source("https://Example.org:8443/feed.json");
-        assert_eq!(
-            delta(Some(&base), &moved).to_value(),
-            json!({
-                "added": ["net:https://example.org:8443"],
-                "removed": ["net:https://example.org"]
-            })
-        );
     }
 }

@@ -14,9 +14,9 @@ import { useSessionChat } from "./useSessionChat";
 
 export type { Draft, Selection } from "./useSessionChat";
 
-export function useChat(workspace: string | null, sessionId: string | null, onCreated: (id: string) => void) {
+export function useChat(workspace: string | null, sessionId: string | null, onCreated: (id: string) => void, { editor = false, abandoned }: { editor?: boolean; abandoned?: () => boolean } = {}) {
   const qc = useQueryClient();
-  const client = useMemo(() => navSessionClient(workspace), [workspace]);
+  const client = useMemo(() => navSessionClient(workspace, editor), [workspace, editor]);
   const onEnvelope = useCallback(
     (envelope: Envelope) => {
       // The servers are the service's: the event updates the one shared query.
@@ -37,7 +37,7 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
     },
     [qc, workspace, sessionId],
   );
-  const core = useSessionChat(client, sessionId, onCreated, { onEnvelope });
+  const core = useSessionChat(client, sessionId, onCreated, { onEnvelope, abandoned });
   const { stream, view, summary, readOnly, stopped, setError, withErrors, ensureLive, setDraft, agentId } = core;
   // `mcp.status` is live-only: what changed before this subscription is read back once it is live.
   useEffect(() => {
@@ -50,8 +50,9 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
   const bypassGuard = useRef(false);
 
   const bypassReason = !sessionId ? "Send a first message to enable bypass" : readOnly ? "This session is read-only" : stopped ? "Archived sessions cannot change bypass" : !summary ? "Loading session" : bypassPending ? "Updating bypass…" : undefined;
+  /** `false`: not done, and the reason is said. */
   const setBypass = useCallback(async (enabled: boolean) => {
-    if (bypassReason || bypassGuard.current || !sessionId) return;
+    if (bypassReason || bypassGuard.current || !sessionId) return false;
     bypassGuard.current = true;
     setBypassPending(true);
     setError(null);
@@ -59,7 +60,11 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
       const result = await api.setBypass(sessionId, enabled);
       qc.setQueryData(keys.session(sessionId), (old: typeof summary | undefined) => old && (old.bypass_seq ?? -1) <= result.bypass_seq ? { ...old, bypass: result.enabled, bypass_seq: result.bypass_seq } : old);
       if (workspace) void qc.invalidateQueries({ queryKey: keys.sessions(workspace) });
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    }
     finally { bypassGuard.current = false; setBypassPending(false); }
   }, [bypassReason, sessionId, qc, workspace, setError]);
 
@@ -140,8 +145,15 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
     },
   } : undefined, [sessionId, readOnly, secretList, afterSecretChange]);
 
+  /** Takes a paused turn up again; nav pauses a root conversation as it does a subagent. */
+  const continuePause = useCallback(async () => {
+    if (!sessionId) return;
+    await withErrors(() => api.continueChild(sessionId, sessionId, view.pause?.token));
+  }, [sessionId, view.pause, withErrors]);
+
   return {
     ...core,
+    continuePause,
     secrets: secretActions,
     secretError,
     refreshSecrets,

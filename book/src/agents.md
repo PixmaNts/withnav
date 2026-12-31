@@ -118,8 +118,8 @@ into one of these folders.
 
 An agent can start a subagent with the `task` tool. A subagent is a real child session with its
 own transcript. In the terminal client, the browser and VS Code you can open a subagent's read-only
-transcript while the parent chat stays open. A subagent's permission requests appear in the
-**parent** conversation, and you answer them there. Its result comes back to the parent once, as
+transcript; in VS Code it takes the conversation's place until you go back. A subagent's permission
+requests appear in the **parent** conversation, and you answer them there. Its result comes back to the parent once, as
 text labelled untrusted.
 
 A session runs up to `subagents.max_concurrent` subagents at once (default 4). A subagent's

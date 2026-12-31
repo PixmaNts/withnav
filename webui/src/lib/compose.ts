@@ -70,6 +70,27 @@ export function sessionTitle(title: string | null | undefined, untitled = "Untit
   return text || untitled;
 }
 
+/**
+ * Splits a message into its words and a short label of the block the VS Code panel appended to say
+ * what the editor showed (`vscode-withnav/src/editorContext.ts`): `src/a.py:9-14 selected`.
+ */
+export function readEditorContext(text: string): { text: string; context?: string } {
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith("</editor-context>")) return { text };
+  // The first block opening on its own line is the panel's: selected text can only come after it.
+  const at = trimmed.startsWith("<editor-context>\n") ? 0 : trimmed.indexOf("\n<editor-context>\n");
+  if (at < 0) return { text };
+  const lines = trimmed.slice(at).split("\n").filter(Boolean).slice(1, -1);
+  const focused = /^focused: (.+) \([^()]*\) line (\d+), column \d+$/.exec(lines[0] ?? "");
+  const selected = /^selection: lines? (\d+(?:-\d+)?)/.exec(lines[1] ?? "");
+  const open = Number(/^open files \((\d+)\):/.exec(lines.at(-1) ?? "")?.[1] ?? 0);
+  const files = `${open} ${open === 1 ? "file" : "files"} open`;
+  const context = !focused ? files
+    : selected ? `${focused[1]}:${selected[1]} selected`
+    : `${focused[1]}:${focused[2]}${open > 1 ? ` · ${files}` : ""}`;
+  return { text: trimmed.slice(0, at).trimEnd(), context };
+}
+
 /** Splits a stored Captain message back into its delegation flag and text. */
 export function readDelegation(text: string): { delegated: boolean; text: string } {
   if (text.startsWith(DELEGATION_LINE)) return { delegated: true, text: text.slice(DELEGATION_LINE.length).replace(/^\s*\n/, "").trimStart() };

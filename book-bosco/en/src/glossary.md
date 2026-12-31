@@ -29,9 +29,8 @@ One word, one meaning.
 | **Scheduled task** | A task Bosco makes again at its time, once or regularly | Every Monday, the price of the shopping |
 | **Workflow** | A series of steps written in advance, accepted by you, replayed as it is | Every morning, the weather then the watering |
 | **Run** | One pass of a workflow | The one of this morning at 8:00 |
-| **Trigger** | What starts something: a time, a source, a finished task, a button | « On the 1st of the month » |
+| **Trigger** | What starts something: a time, a note, a button | « On the 1st of the month » |
 | **Reminder** | A trigger that only sends you a message | Take out the bins |
-| **Source** | A web address read again at regular intervals; each new item is a trigger | The feed of weather alerts |
 
 ## Showing
 

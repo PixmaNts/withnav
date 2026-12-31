@@ -12,13 +12,11 @@ pub mod history;
 mod ids;
 pub mod kanban;
 pub mod notes;
-pub mod owner_done;
 pub mod ports;
 mod refusal;
 mod run;
 pub mod run_questions;
 pub mod settings;
-pub mod source;
 pub mod steps;
 mod store;
 pub mod workers;
@@ -38,7 +36,6 @@ pub use engine::{
 pub use guard::Permit;
 pub use refusal::{NoteReason, Refusal};
 pub use run_questions::QUESTION_LIFETIME;
-pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 pub use store::{Outgoing, Posted, Sending};
 pub use store::{SCHEMA_VERSION, unfinished_run_states};
 

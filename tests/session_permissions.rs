@@ -1033,6 +1033,11 @@ async fn a_restart_expires_the_pending_request_without_replaying_it() {
     assert!(!target.exists(), "nothing is replayed");
     let next = body_of(&provider, 1);
     assert!(next.contains("\"tool_call_id\":\"w1\""), "{next}");
+    // It only waited for the answer: the model is not told it may have acted.
+    assert!(
+        next.contains("may not have run") && !next.contains("may have been done"),
+        "{next}"
+    );
     assert!(next.contains("carry on"));
 }
 

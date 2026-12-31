@@ -2,7 +2,6 @@
 //! Each reads, decides and writes in one transaction.
 #![allow(clippy::disallowed_macros)]
 
-use super::owner_done::wake_on_owner_done;
 use super::{Store, StoreError};
 use crate::kanban::{
     OwnerChange, OwnerOutcome, TaskFields, TaskFind, TaskStepUpdate, TaskUpdateRefusal,
@@ -60,7 +59,9 @@ pub(crate) use delegation::{
     AGENT_LOCK, AgentRecord, AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart,
     OWNER_TASK_LOCK, SCHEDULED_TASK_LOCK, auto_task_usage_bucket, started_by,
 };
-pub(in crate::store) use delegation::{block_auto_tasks, start_locked, task_interruption};
+pub(in crate::store) use delegation::{
+    block_auto_tasks, may_have_sent, start_locked, task_interruption,
+};
 
 impl Store {
     /// The ids of the ordinary tasks a find step's literal fields select, in id order, at most
@@ -129,14 +130,12 @@ const MAX_FIND: usize = 33;
 
 impl Store {
     /// Applies the owner's `change` to task `id` if it is still at `expected_revision`, bumping the
-    /// revision once. A move from to do to done wakes, in the same transaction, every workflow
-    /// owed this transition ([`wake_on_owner_done`]), or writes nothing.
+    /// revision once.
     pub(crate) async fn change_task_as_owner(
         &self,
         id: String,
         expected_revision: u64,
         change: OwnerChange,
-        now: i64,
     ) -> Result<OwnerOutcome, StoreError> {
         self.write(move |tx| {
             let Some(task) = super::views::task_by_id(tx, &id)? else {
@@ -154,7 +153,7 @@ impl Store {
             {
                 return Ok(OwnerOutcome::Dependency(refusal));
             }
-            write_owner_change(tx, &task, &fields, now)?;
+            write_owner_change(tx, &task, &fields)?;
             Ok(OwnerOutcome::Applied)
         })
         .await
@@ -165,7 +164,6 @@ fn write_owner_change(
     tx: &Transaction<'_>,
     task: &TaskItem,
     fields: &TaskFields,
-    now: i64,
 ) -> rusqlite::Result<()> {
     let state = match fields.state {
         Some(target) => target.name(),
@@ -216,9 +214,6 @@ fn write_owner_change(
     }
     if let Some(after) = &fields.after {
         dependency::replace_dependencies(tx, &task.id, after)?;
-    }
-    if let Some(target) = fields.state {
-        wake_on_owner_done(tx, now, task, target)?;
     }
     Ok(())
 }

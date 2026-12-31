@@ -329,8 +329,7 @@ pub enum Finish {
 impl Engine {
     /// Mark task `id` done for the owner, if it is still at `expected_revision` and to do,
     /// blocked, manually waiting or a workflow's structured wait. The caller authenticated the
-    /// owner. An ordinary task moved from to do to done wakes, in the same write, every approved
-    /// workflow subscribed to that task at `expected_revision` (`kanban.owner_done@1`).
+    /// owner.
     pub async fn finish_task_as_owner(
         &self,
         id: &str,
@@ -357,12 +356,7 @@ impl Engine {
     ) -> Result<Edit, EngineError> {
         let outcome = self
             .store
-            .change_task_as_owner(
-                id.to_owned(),
-                expected_revision,
-                change,
-                self.clock_now_ms()?,
-            )
+            .change_task_as_owner(id.to_owned(), expected_revision, change)
             .await?;
         Ok(match outcome {
             OwnerOutcome::Applied => {

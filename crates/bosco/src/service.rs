@@ -33,8 +33,6 @@ const UNIT_NAME: &str = "bosco.service";
 const ENV_DIR: &str = crate::dirs::APP_NAME;
 pub(crate) const ENV_FILE: &str = "env";
 pub(crate) const CREDENTIALS_DIR: &str = "credentials";
-/// The owner API's read-only token, when no credential gives it.
-pub(crate) const BEARER_ENV: &str = "BOSCO_TOKEN";
 /// Where `serve` listens unless told otherwise.
 const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8711);
 const LISTEN: &str = "--listen";
@@ -183,11 +181,8 @@ fn link_pointer(_folder: &Path, _pointer: &Path) -> io::Result<()> {
 
 /// Every credential the service reads, in unit order.
 fn credential_names(config_dir: &Path) -> Vec<String> {
-    // A provider's variable name has no `-`, so it never repeats one of these three.
-    let mut names = vec![
-        crate::vault::CREDENTIAL_NAME.to_owned(),
-        crate::credentials::HOST_TOKEN_CREDENTIAL.to_owned(),
-    ];
+    // A provider's variable name has no `-`, so it never repeats one of these two.
+    let mut names = vec![crate::vault::CREDENTIAL_NAME.to_owned()];
     names.extend(provider_env_names(config_dir));
     names.push(crate::credentials::TELEGRAM_BOT_TOKEN_CREDENTIAL.to_owned());
     names
@@ -383,10 +378,10 @@ fn systemd_argument(value: &str, escape_dollars: bool) -> String {
 
 fn env_template(config_dir: &Path) -> String {
     let mut providers = provider_env_names(config_dir);
-    providers.remove(BEARER_ENV);
     providers.remove(telegram::TOKEN_ENV);
-    std::iter::once(BEARER_ENV)
-        .chain(providers.iter().map(String::as_str))
+    providers
+        .iter()
+        .map(String::as_str)
         .chain([telegram::TOKEN_ENV])
         .map(|name| format!("# {name}=\n"))
         .collect()

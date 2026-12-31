@@ -5,11 +5,11 @@
 //! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
 #![allow(clippy::disallowed_macros)]
 
-use super::effects::{NEEDS_RULE, TEXT_TRUNCATED};
+use super::effects::{APP_NO_ANSWER, NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
-use crate::ids::{sql_clock_receipt, sql_hand_marker, sql_owner_done_event};
+use crate::ids::{sql_clock_receipt, sql_hand_marker};
 use bosco_core::api::web::{
     ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, WorkflowOutage,
 };
@@ -64,12 +64,6 @@ pub(crate) struct WorkflowRow {
     pub(crate) definition: Option<(String, String)>,
     /// The persona the workflow is linked to, when recorded.
     pub(crate) persona: Option<String>,
-    /// The run the owner's completion of the task its active version names started, with its
-    /// state, once admitted.
-    pub(crate) owner_done_run: Option<(String, String)>,
-    /// Whether that task is still an ordinary task to do at the revision named: `None` when the
-    /// version names no task or the task is gone.
-    pub(crate) owner_done_pending: Option<bool>,
     /// The id of the event the clock admitted last for the active version: its one instant or
     /// its latest occurrence.
     pub(crate) clock_receipt: Option<String>,
@@ -112,39 +106,10 @@ pub(crate) struct RunRecord {
     pub(crate) effects: Vec<RunEffect>,
 }
 
-/// The task an active version's `kanban.owner_done@1` subscription names, or NULL. A stored
-/// definition that is not JSON (legacy rows exist) reads as NULL instead of failing the whole
-/// list: SQLite's CASE evaluates its THEN only once json_valid held.
-macro_rules! owner_done_task {
-    () => {
-        "(CASE WHEN json_valid(v.definition) THEN CASE
-           WHEN json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1'
-             AND json_type(v.definition,'$.subscribe[0].revision')='integer'
-           THEN json_extract(v.definition,'$.subscribe[0].task_id') END END)"
-    };
-}
-
-/// The revision that subscription names, or NULL, read as [`owner_done_task`] is.
-macro_rules! owner_done_revision {
-    () => {
-        "(CASE WHEN json_valid(v.definition) THEN CASE
-           WHEN json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1'
-             AND json_type(v.definition,'$.subscribe[0].revision')='integer'
-           THEN json_extract(v.definition,'$.subscribe[0].revision') END END)"
-    };
-}
-
 // Creation sequences are row ids, as for tasks and questions: workflows and runs are never deleted
 // and the store never runs a plain VACUUM, so the order of a page never changes.
 const WORKFLOW_COLUMNS: &str = concat!(
     "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,
-    (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='kanban' AND e.event_id=", sql_owner_done_event!(owner_done_task!(), concat!("(", owner_done_revision!(), " + 1)")), "),
-    (SELECT t.kind='task' AND t.state='todo' AND t.revision=",
-    owner_done_revision!(),
-    " FROM task t WHERE t.id=",
-    owner_done_task!(),
-    "),
     ",
     sql_clock_receipt!("w.id", "w.active_version"),
     ",
@@ -190,19 +155,14 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
         subscriptions: vec![],
         definition: hash.zip(text),
         persona: row.get(8)?,
-        owner_done_run: row.get::<_, Option<String>>(9)?.and_then(|joined| {
+        clock_receipt: row.get(9)?,
+        clock_run: row.get::<_, Option<String>>(10)?.and_then(|joined| {
             let (id, state) = joined.split_once('\u{1f}')?;
             Some((id.to_owned(), state.to_owned()))
         }),
-        owner_done_pending: row.get(10)?,
-        clock_receipt: row.get(11)?,
-        clock_run: row.get::<_, Option<String>>(12)?.and_then(|joined| {
-            let (id, state) = joined.split_once('\u{1f}')?;
-            Some((id.to_owned(), state.to_owned()))
-        }),
-        activated_ms: row.get(13)?,
-        persona_paused: row.get(14)?,
-        skipped_through_ms: row.get(15)?,
+        activated_ms: row.get(11)?,
+        persona_paused: row.get(12)?,
+        skipped_through_ms: row.get(13)?,
     })
 }
 
@@ -516,16 +476,20 @@ fn declared_outputs(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<RunO
 }
 
 fn effects_of(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<RunEffect>> {
-    tx.prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome FROM effect WHERE run_id=?1 ORDER BY rowid")?
+    // A run that ends on an outside service that did not answer ends on that call.
+    tx.prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id,outcome,EXISTS(SELECT 1 FROM run r WHERE r.id=effect.run_id AND r.failure_cause='outside_service_unavailable') FROM effect WHERE run_id=?1 ORDER BY rowid")?
         .query_map([id], |row| {
             let outcome: Option<String> = row.get(6)?;
             let outcome = outcome.as_deref();
+            let state: String = row.get(4)?;
+            let unreachable: bool = row.get(7)?;
             Ok(RunEffect {
+                unanswered: state == "failed" && (unreachable || outcome == Some(APP_NO_ANSWER)),
                 node_id: row.get(0)?,
                 iteration: unsigned(row, 1)?,
                 attempt: unsigned(row, 2)?,
                 class: row.get(3)?,
-                state: row.get(4)?,
+                state,
                 incident_task_id: row.get(5)?,
                 text_truncated: outcome == Some(TEXT_TRUNCATED),
                 needed_rule: outcome

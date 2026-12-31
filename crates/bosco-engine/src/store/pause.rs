@@ -54,10 +54,6 @@ fn trigger_sentences(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<V
             (crate::notes::KIND, crate::notes::KIND_VERSION) => {
                 "Une note envoyée pendant la pause sera refusée.".to_owned()
             }
-            (crate::owner_done::KIND, crate::owner_done::KIND_VERSION) => {
-                "Une clôture de tâche pendant la pause sera manquée et ne sera pas rejouée."
-                    .to_owned()
-            }
             (crate::clock::ONCE_KIND, crate::clock::KIND_VERSION) => {
                 "L'échéance ponctuelle passée pendant la pause s'exécutera une fois à la reprise."
                     .to_owned()

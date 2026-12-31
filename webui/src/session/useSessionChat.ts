@@ -5,12 +5,12 @@
 // commands, agents) are added by `useChat`.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { HttpError, permissionAnswerError } from "../api/errors";
 import { keys } from "../api/keys";
 import type { AgentEntry, ContentBlock, Envelope, ModelEntry } from "../api/types";
 import { useChatLabels, useChatWords } from "./labels";
-import { useAgentsQuery, useContextQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
+import { useAgentsQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
 import type { PermissionDecision, SessionClient } from "./client";
 import type { AskAnswer } from "./reducer";
 import { isRasterImage, uploadImages } from "./uploads";
@@ -30,7 +30,7 @@ export interface Selection {
 }
 
 /** `content` with `lines` after its text, which they become when there is none. */
-function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
+export function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
   if (!lines.length) return content;
   const joined = lines.join("\n");
   const at = content.findIndex((block) => block.type === "text");
@@ -38,18 +38,28 @@ function withLines(content: ContentBlock[], lines: string[]): ContentBlock[] {
   return content.map((block, i) => (i === at && block.type === "text" ? { ...block, text: `${block.text}\n\n${joined}` } : block));
 }
 
+/** A refused upload says nothing of which image it was: name it, and tell `refused` when the image is why. */
+const named = (file: File, refused: (message: string) => void) => (error: unknown): never => {
+  if (error instanceof HttpError) {
+    error.message = `${file.name || "image"}: ${error.message}`;
+    if (error.status >= 400 && error.status < 500) refused(error.message);
+  }
+  throw error;
+};
+
 export function useSessionChat(
   client: SessionClient,
   sessionId: string | null,
   onCreated: (id: string) => void,
-  options: { onEnvelope?: (envelope: Envelope) => void } = {},
+  /** `abandoned`: the screen that wrote the first message is gone before its conversation exists. */
+  options: { onEnvelope?: (envelope: Envelope) => void; abandoned?: () => boolean } = {},
 ) {
   const words = useChatWords();
   const qc = useQueryClient();
   const scope = client.scope;
   const summary = useSummaryQuery(client, sessionId);
   const stopped = summary.data?.actor_state === "stopped";
-  const extra = options.onEnvelope;
+  const { onEnvelope: extra, abandoned } = options;
   const onEnvelope = useCallback(
     (envelope: Envelope) => {
       extra?.(envelope);
@@ -71,10 +81,20 @@ export function useSessionChat(
   const [draft, setDraft] = useState<Draft>({ agent: null, model: null, variant: undefined });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The last error that was about what had been written or attached, not about the conversation. */
+  const [refused, setRefused] = useState<string | null>(null);
+  const refuse = useCallback((message: string | null) => {
+    setRefused(message);
+    setError(message);
+  }, []);
 
   const defaultAgent = agents.data?.default_agent ?? models.data?.default_agent ?? "build";
-  const contextQuery = useContextQuery(client, sessionId, !!summary.data && !stopped && stream.view.context === null);
-  const view = stream.view.context === null && contextQuery.data ? { ...stream.view, context: contextQuery.data } : stream.view;
+  const { view, status: streamStatus, seeContext, expire } = stream;
+  // `context.updated` is live only: each time the stream connects, what it missed is read back.
+  useEffect(() => {
+    if (streamStatus !== "live" || !sessionId || stopped) return;
+    void client.context(sessionId).then((context) => seeContext(sessionId, context), () => {});
+  }, [streamStatus, sessionId, stopped, client, seeContext]);
   const agentId = sessionId ? view.agent ?? summary.data?.agent ?? defaultAgent : draft.agent ?? defaultAgent;
   const agentEntry: AgentEntry | undefined = agents.data?.agents.find((a) => a.id === agentId);
   const chatModels: ModelEntry[] = useMemo(
@@ -136,6 +156,18 @@ export function useSessionChat(
     }
   }, [sessionId, scope, client, refreshSummary]);
 
+  /** The conversation the draft is for, made now: by its first message, or by what needs one to exist. */
+  const create = useCallback(async () => {
+    const created = await client.create({
+      ...(draft.agent ? { agent: draft.agent } : {}),
+      ...(draft.model ? { model: draft.model } : {}),
+      ...(draft.variant !== undefined ? { variant: draft.variant } : {}),
+    });
+    setDraft({ agent: null, model: null, variant: undefined });
+    onCreated(created.session_id);
+    return created.session_id;
+  }, [client, draft, onCreated]);
+
   const send = useCallback(
     async (content: ContentBlock[], files: File[] = []): Promise<boolean> => {
       if (!scope) return false;
@@ -146,20 +178,14 @@ export function useSessionChat(
         const pictures = files.filter((f) => !documents.includes(f));
         if (pictures.length && !upload) throw new Error(words.composer.imagesRefused);
         let id = sessionId;
-        if (!id) {
-          const created = await client.create({
-            ...(draft.agent ? { agent: draft.agent } : {}),
-            ...(draft.model ? { model: draft.model } : {}),
-            ...(draft.variant !== undefined ? { variant: draft.variant } : {}),
-          });
-          id = created.session_id;
-          setDraft({ agent: null, model: null, variant: undefined });
-          onCreated(id);
-        } else await ensureLive();
+        if (!id) id = await create();
+        else await ensureLive();
         // A retry after a failed send reuses the uploads that succeeded instead of filling the quota.
         // The files go first and one at a time: storing one may ask the owner a question.
         const lines = attachFile ? await uploadImages(id, documents, async (session, file) => ({ attachment_id: await attachFile(session, file) }), 1) : [];
-        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, upload)).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
+        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, (session, file) => upload(session, file).catch(named(file, setRefused)))).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
+        // Given up while its first message created the conversation: nothing is said in it.
+        if (!sessionId && abandoned?.()) return false;
         await client.send(id, [...withLines(content, lines), ...images]);
         void qc.invalidateQueries({ queryKey: keys.sessions(scope) });
         return true;
@@ -167,7 +193,7 @@ export function useSessionChat(
       setBusy(false);
       return ok === true;
     },
-    [scope, client, sessionId, draft, withErrors, ensureLive, onCreated, qc, words],
+    [scope, client, sessionId, create, withErrors, ensureLive, abandoned, qc, words],
   );
 
   const stop = useCallback(async () => {
@@ -248,11 +274,13 @@ export function useSessionChat(
       try {
         await client.answerPermission(sessionId, requestId, decision, message, { callDigest: perm?.callDigest, turnId: perm?.turnId });
       } catch (e) {
+        // Settled elsewhere, and its event may never come: the card must not go on waiting.
+        if (e instanceof HttpError && e.reason === "permission_stale") expire(requestId);
         throw permissionAnswerError(e, labels);
       }
       await answered();
     },
-    [sessionId, permissions, client, labels, answered],
+    [sessionId, permissions, client, labels, answered, expire],
   );
   const cardActions = useMemo(() => {
     const ignore = client.ignoreQuestion;
@@ -295,9 +323,12 @@ export function useSessionChat(
     busy,
     error,
     setError,
+    refuse,
+    refused: !!error && error === refused,
     withErrors,
     ensureLive,
     refreshSummary,
+    create,
     send,
     stop,
     pickModel,

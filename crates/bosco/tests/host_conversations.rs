@@ -26,7 +26,6 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PROBLEM: &str = "application/problem+json";
 
@@ -188,7 +187,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_bosco_dirs(&dirs)
             .with_conversations(conversations);
@@ -251,7 +250,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_bosco_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
@@ -352,6 +351,72 @@ impl Host {
     }
 
     /// The task detail at `/api/v1/tasks/{id}`.
+    /// An attempt the owner stops, after one call (`read_only` or not) or before any.
+    async fn stopped_attempt(
+        &self,
+        id: &str,
+        claim: bosco_engine::OwnerClaim,
+        revision: u64,
+        call: Option<bool>,
+    ) {
+        let end = bosco_engine::DelegationEnd::Cancelled {
+            reason: "The owner requested a stop.".into(),
+            evidence: Vec::new(),
+        };
+        self.attempt(id, claim, revision, call, end).await;
+    }
+
+    async fn attempt(
+        &self,
+        id: &str,
+        claim: bosco_engine::OwnerClaim,
+        revision: u64,
+        call: Option<bool>,
+        end: bosco_engine::DelegationEnd,
+    ) {
+        let key = format!("{id}-{revision}");
+        let lease = Duration::from_secs(60);
+        let (lock, started) = self
+            .engine
+            .claim_for_owner(claim, id, revision, "bosco", &key, lease)
+            .await
+            .unwrap()
+            .unwrap();
+        let generation = started.generation;
+        assert!(
+            self.engine
+                .open_delegation_attempt(id, generation, &lock, &key)
+                .await
+                .unwrap()
+        );
+        if let Some(read_only) = call {
+            assert!(
+                self.engine
+                    .record_attempt_call_dispatched(id, generation, "call-1", "order", read_only)
+                    .await
+                    .unwrap()
+            );
+        }
+        self.engine
+            .close_delegated_task(id, &lock, generation, end)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    async fn patch_task(&self, id: &str, revision: u64, edit: Value) -> Response {
+        let revision = format!("\"{revision}\"");
+        let headers = [
+            ("cookie", self.cookie.as_str()),
+            ("origin", ORIGIN),
+            ("x-bosco-request", "1"),
+            ("content-type", "application/json"),
+            ("if-match", revision.as_str()),
+        ];
+        let path = format!("/api/v1/tasks/{id}");
+        self.send("PATCH", &path, &edit.to_string(), &headers).await
+    }
+
     async fn task_detail(&self, id: &str) -> Value {
         json_body(self.read(&format!("/api/v1/tasks/{id}")).await).await
     }
@@ -597,14 +662,6 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
         "task_changed",
     )
     .await;
-    let bearer = format!("Bearer {TOKEN}");
-    assert_problem(
-        host.send("POST", &stop_path, "", &[("authorization", &bearer)])
-            .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     let stopped = host.send("POST", &stop_path, "", &headers("\"1\"")).await;
     assert_eq!(stopped.status(), StatusCode::ACCEPTED);
     assert_eq!(stopped.headers()[header::ETAG], "\"1\"");
@@ -684,6 +741,186 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
     host.personas.close().await;
 }
 
+// Given two persona tasks stopped during their turn, one after a call that only reads, one after a
+//   call that may already have sent something
+// When the owner puts each back to do, with automatic tasks on
+// Then the first is to do again; the second stays stopped, nothing takes it by itself, and only
+//   his confirmed relaunch runs it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_task_that_may_have_sent_waits_for_the_owner_to_relaunch_it() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply("Sent ", "again"))
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::with_provider(provider, &base).await;
+    let stopped = async |title: &str, read_only: bool| {
+        let id = host.new_task(title, "", "persona:bosco").await;
+        host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(read_only))
+            .await;
+        id
+    };
+    let read = stopped("Read the order", true).await;
+    let sent = stopped("Send the order", false).await;
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+        ("content-type", "application/json"),
+        ("if-match", "\"2\""),
+    ];
+    let reopen = async |id: &str| {
+        host.send(
+            "PATCH",
+            &format!("/api/v1/tasks/{id}"),
+            r#"{"state":"todo"}"#,
+            &headers,
+        )
+        .await
+    };
+
+    assert_eq!(reopen(&read).await.status(), StatusCode::OK);
+    assert_eq!(host.task_detail(&read).await.get("may_have_sent"), None);
+    let refused = reopen(&sent).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refused = json_body(refused).await.to_string();
+    assert!(
+        refused.contains("transition_refused") && refused.contains("Relancer"),
+        "{refused}"
+    );
+    let task = host.task_detail(&sent).await;
+    assert_eq!(task["state"], "cancelled", "{task}");
+    assert_eq!(task["may_have_sent"], true, "{task}");
+
+    // The only task to do is the one that sent nothing: the board takes it and no other.
+    host.set_auto_tasks("bosco", true).await;
+    assert!(host.state.start_auto_task().await);
+    assert!(!host.state.start_auto_task().await);
+    assert_eq!(host.task_detail(&sent).await["state"], "cancelled");
+
+    let relaunch = format!("/api/v1/tasks/{sent}/relaunch");
+    let relaunched = host.send("POST", &relaunch, "", &headers).await;
+    assert_eq!(relaunched.status(), StatusCode::ACCEPTED);
+    let task = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let task = host.task_detail(&sent).await;
+            if task["state"] != "running" {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task.get("may_have_sent"), None, "{task}");
+    host.personas.close().await;
+}
+
+// Given a persona task stopped after it may have sent something, relaunched with the owner's
+//   confirmation, and stopped again before anything left
+// When the owner puts it back to do, with automatic tasks on
+// Then it is refused: the first attempt may still be redone
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_that_sent_nothing_does_not_reopen_the_task() {
+    let host = Host::new().await;
+    let id = host.new_task("Send the order", "", "persona:bosco").await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(false))
+        .await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Relaunch, 2, None)
+        .await;
+    let task = host.task_detail(&id).await;
+    assert_eq!(task["may_have_sent"], true, "{task}");
+    let reopened = host.patch_task(&id, 4, json!({"state":"todo"})).await;
+    assert_eq!(reopened.status(), StatusCode::CONFLICT);
+    host.set_auto_tasks("bosco", true).await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given a persona task stopped after it may have sent something, relaunched and blocked before
+//   anything left
+// When the owner puts it back to do, with automatic tasks on
+// Then automatic tasks leave it to do: nothing has succeeded since the send
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_relaunch_keeps_a_task_that_may_have_sent_from_starting_by_itself() {
+    let host = Host::new().await;
+    let id = host.new_task("Send the order", "", "persona:bosco").await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(false))
+        .await;
+    let blocked = bosco_engine::DelegationEnd::Blocked {
+        reason: "A permission is missing.".into(),
+        evidence: Vec::new(),
+    };
+    host.attempt(&id, bosco_engine::OwnerClaim::Relaunch, 2, None, blocked)
+        .await;
+    let reopened = host.patch_task(&id, 4, json!({"state":"todo"})).await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+    host.set_auto_tasks("bosco", true).await;
+    assert!(!host.state.start_auto_task().await);
+    assert_eq!(host.task_detail(&id).await["auto_hold"], "may_have_sent");
+    host.personas.close().await;
+}
+
+// Given a persona task stopped after it may have sent something
+// When the owner takes it, reopens it as his own, and gives it back to the persona
+// Then automatic tasks leave it to do, and its detail says it is his to launch
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_may_have_sent_is_never_started_by_itself_after_reassignment() {
+    let host = Host::new().await;
+    let id = host.new_task("Send the order", "", "persona:bosco").await;
+    host.stopped_attempt(&id, bosco_engine::OwnerClaim::Start, 0, Some(false))
+        .await;
+    let edits = [
+        json!({"assignee":"owner"}),
+        json!({"state":"todo"}),
+        json!({"assignee":"persona:bosco"}),
+    ];
+    for (revision, edit) in (2..).zip(edits) {
+        let edited = host.patch_task(&id, revision, edit).await;
+        assert_eq!(edited.status(), StatusCode::OK);
+    }
+    host.set_auto_tasks("bosco", true).await;
+    assert!(!host.state.start_auto_task().await);
+    let task = host.task_detail(&id).await;
+    assert_eq!(task["state"], "todo", "{task}");
+    assert_eq!(task["auto_hold"], "may_have_sent", "{task}");
+    host.personas.close().await;
+}
+
+// Given a conversation whose transcript can no longer be written
+// When a turn ends
+// Then the conversation says that the turn was not saved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_cannot_be_saved_says_so() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply("Hel", "lo"))
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::with_provider(provider, &base).await;
+    let id = host.create_for("bosco").await;
+    rusqlite::Connection::open(host.dirs.data_dir.join("personas/bosco.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE UPDATE OF transcript ON sessions
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+        )
+        .unwrap();
+    // Said before the turn ends: a client that stops reading there has read it.
+    let frames = host.turn("bosco", &id, "Hello").await;
+    let said = frames
+        .iter()
+        .find(|f| f.kind() == Some("command.result"))
+        .expect("said before the turn ends");
+    let said = &said.data.as_ref().unwrap()["payload"];
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["name"], "save", "{said}");
+    host.personas.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_owner_stop_refuses_a_running_task_without_a_local_handle() {
     let host = Host::new().await;
@@ -759,18 +996,6 @@ async fn an_explicit_task_start_claims_the_same_chore_once() {
         ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
-    let bearer = format!("Bearer {TOKEN}");
-    assert_eq!(
-        host.send(
-            "POST",
-            &start,
-            "",
-            &[("authorization", &bearer), ("if-match", "\"0\"")]
-        )
-        .await
-        .status(),
-        StatusCode::FORBIDDEN
-    );
     let (first, second) = tokio::join!(
         host.send("POST", &start, "", &headers),
         host.send("POST", &start, "", &headers)
@@ -2320,8 +2545,7 @@ async fn the_loop_never_retries_a_blocked_task() {
 // Given a host serving Bosco and Budget, with automatic tasks on for Budget alone
 // When the owner reads GET /api/v1/auto-tasks
 // Then it reports the three bounds, the total running and one entry per persona the host knows,
-//   with served, switch, pause, running and hourly-start values; an invalid bearer is refused
-//   as for GET /api/v1/tasks
+//   with served, switch, pause, running and hourly-start values
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_auto_tasks_status_reports_the_bounds_and_each_persona() {
     let provider = support::scripted_model().await;
@@ -2388,35 +2612,6 @@ async fn the_auto_tasks_status_reports_the_bounds_and_each_persona() {
         json!({"persona": "ops", "served": false, "on": false, "paused": true,
                "running": 0, "started_this_hour": 0, "concurrent": 1, "per_hour": 6})
     );
-    let bearer = format!("Bearer {TOKEN}");
-    let allowed = host
-        .send(
-            "GET",
-            "/api/v1/auto-tasks",
-            "",
-            &[("authorization", bearer.as_str())],
-        )
-        .await;
-    assert_eq!(allowed.status(), StatusCode::OK);
-    let wrong = format!("Bearer {}", "0".repeat(32));
-    let refused = host
-        .send(
-            "GET",
-            "/api/v1/auto-tasks",
-            "",
-            &[("authorization", wrong.as_str())],
-        )
-        .await;
-    assert_problem(refused, StatusCode::UNAUTHORIZED, "unauthenticated").await;
-    let tasks_refused = host
-        .send(
-            "GET",
-            "/api/v1/tasks",
-            "",
-            &[("authorization", wrong.as_str())],
-        )
-        .await;
-    assert_eq!(tasks_refused.status(), StatusCode::UNAUTHORIZED);
     host.personas.close().await;
 }
 
@@ -3093,27 +3288,13 @@ async fn foreign_and_child_conversations_do_not_exist_here() {
     host.personas.close().await;
 }
 
-// Given a paired browser and the read-only bearer
+// Given a paired browser
 // When conversations are mutated without the owner's cookie, CSRF header or Origin, or with a
 //   body outside the typed shapes
-// Then each is refused before anything is created or sent, and reads stay open to the bearer
+// Then each is refused before anything is created or sent
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mutations_need_the_owner_and_a_typed_body() {
     let host = Host::new().await;
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "POST",
-            "/api/v1/personas/bosco/conversations",
-            "{}",
-            &[
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_problem(refused, StatusCode::FORBIDDEN, "owner_only").await;
     let no_csrf = host
         .send(
             "POST",
@@ -3137,7 +3318,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
             "GET",
             "/api/v1/personas/bosco/conversations",
             "",
-            &[("authorization", bearer.as_str())],
+            &[("cookie", &host.cookie)],
         )
         .await;
     assert_eq!(read.status(), StatusCode::OK);
@@ -3155,19 +3336,6 @@ async fn mutations_need_the_owner_and_a_typed_body() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
     }
     let id = host.create(json!({})).await;
-    let bearer_send = host
-        .send(
-            "POST",
-            &format!("/api/v1/personas/bosco/conversations/{id}/messages"),
-            &json!({"content": [{"type": "text", "text": "hi"}]}).to_string(),
-            &[
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_problem(bearer_send, StatusCode::FORBIDDEN, "owner_only").await;
     let messages = format!("/api/v1/personas/bosco/conversations/{id}/messages");
     for body in [
         json!({"target_actor_id": "agent:other", "content": [{"type": "text", "text": "hi"}]}),
@@ -3599,18 +3767,9 @@ async fn an_answer_names_the_pictures_its_model_was_not_shown() {
 async fn uploads_need_the_owner_as_any_write() {
     let host = Host::new().await;
     let id = host.create(json!({})).await;
-    let bearer = format!("Bearer {TOKEN}");
     for rest in ["/attachments?name=a.png", "/files?name=a.txt"] {
         let path = below("bosco", &id, rest);
         for (headers, code) in [
-            (
-                vec![
-                    ("authorization", bearer.as_str()),
-                    ("x-bosco-request", "1"),
-                    ("origin", ORIGIN),
-                ],
-                "owner_only",
-            ),
             (
                 vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)],
                 "csrf",
@@ -3632,15 +3791,6 @@ async fn uploads_need_the_owner_as_any_write() {
             }
         }
     }
-    let search = host
-        .send(
-            "GET",
-            "/api/v1/conversations/search?q=bonjour",
-            "",
-            &[("authorization", bearer.as_str())],
-        )
-        .await;
-    assert_problem(search, StatusCode::FORBIDDEN, "owner_only").await;
     let root = host.personas.workspace(Persona::Bosco);
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
     host.personas.close().await;
@@ -4655,7 +4805,7 @@ async fn assert_refused_with(
 }
 
 // Given Bosco and the Shopper served, the Shopper's search server declared
-// When the personas and their tools are read, with the paired cookie and with the bearer
+// When the personas and their tools are read, with the paired cookie
 // Then the served personas are listed in roster order, each with its definition's grants and the
 //   state of their server, an unserved, internal or alias persona is unknown, and reading
 //   wakes no stopped conversation
@@ -4677,15 +4827,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
             .map(|name| json!({"name": name, "kind": "native"}))
             .collect::<Vec<_>>(), "conversation": null})
     );
-    let bearer = format!("Bearer {TOKEN}");
-    let response = host
-        .send(
-            "GET",
-            "/api/v1/personas/shopper/tools",
-            "",
-            &[("authorization", &bearer)],
-        )
-        .await;
+    let response = host.read("/api/v1/personas/shopper/tools").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         json_body(response).await,
@@ -5087,7 +5229,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What Bosco's model is offered, in the registry's order: its skill, the five file
 /// tools, the engine tools, the display tools, the two settings tools and the eight app tools.
-const BOSCO_OFFERED: [&str; 36] = [
+const BOSCO_OFFERED: [&str; 35] = [
     "acp_agent_propose",
     "app_allow",
     "app_look",
@@ -5116,7 +5258,6 @@ const BOSCO_OFFERED: [&str; 36] = [
     "settings_propose",
     "settings_read",
     "skill",
-    "source_propose",
     "task_create",
     "tasks_read",
     "workflow_propose",
@@ -6268,75 +6409,6 @@ async fn a_waiting_proposal_is_changed_from_another_conversation() {
     let mut expected = definition;
     expected["subscribe"][0]["expression"] = json!("0 9 * * *");
     assert_eq!(active.definition, expected);
-    host.personas.close().await;
-}
-
-/// The owner's request the scripted model turns into a `source_propose` call: a source `id`
-/// fetching `url` on a daily schedule.
-fn propose_source(id: &str, url: &str) -> String {
-    let definition = json!({
-        "lang": 1, "kind": "source", "id": id,
-        "description": "Lit le flux des prix",
-        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
-        "fetch": {"url": url},
-        "program": "source['body']",
-        "event": {
-            "payload": {
-                "type": "object",
-                "properties": {"id": {"type": "string"}},
-                "required": ["id"]
-            },
-            "id_field": "id"
-        }
-    });
-    format!(
-        "call source_propose {}",
-        json!({"definition": definition.to_string()})
-    )
-}
-
-// Given a permission flow that finds the proposal requested and harmless
-// When Bosco's model calls source_propose
-// Then the call runs without a permission question and leaves one proposal whose rights hold the
-//   canonical network origin, with no source installed until the owner accepts it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_source_proposal_the_flow_allows_waits_with_its_net_right() {
-    let host = engine_host(support::Judge {
-        requested: 1.0,
-        read_only: 1.0,
-    })
-    .await;
-    let id = host.create_for("bosco").await;
-    let result = single_result(
-        &host
-            .turn(
-                "bosco",
-                &id,
-                &propose_source("prices", "https://Example.org/feed.json"),
-            )
-            .await,
-    );
-    assert_eq!(result["status"], "ok", "{result}");
-    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
-    assert_eq!(output["result"]["version"], 1, "{output}");
-    assert_eq!(output["result"]["state"], "open", "{output}");
-    let id = output["result"]["proposal"].as_str().unwrap();
-    let shown = host.proposal(id).await;
-    assert_eq!(shown["state"], "open", "{shown}");
-    let change = &shown["definition"];
-    assert_eq!(change["target_kind"], "source", "{shown}");
-    assert_eq!(change["target_id"], "source.prices", "{shown}");
-    assert_eq!(
-        change["rights_delta"],
-        json!({"added": ["net:https://example.org"], "removed": []}),
-        "{shown}"
-    );
-    assert_eq!(
-        change["schedule"], "chaque jour à 08:00 (Europe/Paris)",
-        "{shown}"
-    );
-    let sources = json_body(host.owner("GET", "/api/v1/sources", json!({})).await).await;
-    assert_eq!(sources["sources"], json!([]), "{sources}");
     host.personas.close().await;
 }
 
@@ -8491,9 +8563,9 @@ async fn workflow_tools_of(host: &Host, persona: &str) -> (StatusCode, Value) {
 
 // Given one callable workflow allowed for Budget and Ops and pinned for Budget alone, Shopper
 //   allowed nothing
-// When the owner reads each persona's workflow tools, and the read-only bearer reads Budget's
+// When the owner reads each persona's workflow tools
 // Then Budget is shown the pinned tool with its workflow id and description, then the search and
-//   the call; Ops the search and the call only; Shopper none; the bearer is refused owner_only,
+//   the call; Ops the search and the call only; Shopper none;
 //   an unserved persona is unknown, and no model request or conversation was made
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_the_workflow_tools_a_persona_is_offered() {
@@ -8539,16 +8611,6 @@ async fn the_owner_reads_the_workflow_tools_a_persona_is_offered() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(shopper, json!({"persona": "shopper", "tools": []}));
 
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "GET",
-            "/api/v1/personas/budget/workflow-tools",
-            "",
-            &[("authorization", &bearer)],
-        )
-        .await;
-    assert_problem(refused, StatusCode::FORBIDDEN, "owner_only").await;
     for persona in ["bosco", "bosco", "Budget", "%20"] {
         let (status, _) = workflow_tools_of(&host, persona).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{persona}");
@@ -9090,17 +9152,6 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     assert!(rule["last_used_at"].is_string(), "{rule}");
     let rule = rule["id"].as_i64().unwrap();
 
-    let bearer = format!("Bearer {TOKEN}");
-    for (method, path) in [
-        ("GET", RIGHTS.to_owned()),
-        ("DELETE", format!("{RIGHTS}/rules/{rule}")),
-    ] {
-        let refused = host
-            .send(method, &path, "{}", &[("authorization", &bearer)])
-            .await;
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{method}");
-    }
-
     let kept = host.withdraw_rule(deny).await;
     assert_eq!(kept.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(kept).await["code"], "not_a_grant");
@@ -9596,10 +9647,10 @@ async fn ends(mut body: Body, within: Duration) -> bool {
         .is_ok()
 }
 
-// Given open event streams of two browsers and of the bearer
+// Given open event streams of two browsers
 // When one browser is disconnected from the page, then the other's session is revoked by the
 //   command line, another process
-// Then each browser's stream closes, the first at once, and the bearer's stays open
+// Then each browser's stream closes, the first at once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_stream_closes_once_its_session_is_revoked() {
     let host = Host::new().await;
@@ -9618,10 +9669,8 @@ async fn an_open_stream_closes_once_its_session_is_revoked() {
         .await;
     let phone = paired.headers()[header::SET_COOKIE].to_str().unwrap();
     let phone = phone.split_once("; ").unwrap().0.to_owned();
-    let bearer = format!("Bearer {TOKEN}");
     let phone_stream = open_stream(&host, &[("cookie", phone.as_str())], &id).await;
     let own_stream = open_stream(&host, &[("cookie", host.cookie.as_str())], &id).await;
-    let bearer_stream = open_stream(&host, &[("authorization", bearer.as_str())], &id).await;
 
     let others = host
         .owner(
@@ -9638,7 +9687,6 @@ async fn an_open_stream_closes_once_its_session_is_revoked() {
         .clear()
         .unwrap();
     assert!(ends(own_stream, Duration::from_secs(10)).await);
-    assert!(!ends(bearer_stream, Duration::from_secs(4)).await);
 }
 
 /// A model that runs `commands` through `bash`, one per turn step, then answers `answer`. Its
@@ -10482,6 +10530,7 @@ async fn an_agent_steps_calls_obey_the_written_rules_and_the_floor() {
     host.personas.close().await;
 }
 
+#[cfg(unix)]
 impl Host {
     /// One turn of the Shopper for an approved agent step listing `tool`.
     async fn agent_step(

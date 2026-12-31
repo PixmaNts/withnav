@@ -56,13 +56,11 @@ export function toolLine(call: ToolCall, words: ChatWords["tools"] = NAV_WORDS.t
   else if (call.status === "denied") meta = words.denied;
   else if (call.status === "interrupted") meta = words.interrupted;
   else if (call.status === "error" && !meta) meta = words.failed;
-  const gate = m.permission_gate;
-  if (gate && typeof gate === "object" && gate.policy_version === 1) {
-    const source = gate.source;
-    const approval = source === "instinct" ? words.instinct
-      : source === "metacognition" ? words.metacognition
-      : source === "captain" || source === "driver" ? words.captain : "";
-    if (approval) meta = meta ? `${meta} · ${approval}` : approval;
-  }
+  const source = m.permission_gate?.source;
+  // The server writes `flow` for the instinct flow; `instinct` is in the older conversations.
+  const approval = source === "flow" || source === "instinct" ? words.instinct
+    : source === "metacognition" ? words.metacognition
+    : source === "captain" || source === "driver" ? words.captain : "";
+  if (approval) meta = meta ? `${meta} · ${approval}` : approval;
   return { verb: call.name, target: target.length > 160 ? `${target.slice(0, 157)}…` : target, meta };
 }

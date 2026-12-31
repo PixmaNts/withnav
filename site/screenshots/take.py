@@ -45,8 +45,8 @@ def create(title, category, step="note", **fields):
     return {"id": step, "task": {"create": task}}
 
 
-def when_done(task):
-    return {"event": "kanban.owner_done@1", "task_id": task["id"], "revision": task["revision"]}
+# Weekly, so that no occurrence falls while the pictures are taken: each run is started by hand.
+WEEKLY = {"event": "clock.cron@1", "expression": "0 3 * * 1", "timezone": "Europe/Paris"}
 
 
 def run(report, world):
@@ -98,7 +98,7 @@ def run(report, world):
 
     receipt = workflow(
         "ranger-le-justificatif",
-        when_done(plumber),
+        WEEKLY,
         [
             create("Classer le justificatif du plombier", "factures"),
             create(
@@ -115,18 +115,18 @@ def run(report, world):
         "on_answer": {"La garder": [], "Recommencer": []},
         "on_refused": [],
     }
-    verify = workflow(
-        "verifier-la-sauvegarde", when_done(backup), [{"id": "verification", "ask": check}]
-    )
+    verify = workflow("verifier-la-sauvegarde", WEEKLY, [{"id": "verification", "ask": check}])
     add("Préparer le budget de janvier", "factures", 6, assignee="persona:budget")
 
     for definition, sentence in [
-        (receipt, "Quand j’ai payé le plombier, rappelle-moi de classer le justificatif."),
-        (verify, "Après la copie de la sauvegarde, vérifie sa taille avec moi."),
+        (receipt, "Chaque lundi, rappelle-moi de classer le justificatif du plombier."),
+        (verify, "Chaque lundi, vérifie avec moi la taille de la sauvegarde."),
     ]:
         bosco.approve(propose(sentence, definition))
     finish(plumber)
     finish(backup)
+    for definition in (receipt, verify):
+        bosco.request("POST", f"workflows/{definition['id']}/run")
     report.wait(
         "both workflows ran, and the second one asks",
         lambda: bosco.items("cards?state=pending"),

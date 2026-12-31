@@ -6,6 +6,106 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
+### Changed
+
+- **VS Code**: the side panel now shows nav web's chat screen, with the open conversations as tabs
+  that come back after an update; the strip says when a conversation other than the one on screen
+  waits for you. Gone with the old screen: the header tooltip with the lower layers'
+  models (they are in Settings), the summary line folding a turn's actions, the judges' detail on an
+  authorisation card, the subagent strip and its Stop / Continue menu, a subagent in its own editor
+  tab, « Delete » on a right click in the session list, a reminder when an image is dragged from the
+  explorer, the limit of twelve tabs with its « » N » menu, and the arrow, Home and End keys between
+  tabs: the strip scrolls, and Tab moves from one to the next.
+- **nav web**: each conversation of the list shows its agent and model, and the number of messages of
+  the open one shows beside its title.
+- **nav web and VS Code**: a refused command keeps its text in the composer with the reason. `/agent`,
+  `/model`, `/variant` and `/help` work before the first message, `/variant` alone offers the variants
+  in a list, and a message can be written while `/compact` runs. In VS Code, `/bypass on` creates the
+  conversation, sending past a waiting authorisation asks first, and the `/` list completes a command
+  without running it.
+- **nav web and VS Code**: a turn out of steps or held by the guard has « Continue » and « Stop »; an
+  authorisation answered elsewhere closes its card; the context gauge is read again after a
+  reconnection and its hover gives the detail.
+- **nav web and VS Code**: the agent chip and `/agent` open a menu of the agents, with search and
+  descriptions. Models and agents can be starred (Ctrl+Alt+F) and come first; VS Code keeps the stars
+  it had.
+- **nav, VS Code**: the strip lists the conversation's secrets and revokes them; a subagent opens over
+  its conversation with its whole transcript, and stopping or continuing it is confirmed.
+- **nav, VS Code**: a path written in a conversation opens the file at its line. A turn shows how long
+  it took, a `diff` block is coloured, a `mermaid` block is named, and code blocks have « Copy »; nav
+  web has the same three last ones. `withnav.chat.fontSize`, the palette commands on a closed panel,
+  and large images beside the chat work with the new screen.
+- **Bosco**: a scheduled task now uses the `bash` and `fetch` its persona is granted, judged like a
+  task of the board. Its title and goal are also what the « Décision » model now reads as your
+  request: a send by a tool of an MCP server, which needed a rule such as « Toujours autoriser », can
+  now leave without one when that model finds you asked for it. Both hold for tasks you scheduled
+  before. Check the goals of your scheduled tasks and the rights of the personas they run.
+
+### Removed
+
+- Bosco: HTTP sources (a public address read on a schedule) are gone, with `source_propose`, « Sources
+  HTTP » in Workflows and `/api/v1/sources`. A home of 0.16.1 is read as it is: a persona that still
+  lists `source_propose` starts without it; no source is read any more; a workflow that waited for one
+  stays readable and never starts again, a run it had already admitted still finishes; a source still
+  waiting for your answer can only be refused. Bosco's role changes: his page
+  in Personas offers you the new one.
+- Bosco: « quand je termine cette tâche » is no longer a workflow start. A workflow that had it stays
+  readable and never starts again; a run it had already admitted still finishes. A task's « Attend »
+  fields, and the workflows that look tasks up by them, do not change. The data of 0.16.1 is read as it is.
+- Bosco: `BOSCO_TOKEN` and the `host-token` credential are gone: `serve` starts without them, and no
+  script reads the API with a token any more, its health included (`GET /api/v1/health` stays public,
+  and `bosco health` reads the home). Delete the line from your `env` file when you like: it is ignored.
+  A unit written by `install-service` that loads a `host-token` credential is not replaced by `--force`
+  until you move it aside. On NixOS, remove `services.bosco.credentials.host-token` if you set it.
+
+### Fixed
+
+- nav web, VS Code and Bosco: on a narrow screen, the `/` list no longer writes a command's
+  description over its name.
+- nav web and VS Code: « Bypass off: the session was reopened » is said only when the bypass was on,
+  no longer at each reload.
+- **nav, VS Code**: after an update, the server of the previous version is replaced when the window
+  starts, unless a turn runs or waits for an authorisation there: it then says how to stop it.
+- **nav**: `nav serve stop` refuses while a turn waits for an authorisation, which stopping would
+  lose.
+- **Bosco**: a tool call that may have acted and whose answer was lost (a delay, a cut connection, an
+  error) is no longer made again without you. The persona reads that it may have been done; if it makes
+  the same call again in that conversation, Bosco asks you, even under « Toujours autoriser ». A call a helper
+  (Vigie, Lux) made there counts too. This does not cover a call stopped by « Arrêter », nor, once
+  Bosco has restarted, one whose failure had been recorded: asked again, it leaves without a question.
+  A call its server refuses for an expired or missing token (HTTP 401/403) ran nothing and counts as
+  not sent.
+- **Bosco**: a persona's task stopped after it may have sent or changed something outside no longer
+  starts again by itself once reopened. Like a failed task, it offers « Relancer », which asks for your
+  confirmation, and no « Rouvrir ». Automatic tasks never start such a task, even after a second
+  stop or a blocked relaunch, or once you took it over and gave it back to a persona: you launch it, warned.
+- nav and Bosco: a turn whose conversation could not be saved says so instead of passing for kept,
+  in `nav run` and on Telegram too.
+- nav and Bosco: a `deny` or `ask` rule written for an agent or a persona now binds the subagents it
+  starts too.
+- **Bosco**: an answer sent on Telegram no longer asks for a preview of its links, which made
+  Telegram open them.
+- **Bosco**: a persona granted `task` can start the helpers Vigie and Lux, in your own
+  conversations; it failed with « unknown agent ».
+- **Bosco**: stopped in the middle of a call that may act (a power cut, a crash), Bosco no longer lets
+  the same call leave again without you once your conversation is resumed: it asks, even under
+  « Toujours autoriser ». The persona still does not remember the turn that was cut. A call that may
+  act now leaves only once it is written down.
+- **Bosco**: a « Décision » model added or removed now reaches the tasks run without you at once, as
+  the page says, not at the next restart.
+- **Bosco**: a question of a helper (Vigie, Lux) now reaches Telegram, where it can be answered; the
+  helper waited for it unseen.
+- **Bosco**: a workflow's read that got no answer no longer says in « Exécutions » that the server
+  rejected it: it says that no answer came.
+  An app's call that got no answer says so too.
+- nav web and Bosco: the permission card of a `write` or an `edit` shows the whole text to be written
+  or replaced instead of cutting it after 40 lines, and says when an edit replaces every occurrence.
+- nav web and VS Code: a send takes out only what it sent, so what you write or attach meanwhile stays.
+  A refused image is named, an empty one is refused before the upload, a file that is not an image says
+  so, and the editor's context appears as a short label instead of its raw block.
+
 ## [0.16.1] - 2026-12-30
 
 **Bosco 0.16.1 does not read the data of 0.16.0.** It refuses to start on it, leaves it untouched, and

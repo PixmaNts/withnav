@@ -16,7 +16,6 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 pub const ORIGIN: &str = "http://127.0.0.1:8711";
 pub const DEVICES: &str = "/api/v1/admin/devices";
 pub const HERE: [u8; 4] = [127, 0, 0, 1];
@@ -53,7 +52,7 @@ impl Home {
         change: impl FnOnce(HostState) -> HostState,
     ) -> Self {
         let engine = Engine::open(dirs.engine_db()).unwrap();
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), config)
             .unwrap()
             .with_bosco_dirs(&dirs);
         Self {

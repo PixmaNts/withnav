@@ -139,56 +139,26 @@ struct Request<'a> {
 
 fn admit_call(
     tx: &Transaction<'_>,
-    Request {
+    request: Request<'_>,
+    clock: &dyn Clock,
+    parent: Option<(&crate::run::ClaimToken, i64, &str)>,
+) -> rusqlite::Result<CallOutcome> {
+    let Request {
         caller,
         request_id,
         workflow,
         arguments,
-    }: Request<'_>,
-    clock: &dyn Clock,
-    parent: Option<(&crate::run::ClaimToken, i64, &str)>,
-) -> rusqlite::Result<CallOutcome> {
+    } = request;
     if !valid_identity(caller) || !valid_identity(request_id) || !valid_identity(workflow) {
         return Ok(CallOutcome::Refused(Refusal::InvalidRequest));
     }
     let now = crate::run::clock_ms(clock).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let ancestry = if let Some((token, generation, node)) = parent {
-        let cancelled: Option<bool> = tx
-            .query_row(
-                "SELECT cancel_requested<>0 FROM run WHERE id=?1 AND state='running'
-             AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4
-             AND next_node=?5",
-                params![token.run_id(), token.owner(), generation, now, node],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match cancelled {
-            None => return Ok(CallOutcome::Refused(Refusal::StaleParentClaim)),
-            Some(true) => return Ok(CallOutcome::CancelRequested),
-            Some(false) => {}
-        }
-        let mut ancestor = Some(token.run_id().to_owned());
-        let mut child_depth = 0;
-        for depth in 1..=6 {
-            let Some(id) = ancestor else { break };
-            let (ancestor_workflow, next): (String, Option<String>) = tx.query_row(
-                "SELECT r.workflow_id,n.parent_run_id FROM run r
-                 LEFT JOIN nested_call n ON n.child_run_id=r.id WHERE r.id=?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            if ancestor_workflow == workflow {
-                return Ok(CallOutcome::Refused(Refusal::WorkflowCallCycle));
-            }
-            if depth == 6 {
-                return Ok(CallOutcome::Refused(Refusal::WorkflowCallDepthExceeded));
-            }
-            ancestor = next;
-            child_depth = depth;
-        }
-        Some((token.run_id(), node, child_depth))
-    } else {
-        None
+    let ancestry = match parent {
+        Some(parent) => match child_of(tx, parent, workflow, now)? {
+            Ok(ancestry) => Some(ancestry),
+            Err(refused) => return Ok(refused),
+        },
+        None => None,
     };
     // An integer beyond 2^53 would be hashed as another one. Read as the caller wrote it: the
     // canonical form writes a large float as an integer.
@@ -204,103 +174,13 @@ fn admit_call(
         )));
     }
     let arguments_hash = hex::encode(canonical.sha256);
-    let existing: Option<(String, String, String)> = tx
-        .query_row(
-            "SELECT wc.run_id, r.workflow_id, wc.arguments_hash FROM workflow_call wc
-             JOIN run r ON r.id=wc.run_id
-             WHERE wc.caller_persona=?1 AND wc.request_id=?2",
-            params![caller, request_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    if let Some((run_id, existing_workflow, existing_hash)) = existing {
-        if let Some((parent, step, _)) = ancestry {
-            let linked: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM nested_call WHERE parent_run_id=?1 AND step_id=?2 AND child_run_id=?3)",
-                params![parent, step, run_id], |row| row.get(0),
-            )?;
-            if !linked {
-                return Ok(CallOutcome::Conflict);
-            }
-        }
-        return Ok(
-            if existing_workflow == workflow && existing_hash == arguments_hash {
-                CallOutcome::Duplicate { run_id }
-            } else {
-                CallOutcome::Conflict
-            },
-        );
+    if let Some(outcome) = already_called(tx, &request, &arguments_hash, ancestry)? {
+        return Ok(outcome);
     }
-    type WorkflowCallRow = (
-        String,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
-    let row: Option<WorkflowCallRow> = tx
-        .query_row(
-            "SELECT w.state, w.active_version, v.definition, w.persona_id, p.state
-             FROM workflow w
-             LEFT JOIN definition_version v ON v.target_kind='workflow'
-               AND v.target_id=w.id AND v.version=w.active_version
-             LEFT JOIN persona p ON p.id=w.persona_id
-             WHERE w.id=?1",
-            [workflow],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((state, active_version, definition, persona, persona_state)) = row else {
-        return Ok(CallOutcome::Refused(Refusal::UnknownWorkflow));
+    let (active_version, contract) = match callable_by(tx, caller, workflow)? {
+        Ok(callable) => callable,
+        Err(refusal) => return Ok(CallOutcome::Refused(refusal)),
     };
-    let Some(active_version) = active_version else {
-        return Ok(CallOutcome::Refused(Refusal::NoActiveVersion));
-    };
-    let Some(definition) = definition else {
-        return Ok(CallOutcome::Refused(Refusal::NoActiveVersion));
-    };
-    if state != "enabled" {
-        return Ok(CallOutcome::Refused(Refusal::WorkflowNotEnabled));
-    }
-    if super::pause::paused(tx, workflow)? {
-        return Ok(CallOutcome::Refused(Refusal::WorkflowPaused));
-    }
-    if persona.is_some() {
-        match persona_state.as_deref() {
-            Some("paused") => return Ok(CallOutcome::Refused(Refusal::PersonaPaused)),
-            Some("enabled") => {}
-            _ => return Ok(CallOutcome::Refused(Refusal::PersonaUnavailable)),
-        }
-    }
-    let Ok(document) = serde_json::from_str::<Value>(&definition) else {
-        return Ok(CallOutcome::Refused(Refusal::NotCallable));
-    };
-    let Some(contract) = callable::contract(&document) else {
-        return Ok(CallOutcome::Refused(Refusal::NotCallable));
-    };
-    if !contract.allow.iter().any(|allowed| allowed == caller) {
-        return Ok(CallOutcome::Refused(Refusal::Unauthorized));
-    }
-    let granted: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM grant_right
-         WHERE holder_kind='persona' AND holder_id=?1 AND target_kind='workflow'
-           AND target_id=?2 AND right_name='execute'
-           AND definition_kind='workflow' AND definition_id=?2 AND definition_version=?3
-           AND revoked_at IS NULL)",
-        params![caller, workflow, active_version],
-        |row| row.get(0),
-    )?;
-    if !granted {
-        return Ok(CallOutcome::Refused(Refusal::Unauthorized));
-    }
     if let Err(error) = validate_arguments(&contract.input, arguments) {
         return Ok(CallOutcome::Refused(Refusal::InvalidInput(error)));
     }
@@ -332,6 +212,171 @@ fn admit_call(
         )?;
     }
     Ok(CallOutcome::Admitted { run_id })
+}
+
+/// A nested call: the parent run, the step that calls, the depth of the child.
+type Ancestry<'p> = (&'p str, &'p str, u8);
+
+/// The parent run, its step and the depth of the call it makes, when its claim still holds and
+/// the chain of calls above it allows one of `workflow`.
+fn child_of<'p>(
+    tx: &Transaction<'_>,
+    (token, generation, node): (&'p crate::run::ClaimToken, i64, &'p str),
+    workflow: &str,
+    now: i64,
+) -> rusqlite::Result<Result<Ancestry<'p>, CallOutcome>> {
+    let cancelled: Option<bool> = tx
+        .query_row(
+            "SELECT cancel_requested<>0 FROM run WHERE id=?1 AND state='running'
+         AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4
+         AND next_node=?5",
+            params![token.run_id(), token.owner(), generation, now, node],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match cancelled {
+        None => return Ok(Err(CallOutcome::Refused(Refusal::StaleParentClaim))),
+        Some(true) => return Ok(Err(CallOutcome::CancelRequested)),
+        Some(false) => {}
+    }
+    let mut ancestor = Some(token.run_id().to_owned());
+    let mut child_depth = 0;
+    for depth in 1..=6 {
+        let Some(id) = ancestor else { break };
+        let (ancestor_workflow, next): (String, Option<String>) = tx.query_row(
+            "SELECT r.workflow_id,n.parent_run_id FROM run r
+             LEFT JOIN nested_call n ON n.child_run_id=r.id WHERE r.id=?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if ancestor_workflow == workflow {
+            return Ok(Err(CallOutcome::Refused(Refusal::WorkflowCallCycle)));
+        }
+        if depth == 6 {
+            return Ok(Err(CallOutcome::Refused(
+                Refusal::WorkflowCallDepthExceeded,
+            )));
+        }
+        ancestor = next;
+        child_depth = depth;
+    }
+    Ok(Ok((token.run_id(), node, child_depth)))
+}
+
+/// What the same request already came to, if the caller made it before.
+fn already_called(
+    tx: &Transaction<'_>,
+    request: &Request<'_>,
+    arguments_hash: &str,
+    ancestry: Option<Ancestry<'_>>,
+) -> rusqlite::Result<Option<CallOutcome>> {
+    let existing: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT wc.run_id, r.workflow_id, wc.arguments_hash FROM workflow_call wc
+             JOIN run r ON r.id=wc.run_id
+             WHERE wc.caller_persona=?1 AND wc.request_id=?2",
+            params![request.caller, request.request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((run_id, existing_workflow, existing_hash)) = existing {
+        if let Some((parent, step, _)) = ancestry {
+            let linked: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nested_call WHERE parent_run_id=?1 AND step_id=?2 AND child_run_id=?3)",
+                params![parent, step, run_id], |row| row.get(0),
+            )?;
+            if !linked {
+                return Ok(Some(CallOutcome::Conflict));
+            }
+        }
+        return Ok(Some(
+            if existing_workflow == request.workflow && existing_hash == arguments_hash {
+                CallOutcome::Duplicate { run_id }
+            } else {
+                CallOutcome::Conflict
+            },
+        ));
+    }
+    Ok(None)
+}
+
+/// The active version of `workflow` and what it declares, when `caller` may call it now.
+fn callable_by(
+    tx: &Transaction<'_>,
+    caller: &str,
+    workflow: &str,
+) -> rusqlite::Result<Result<(i64, bosco_core::definitions::workflow::Callable), Refusal>> {
+    type WorkflowCallRow = (
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<WorkflowCallRow> = tx
+        .query_row(
+            "SELECT w.state, w.active_version, v.definition, w.persona_id, p.state
+             FROM workflow w
+             LEFT JOIN definition_version v ON v.target_kind='workflow'
+               AND v.target_id=w.id AND v.version=w.active_version
+             LEFT JOIN persona p ON p.id=w.persona_id
+             WHERE w.id=?1",
+            [workflow],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((state, active_version, definition, persona, persona_state)) = row else {
+        return Ok(Err(Refusal::UnknownWorkflow));
+    };
+    let Some(active_version) = active_version else {
+        return Ok(Err(Refusal::NoActiveVersion));
+    };
+    let Some(definition) = definition else {
+        return Ok(Err(Refusal::NoActiveVersion));
+    };
+    if state != "enabled" {
+        return Ok(Err(Refusal::WorkflowNotEnabled));
+    }
+    if super::pause::paused(tx, workflow)? {
+        return Ok(Err(Refusal::WorkflowPaused));
+    }
+    if persona.is_some() {
+        match persona_state.as_deref() {
+            Some("paused") => return Ok(Err(Refusal::PersonaPaused)),
+            Some("enabled") => {}
+            _ => return Ok(Err(Refusal::PersonaUnavailable)),
+        }
+    }
+    let Ok(document) = serde_json::from_str::<Value>(&definition) else {
+        return Ok(Err(Refusal::NotCallable));
+    };
+    let Some(contract) = callable::contract(&document) else {
+        return Ok(Err(Refusal::NotCallable));
+    };
+    if !contract.allow.iter().any(|allowed| allowed == caller) {
+        return Ok(Err(Refusal::Unauthorized));
+    }
+    let granted: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM grant_right
+         WHERE holder_kind='persona' AND holder_id=?1 AND target_kind='workflow'
+           AND target_id=?2 AND right_name='execute'
+           AND definition_kind='workflow' AND definition_id=?2 AND definition_version=?3
+           AND revoked_at IS NULL)",
+        params![caller, workflow, active_version],
+        |row| row.get(0),
+    )?;
+    if !granted {
+        return Ok(Err(Refusal::Unauthorized));
+    }
+    Ok(Ok((active_version, contract)))
 }
 
 impl Store {

@@ -48,6 +48,8 @@ pub(crate) const NEEDS_RULE: &str = "needs the written rule: fetch ";
 pub(crate) const NO_ANSWER: &str = "no answer came to this read";
 /// What is recorded of an answered call whose step kept only the beginning of the text.
 pub(crate) const TEXT_TRUNCATED: &str = "answered, text truncated";
+/// The outcome of an app's call that got no answer in time. Stored since 0.16.1: keep the words.
+pub(crate) const APP_NO_ANSWER: &str = "the app gave no answer in time";
 
 /// The tool a step calls, as its right names it: an MCP tool as `<server>/<tool>`, or a read-only
 /// native tool by its name.

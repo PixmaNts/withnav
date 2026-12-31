@@ -37,6 +37,8 @@ export type EngineTask = {
   after?: TaskDependency[]
   /** The outside agent the task was entrusted to; `mode` and `version` are what it said of itself. */
   agent?: { id: string; name: string; mode_wanted: string; mode?: string; version?: string }
+  /** An attempt cut short may have acted outside, and none has succeeded since; absent unless set. */
+  may_have_sent?: boolean
   revision: number
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
@@ -92,7 +94,7 @@ export type AutoTasksStatus = {
     per_hour: number
   }[]
 }
-/** A workflow, source or app version to accept, rendered by the server from the stored version accepting activates. */
+/** A workflow or app version to accept, rendered by the server from the stored version accepting activates. */
 export type ProposedChange = {
   /** The MCP tools its steps list that are known to only read; the others may act outside. */
   reading_tools?: string[]
@@ -114,8 +116,6 @@ export type ProposedChange = {
   base_sentence?: string
   /** Approving a version does not bring a retired workflow back. */
   retired?: boolean
-  /** For a source change, its schedule in plain French; absent for a workflow. */
-  schedule?: string
   definition: string
   /** For a modification, the active version's definition the change would replace. */
   base_definition?: string
@@ -175,24 +175,9 @@ export const getWorkflowRetirement = (id: string) => ask<WorkflowRetirement>("GE
 export const confirmWorkflowRetirement = (id: string, action: "retire" | "restore", read: WorkflowRetirement) =>
   act("POST", `/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { state: read.state, active_version: read.active_version })
 
-export type EngineSource = {
-  id: string
-  active_version: number
-  generation: number
-  state: string
-  health: string
-  last_success?: string
-  last_error?: string
-  last_error_at?: string
-}
-
-/** The home's approved HTTP input sources, from `GET /api/v1/sources`. */
-export const listSources = async () => (await ask<{ sources?: EngineSource[] }>("GET", "/api/v1/sources")).sources ?? []
-
-/** What does not work now: services and sources that do not answer, workflows at their runs of the day, a failed backup. */
+/** What does not work now: services that do not answer, workflows at their runs of the day, a failed backup. */
 export type EngineOutages = {
   workflows: { workflow_id: string; step?: string; since?: string }[]
-  sources: { source_id: string; reason: string; since?: string }[]
   capped: { workflow_id: string; runs_per_day: number }[]
   backup?: { at: string; reason: string }
 }
@@ -200,11 +185,8 @@ export type EngineOutages = {
 /** What does not work now, from `GET /api/v1/outages`. */
 export async function listOutages(): Promise<EngineOutages> {
   const body = await ask<Partial<EngineOutages>>("GET", "/api/v1/outages")
-  return { ...body, workflows: body.workflows ?? [], sources: body.sources ?? [], capped: body.capped ?? [] }
+  return { ...body, workflows: body.workflows ?? [], capped: body.capped ?? [] }
 }
-
-/** Stops HTTP input source `id` at `generation`; a moved generation is `409 generation_changed`. */
-export const stopSource = (id: string, generation: number) => act("POST", `/api/v1/sources/${encodeURIComponent(id)}/stop`, { generation })
 
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
@@ -459,7 +441,7 @@ const atRevision = (revision: number) => ({ headers: { "if-match": `"${revision}
 /** One of the options a question's question offers, or `refuse`. */
 export type QuestionChoice = string
 
-/** What Bosco prepared and the owner settles. */
+/** What Bosco prepared and the owner settles. `source`: left open by an earlier version, it can only be refused. */
 export type ProposalItem = {
   id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server" | "workflow" | "source" | "app"; target: string | null; state: "open" | "accepted" | "refused" | "replaced" | "withdrawn"
   summary: string; persona: string | null; conversation: string | null
@@ -468,7 +450,7 @@ export type ProposalItem = {
 export type ProposalView = ProposalItem & {
   lines: { label: string; value: string }[]; text: { title: string; markdown: string } | null; warnings: string[]
   choices: { id: string; label: string }[]; link: string | null; edit: unknown; blocked: string | null; shown: string
-  /** For a workflow or a source, what accepting would activate. */
+  /** For a workflow, what accepting would activate. */
   definition?: ProposedChange
   /** For an app, what accepting would put in service or take away. */
   app?: ShownApp
@@ -520,15 +502,7 @@ export type WorkflowItem = {
   clock?: ClockTrigger
   /** Its recurring schedule, for a workflow subscribed to `clock.cron@1`. */
   cron?: CronTrigger
-  /** Its one task, for a workflow subscribed to `kanban.owner_done@1`. */
-  owner_done?: OwnerDoneTrigger
 }
-/**
- * The task whose completion by the owner starts a workflow once, at the revision it had before. `pending`: still an
- * ordinary task to do at that revision. `stale`: it changed without starting the workflow, which never will.
- * `started`: its one run exists.
- */
-type OwnerDoneTrigger = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
 /**
  * When a clock workflow runs and where that stands. `at` is the instant as the approved version writes it, offset
  * included. `due`: the instant has passed and no run exists yet (the host catches up, or the workflow or its persona
@@ -586,7 +560,9 @@ export type RunDetail = RunItem & {
     /** The step kept only the beginning of the tool's text, as its definition says. */
     text_truncated?: boolean
     /** The `fetch` rule that would let a refused address be read. */
-    needed_rule?: string }[]
+    needed_rule?: string
+    /** The call failed because no answer came: nothing says the other side rejected it. */
+    unanswered?: boolean }[]
 }
 
 function workflowItem(v: unknown): WorkflowItem {

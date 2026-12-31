@@ -216,21 +216,11 @@ impl Copy {
             "on_refused": [{"id": "refused", "output": {"sent": "False"}}]
         }}]);
         approve(&source, workflow("asked", note_event, ask)).await;
-        // Finishing this task admits a run that stays queued until a worker drives it.
-        let task = NewTask {
-            title: "à clore".into(),
-            description: String::new(),
-            category: "memo".into(),
-            due_at: None,
-            assignee: "owner".into(),
-            result_request: false,
-        };
-        let task = source.create_owner_task(task, clock.now()).await;
-        let task = task.unwrap().item;
-        let closed = json!({"event": "kanban.owner_done@1", "task_id": task.id,
-            "revision": task.revision});
+        // A start by hand admits a run that stays queued until a worker drives it.
+        let yearly = json!({"event": "clock.cron@1", "expression": "0 0 1 1 *",
+            "timezone": "UTC"});
         let steps = json!([send_step("'behind'"), output]);
-        approve(&source, workflow("finished", closed, steps)).await;
+        approve(&source, workflow("finished", yearly, steps)).await;
 
         assert_eq!(note(&source, "asked", "after the answer").await, "waiting");
         let slow = tokio::spawn({
@@ -243,10 +233,7 @@ impl Copy {
             || async { !outside.received().is_empty() },
         )
         .await;
-        source
-            .finish_task_as_owner(&task.id, task.revision)
-            .await
-            .unwrap();
+        source.start_by_hand("finished").await.unwrap();
         let unfinished = pairs([
             ("asked", "waiting"),
             ("direct", "running"),
@@ -830,7 +817,6 @@ async fn the_server_settles_a_restored_home_before_its_workers() {
         .arg("--home")
         .arg(copy.home())
         .args(["serve", "--listen", "127.0.0.1:0"])
-        .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef")
         .env("XDG_CONFIG_HOME", copy.root.path().join("xdg"))
         .env_remove("BOSCO_HOME")
         .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")

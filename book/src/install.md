@@ -15,7 +15,7 @@ Download a package from the
 [GitHub Releases page](https://github.com/PixmaNts/withnav/releases) and install it:
 
 ```sh
-code --install-extension withnav-linux-x64-0.16.1.vsix   # the version you downloaded
+code --install-extension withnav-linux-x64-0.17.0.vsix   # the version you downloaded
 ```
 
 Pick the package that matches your machine:
@@ -40,7 +40,7 @@ Each release also publishes Linux `nav` binaries as tarballs, a Windows x64 ZIP,
 write `aarch64` for `x86_64`):
 
 ```sh
-version=0.16.1   # the one you downloaded
+version=0.17.0   # the one you downloaded
 tar xzf nav-$version-x86_64-unknown-linux-musl.tar.gz
 mkdir -p ~/.local/bin
 install -m755 nav-$version-x86_64-unknown-linux-musl/nav ~/.local/bin/
@@ -74,11 +74,13 @@ In a system flake, add this repository as an input and apply `overlays.default`.
 
 ## From source
 
-You need Rust 1.98 or later, and Node.js 18 or later for the extension.
+You need Rust 1.98 or later, and Node.js 22.12 or later for the extension, whose side panel is built from
+`webui/`.
 
 ```sh
 cargo build --release --bins
 install -m755 target/release/nav ~/.local/bin/
+(cd webui && npm ci)
 (cd vscode-withnav && npm ci && npm run package)
 code --install-extension vscode-withnav/withnav-*.vsix
 ```

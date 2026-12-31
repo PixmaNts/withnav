@@ -354,6 +354,7 @@ mod tests {
                 result_request: false,
                 after: vec![],
                 agent: None,
+                may_have_sent: false,
                 revision: 0,
             },
             evidence: vec![],

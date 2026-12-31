@@ -147,6 +147,8 @@ if (!semver.test(v)) {
 }
 ' "$version"
 
+# The side panel is built from webui/src, with webui's packages.
+[ -d "$root/webui/node_modules" ] || (cd "$root/webui" && npm ci)
 cd "$ext"
 [ -d node_modules ] || npm ci
 if [ -n "$triple" ]; then

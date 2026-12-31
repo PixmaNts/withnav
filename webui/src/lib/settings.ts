@@ -46,10 +46,6 @@ export function choiceOf(body: SettingsBody | undefined, key: string): ModelChoi
   return asChoice(effective(fieldOf(body, key)));
 }
 
-export function asBool(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
-}
-
 export function asInt(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isInteger(value) ? value : fallback;
 }

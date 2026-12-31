@@ -146,7 +146,7 @@ Si Authelia n’a encore aucun client, il lui faut d’abord une clé et un `hma
 ### Le régler dans Bosco
 
 1. Dans « Connexion », saisissez l’adresse d’Authelia, par exemple `https://auth.exemple.fr`, sans barre à la fin. Cliquez sur « Vérifier ».
-2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](install.md#6-créer-le-coffre-des-secrets) et n’est plus jamais affiché. Collez-le seul, sans espace : si votre terminal l’a affiché suivi d’un `%`, ce signe n’en fait pas partie.
+2. Saisissez l’identifiant du client, `bosco`, et le « Random Password ». Il va dans le [coffre des secrets](install.md#5-créer-le-coffre-des-secrets) et n’est plus jamais affiché. Collez-le seul, sans espace : si votre terminal l’a affiché suivi d’un `%`, ce signe n’en fait pas partie.
 3. Donnez un nom pour le bouton, par exemple « Authelia », puis cliquez sur « Enregistrer ».
 4. Cliquez sur « Lier mon identité ». Connectez-vous chez Authelia et acceptez.
 

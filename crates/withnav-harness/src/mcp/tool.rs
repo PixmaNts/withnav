@@ -75,7 +75,8 @@ pub(super) enum Kind {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RequestError {
     Interrupted,
-    /// The send failed before any byte could reach the server: nothing was sent.
+    /// Nothing ran: the send failed before any byte could reach the server, or the server
+    /// refused its authorization.
     NotSent,
     Disconnected,
     Timeout,
@@ -84,8 +85,9 @@ pub(super) enum RequestError {
     Rejected(i32),
 }
 
-/// Whether the error proves the send failed before any byte reached the server: a reqwest
-/// connect failure or an io `ConnectionRefused` anywhere in the error chain. rmcp 3.11's
+/// Whether the error proves the server ran nothing: a reqwest connect failure or an io
+/// `ConnectionRefused` anywhere in the error chain, or a 401/403 that asks for authorization.
+/// rmcp 3.11's
 /// `StreamableHttpError::Client` carries no `#[source]`, so `source()` stops at the wrapper;
 /// the rmcp wrapper is downcast explicitly to reach its inner reqwest or io error.
 fn failed_before_send(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -120,6 +122,10 @@ fn failed_before_send(error: &(dyn std::error::Error + 'static)) -> bool {
                 {
                     return true;
                 }
+                rmcp::transport::streamable_http_client::StreamableHttpError::AuthRequired(_)
+                | rmcp::transport::streamable_http_client::StreamableHttpError::InsufficientScope(
+                    _,
+                ) => return true,
                 _ => {}
             }
         }
@@ -1062,12 +1068,12 @@ pub struct DirectText {
 }
 
 /// What one direct call of an admitted tool came to ([`McpTool::call_direct`]). Only
-/// [`DirectOutcome::NotSent`] proves the server received nothing; the variants say what is
+/// [`DirectOutcome::NotSent`] proves the server ran nothing; the variants say what is
 /// known, never whether the tool changed anything: that is the caller's to classify.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DirectOutcome {
-    /// The server is not connected now, or its connection no longer advertises this tool:
-    /// no request was sent.
+    /// The server is not connected now, or its connection no longer advertises this tool, so no
+    /// request was sent; or it refused the request's authorization. Nothing ran.
     NotSent,
     /// The server answered the call. `structured` is its `structuredContent`, or when that is
     /// absent or null and the reply is not an error, the JSON object a single text block holds;

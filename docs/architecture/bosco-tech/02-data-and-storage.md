@@ -79,6 +79,10 @@ holds a run's content must be added there. A shorter duration for one workflow i
 
 - **No migrations before 1.0.0.** An empty database gets the schema; one of the same number opens; any
   other is refused before a byte is written.
+- **Read for 0.16.1 data.** The schema number has not changed since 0.16.1, so its homes still open.
+  What was removed since is still read: the two starts (an HTTP source, a task finished by the owner),
+  so that runs admitted by 0.16.1 can finish, and the names that a persona file, a stored definition or
+  a waiting proposal may still hold. Remove all of that reading at the next schema change.
 - **Backups** copy the whole home, and the first start after a restore stops what was unfinished, so
   nothing is sent twice ([ADR 0040](../../adr/0040-automatic-backups.md)).
 

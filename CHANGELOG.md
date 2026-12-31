@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
 ### Changed
 
 - **VS Code**: the side panel now shows nav web's chat screen, with the open conversations as tabs

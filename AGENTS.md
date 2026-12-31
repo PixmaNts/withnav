@@ -26,9 +26,11 @@ or specification).
   `cargo clippy --workspace --all-targets --features test-support -- -D warnings`, `cargo fmt --check` and, if the extension changed,
   `npm run compile` in `vscode-withnav/` all pass. Its description says what changed for the
   Captain, and how it was verified.
-- A release: bump the version in `Cargo.toml` and `vscode-withnav/package.json`, move the
-  `Unreleased` entries of `CHANGELOG.md` under the new version, merge `develop` into `main`, tag
-  `vX.Y.Z`, push the tag. The tag triggers `.github/workflows/release.yml`, which builds the static
+- The version in `Cargo.toml` and `vscode-withnav/package.json` goes up before the first trial
+  package of the next release, with no tag and nothing published: a trial install then replaces the
+  released one.
+- A release: move the `Unreleased` entries of `CHANGELOG.md` under the new version, merge `develop`
+  into `main`, tag `vX.Y.Z`, push the tag. The tag triggers `.github/workflows/release.yml`, which builds the static
   Linux binaries and the VSIX packages and publishes the release with them (`scripts/package-vsix.sh`
   builds the same files locally into `dist/`).
 - Parallel agents work in separate git worktrees, one branch each, and never edit another

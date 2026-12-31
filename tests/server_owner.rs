@@ -522,6 +522,72 @@ async fn nav_serve_stop_stops_owner_and_releases_lock() {
     drop(guard);
 }
 
+/// A turn waiting on an authorisation is not one the owner calls running (0.16.1 stopped on it
+/// and dropped the request, 2026-12-31): `stop` asks what waits, `--force` does not.
+#[tokio::test]
+async fn nav_serve_stop_keeps_an_owner_that_waits_for_an_authorisation() {
+    use axum::routing::{get, post};
+
+    let env = common::TestEnv::new();
+    let data_dir = env.root.join("data/withnav");
+    let paths = OwnerPaths::resolve(&data_dir.join("withnav.db")).expect("resolve paths");
+    paths.ensure_dir().expect("server dir");
+    let lock = OwnerLock::try_acquire(&paths).expect("lock").expect("free");
+    let stops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = stops.clone();
+    // As an owner that would accept the shutdown: only the client can hold back.
+    let owner = axum::Router::new()
+        .route(
+            "/v1/waiting",
+            get(|| async { r#"{"waiting":[{"tool":"bash"}]}"# }),
+        )
+        .route(
+            "/v1/shutdown",
+            post(move || async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (axum::http::StatusCode::ACCEPTED, "{}")
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move { axum::serve(listener, owner).await });
+    Record {
+        protocol: withnav::server::owner::PROTOCOL,
+        build: "0.16.1".into(),
+        instance: "old".into(),
+        pid: std::process::id(),
+        port,
+        token: "token".into(),
+        config_dir: env.root.join("config/withnav"),
+        models_path: None,
+        started_at: "2026-12-31T00:00:00Z".into(),
+    }
+    .write_to(&paths)
+    .expect("record");
+
+    let stop = |args: &'static [&str]| {
+        let data_dir = data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_nav"))
+                .args(args)
+                .env("WITHNAV_DATA_DIR", data_dir)
+                .output()
+                .expect("serve stop")
+        })
+    };
+    let refused = stop(&["serve", "stop"]).await.expect("join");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("authorisation"));
+    assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // The fake owner keeps its lock: `--force` only has to have asked for the shutdown.
+    stop(&["serve", "stop", "--force"]).await.expect("join");
+    assert_eq!(stops.load(std::sync::atomic::Ordering::SeqCst), 1);
+    drop(lock);
+}
+
 // Given a background owner left by a test runner that was killed before its guard ran
 // When the next test run isolates a command
 // Then that orphan is stopped and no file is removed

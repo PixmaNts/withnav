@@ -156,6 +156,12 @@ async fn serve_stop(force: bool) -> anyhow::Result<i32> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
+    if !force && awaits_authorisation(&client, &record).await? {
+        anyhow::bail!(
+            "server waits for an authorisation, lost if it stops; answer it, or use --force to stop anyway"
+        );
+    }
+
     let url = format!("http://127.0.0.1:{}/v1/shutdown", record.port);
     let req = crate::server::owner::ShutdownRequest { force };
     let resp = client
@@ -189,6 +195,23 @@ async fn serve_stop(force: bool) -> anyhow::Result<i32> {
         record.pid
     );
     Ok(EXIT_DONE)
+}
+
+/// Whether a turn waits for an authorisation. The owner does not count it as running, and the
+/// request is lost when it stops (observed with 0.16.1, 2026-12-31); a question or a secret is asked
+/// again on resume. Asked by the client, so that an older owner is kept too.
+async fn awaits_authorisation(client: &reqwest::Client, record: &Record) -> anyhow::Result<bool> {
+    #[derive(serde::Deserialize)]
+    struct Waiting {
+        waiting: Vec<serde::de::IgnoredAny>,
+    }
+    let url = format!("http://127.0.0.1:{}/v1/waiting", record.port);
+    let resp = client.get(&url).bearer_auth(&record.token).send().await?;
+    // An owner without the route has nothing to say.
+    if !resp.status().is_success() {
+        return Ok(false);
+    }
+    Ok(!resp.json::<Waiting>().await?.waiting.is_empty())
 }
 
 async fn serve_status() -> anyhow::Result<i32> {

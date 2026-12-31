@@ -368,10 +368,24 @@ describe("transcript projection", () => {
 
 describe("bypass notices", () => {
   const reopened = () => env("session.bypass", { enabled: false, by: "system:resume" });
+  const enabled = () => env("session.bypass", { enabled: true, by: "user:http" });
+  const notices = (view: ReturnType<typeof emptyView>) => view.items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
 
-  it("says a reopened session's bypass is off where the server has a bypass", () => {
-    const view = reduce(emptyView(), reopened());
-    expect(view.items.map((i) => (i.kind === "notice" ? i.text : i.kind))).toEqual(["Bypass off: the session was reopened"]);
+  it("says once that reopening turned an active bypass off", () => {
+    const view = [enabled(), reopened(), reopened()].reduce(reduce, emptyView());
+    expect(notices(view)).toEqual(["Bypass off: the session was reopened"]);
+  });
+
+  it("says nothing of a reopened session whose bypass was off", () => {
+    const view = [enabled(), env("session.bypass", { enabled: false, by: "user:http" }), reopened(), reopened()].reduce(reduce, emptyView());
+    expect(notices(view)).toEqual([]);
+  });
+
+  // The stream is seeded with the summary's state, newer than the history it then reads.
+  it("says it for a history read again after the resume", () => {
+    const history = [enabled(), reopened()];
+    const view = history.reduce(reduce, { ...emptyView(), bypassSeq: history[1]!.seq });
+    expect(notices(view)).toEqual(["Bypass off: the session was reopened"]);
   });
 
   it("says nothing of bypass where the server has none, and still tracks the mode", () => {

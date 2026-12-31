@@ -37,6 +37,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- nav web and VS Code: « Bypass off: the session was reopened » is said only when the bypass was on,
+  no longer at each reload.
 - **nav, VS Code**: after an update, the server of the previous version is replaced when the window
   starts, unless a turn is running there: it then says how to stop it.
 - **Bosco**: a tool call that may have acted and whose answer was lost (a delay, a cut connection, an

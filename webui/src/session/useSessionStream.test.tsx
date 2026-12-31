@@ -7,10 +7,11 @@ import { afterEach, expect, it } from "vitest";
 import type { SessionClient } from "./client";
 import { useSessionStream, type SessionStream } from "./useSessionStream";
 
-const frame = `id: 0\ndata: ${JSON.stringify({ seq: 0, kind: "session.bypass", payload: { enabled: false, by: "system:resume" } })}\n\n`;
+const bypassed = (seq: number, enabled: boolean, by: string) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind: "session.bypass", payload: { enabled, by } })}\n\n`;
+const frames = bypassed(0, true, "user:http") + bypassed(1, false, "system:resume");
 const client = (bypass: boolean) => ({
   bypass,
-  events: async () => new Response(frame, { status: 200, headers: { "content-type": "text/event-stream" } }),
+  events: async () => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }),
   onUnauthorized: () => {},
 }) as unknown as SessionClient;
 
@@ -34,7 +35,7 @@ it("keeps nav's notice of a reopened session's bypass", async () => {
 
 it("says nothing of bypass for a client without it", async () => {
   const stream = await follow(false);
-  expect(stream.view.lastSeq).toBe(0);
+  expect(stream.view.lastSeq).toBe(1);
   expect(stream.view.items).toEqual([]);
 });
 

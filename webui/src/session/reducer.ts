@@ -178,6 +178,8 @@ export interface SessionView {
   bypassSeq: number;
   /** Whether bypass changes are told in the transcript: only where the server has nav's bypass. */
   bypassNotices: boolean;
+  /** The mode as the events read so far left it; `bypass` may already hold a newer one, from the summary. */
+  bypassRead: boolean;
   items: Item[];
   tools: Record<string, ToolCall>;
   /** The calls the latest model response asked for, with their whole arguments. */
@@ -207,6 +209,7 @@ export const emptyView = (): SessionView => ({
   bypass: false,
   bypassSeq: -1,
   bypassNotices: true,
+  bypassRead: false,
   items: [],
   tools: {},
   lastCalls: [],
@@ -497,11 +500,14 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
     }
     case "session.bypass": {
       if (typeof p.enabled !== "boolean") return next;
+      const wasOn = next.bypassRead;
+      next.bypassRead = p.enabled;
       if (envelope.seq > next.bypassSeq) {
         next.bypass = p.enabled;
         next.bypassSeq = envelope.seq;
       }
-      return str(p.by) === "system:resume" && next.bypassNotices ? notice(next, envelope.seq, bypassNotice(p.enabled, str(p.by)), "info") : next;
+      // A reopened session always starts without bypass: worth a line only when it had it.
+      return str(p.by) === "system:resume" && wasOn && next.bypassNotices ? notice(next, envelope.seq, bypassNotice(p.enabled, str(p.by)), "info") : next;
     }
     case "session.agent_changed": {
       // Turns before the first change ran as `previous`: label them now.

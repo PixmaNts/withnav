@@ -67,6 +67,8 @@ html body { padding: 0; font-size: var(--vscode-font-size); zoom: var(--zoom, 1)
 .vsc-sub .transcript { flex: 1; min-height: 0; }
 .vsc-sub-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--bd); }
 .vsc-sub-head span { flex: 1; min-width: 0; color: var(--mu); }
+/* The Captain's lines stay as typed. nav web and Bosco write theirs as Markdown paragraphs. */
+.vsc-panel .msg-captain .md p { white-space: pre-wrap; }
 .vsc-context { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--mu); font-size: 11px; }
 .vsc-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A side bar is often under 300px: what does not fit wraps or scrolls in its own box, never the

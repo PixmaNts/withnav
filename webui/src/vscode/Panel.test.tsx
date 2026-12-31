@@ -3,6 +3,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const host = vi.hoisted(() => {
@@ -1031,6 +1033,16 @@ it("asks before sending while an authorisation waits, and keeps the text when ca
   await click(button("Send", shown()) ?? [...shown().querySelectorAll("button")].find((b) => b.textContent!.includes("Send")));
   await answer("Send anyway");
   expect([prompt().value, texts()]).toEqual(["", ["and then this"]]);
+});
+
+it("keeps the line breaks of a message, as the screen before did", async () => {
+  const sheet = document.body.appendChild(document.createElement("style"));
+  sheet.textContent = readFileSync(join(__dirname, "vscode.css"), "utf8");
+  await open();
+  await write("first line\nsecond line");
+  const words = shown().querySelector(".msg-captain .md p")!;
+  expect(words.textContent).toBe("first line\nsecond line");
+  expect(getComputedStyle(words).whiteSpace).toBe("pre-wrap");
 });
 
 it("says a subagent's waiting authorisation is not answered by a message", async () => {

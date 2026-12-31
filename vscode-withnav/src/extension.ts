@@ -27,8 +27,10 @@ import { registerReflex } from "./reflex";
 import { reveal } from "./reveal";
 import * as fs from "fs";
 import * as path from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { affectsSettings, isSettingExplicit, readServerPath, readSetting } from "./settings";
-import { bundledServerName, pickServerCommand, ServerChoice } from "./serverPath";
+import { bundledServerName, pickServerCommand, ServerChoice, stopOldServer } from "./serverPath";
 import { registerChatPanel } from "./chatPanel";
 import { Server } from "./server";
 import { registerSettingsView } from "./settingsView";
@@ -168,12 +170,23 @@ function resolveServer(): ServerChoice {
   return choice;
 }
 
+async function replaceOldServer(nav: string): Promise<void> {
+  const run = async (args: string[]) => (await promisify(execFile)(nav, args, { timeout: 15_000 })).stdout;
+  const stuck = await stopOldServer(run);
+  if (stuck) {
+    void vscode.window.showWarningMessage(
+      `WithNav: the server of nav ${stuck} is still working. Reload the window once it has finished, or stop it now with "${nav}" serve stop --force`,
+    );
+  }
+}
+
 async function startClient(): Promise<void> {
   if (client) {
     return;
   }
   const server = resolveServer();
   const serverPath = server.command;
+  await replaceOldServer(serverPath);
   const serverOptions: ServerOptions = {
     command: serverPath,
     args: ["lsp"],

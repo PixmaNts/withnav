@@ -48,6 +48,7 @@ Un outil d’un serveur MCP que son serveur ne déclare pas en lecture seule est
 
 - « Toujours autoriser : suppression » vaut pour **toutes** les suppressions, par tous les personas, dans les conversations et les tâches.
 - « Toujours autoriser » sur un outil d’un serveur MCP vaut pour tous ses appels, partout : tous les personas, les conversations, les tâches, et les étapes de workflow qui l’appellent, qui n’échoueront plus faute de règle.
+- Une commande qui peut changer les dossiers de Bosco (réglages, définitions des personas, données) vous interroge à chaque fois ; les lire ne demande rien.
 - Une commande qui nomme un fichier secret (clé, `.env`), ou qu’une de vos règles « demander » vise, vous interroge à chaque fois, sans « Toujours ».
 - Quelques gestes sont refusés quoi que vous ayez répondu : effacer récursivement `/`, votre dossier personnel ou un dossier système, formater un disque.
 - C’est un garde-fou contre l’accident, **pas un enfermement** : voir [les limites](troubleshooting.md#ce-que-la-question-ne-voit-pas).

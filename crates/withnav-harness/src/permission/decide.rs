@@ -2735,6 +2735,43 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_line_is_asked_before_changing_the_hosts_folders() {
+        let mut f = fixture();
+        let host = f.dir.path().canonicalize().unwrap().join("host");
+        std::fs::create_dir_all(host.join("personas")).unwrap();
+        f.cx.host = Some(floor::HostFolders {
+            protected: vec![host.clone()],
+            own: f.cx.workspace.clone(),
+        });
+        let at = host.display();
+        for line in [
+            format!("sed -i s/a/b/ {at}/models.json"),
+            format!("echo x > {at}/personas/budget.md"),
+            format!("cp notes {at}/engine.db"),
+            format!("tee {at}/persona-mcp.json"),
+            format!("sqlite3 {at}/engine.db 'UPDATE t SET a=1 WHERE id=1'"),
+            format!("cd {at} && sed -i s/a/b/ models.json"),
+        ] {
+            let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::Allow);
+            assert!(
+                matches!(&decision.verdict, Verdict::AskCaptain { always, .. } if always.is_empty()),
+                "{line} {decision:?}"
+            );
+        }
+        for line in [
+            format!("cat {at}/models.json"),
+            format!("ls -l {at} && du -sh {at}"),
+            format!("grep -r x {at} | head"),
+            format!("find {at} -name '*.json'"),
+            format!("cp {at}/models.json notes"),
+            format!("sqlite3 -readonly {at}/engine.db 'SELECT 1'"),
+        ] {
+            let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::ApplyRule);
+            assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged), "{line}");
+        }
+    }
+
+    #[test]
     fn a_guarded_call_keeps_written_rules_and_catastrophes() {
         let f = fixture();
         f.add("danger", "deletion", Effect::Allow);

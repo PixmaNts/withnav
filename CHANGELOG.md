@@ -19,7 +19,11 @@ requests land in `develop`.
   a written « ask » rule, a call repeated or maybe already made. A danger may be approved by the
   decision model, when one is set and your message asks for the action.
 - **Bosco**: the question, on the page and on Telegram, says in French what is at risk and what
-  « Toujours » would allow.
+  « Toujours » would allow, with or without a decision model.
+- **Bosco**: a command that may change its own folders (settings, persona definitions, data) is asked
+  every time, and refused to a task; reading them asks nothing.
+- **Bosco**: a task's result names the file it was refused to write, and no longer offers to run by
+  hand what is never run.
 - **Bosco**: work handed to an outside agent starts without a question unless a rule asks for it.
 - **Bosco**: a workflow's step and a kept answer read without an « allow » rule, as a conversation
   does: a file in or outside the persona's folder, any public web page (one computed from data

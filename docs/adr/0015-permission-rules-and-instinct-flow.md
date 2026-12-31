@@ -540,8 +540,9 @@ Steps 6 to 9 of "Decision order" are replaced; the steps before them stand.
 2. A catastrophe is refused and nothing allows it: recursive deletion of `/`, the home or a system
    folder, `mkfs`, a raw write to a disk, `zpool destroy`, a fork bomb.
 3. No "Always" lifts these and the decision model does not answer them: a credential, a path that
-   cannot be resolved, a written `ask`, a call repeated or maybe already made. A write to the host's
-   configuration or database takes the protected check as before: it goes on when the decision model
+   cannot be resolved, a written `ask`, a call repeated or maybe already made. A shell line that may change the
+   host's own folders (its configuration, its persona definitions, its data, the session's own
+   folder excepted) takes the protected check as a write to WithNav's configuration does: it goes on when the decision model
    finds that the owner explicitly asked for it, and asks otherwise.
 4. Each category of danger the call carries and no `danger <category>` rule allows yet is left:
    deletion, disks and volumes, services and processes, containers, git history, system and
@@ -587,3 +588,9 @@ This guards against accidents; it is not a sandbox.
   `cd repo && git checkout <file>`.
 - "Always" on an MCP tool is the global rule of that tool, so it also covers a direct workflow step
   that calls it.
+- A `grep` run on a folder returns the content of a file there that a written rule denies: the rule
+  is matched against the path the call names.
+- Reading through a link that loops, or in a folder that cannot be opened, asks nothing and fails by
+  itself; writing there asks.
+- The host's folders are recognised by the paths a line writes, a plain `cd folder` followed: a
+  script or an interpreter that is given no path there changes them unseen.

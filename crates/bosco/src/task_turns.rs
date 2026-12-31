@@ -250,12 +250,19 @@ impl TaskTurn {
         true
     }
 
-    /// Keeps a refused call, `what` it named and `why` in the owner's words. Returns how many
-    /// the running turn has had; `None` once it is over.
-    pub(crate) fn refused(&self, tool: &str, what: Option<&str>, why: String) -> Option<usize> {
+    /// Keeps a refused call, `what` it named and `why` in the owner's words; `offered`: he may
+    /// be told to run it himself. Returns how many the running turn has had; `None` once it is
+    /// over.
+    pub(crate) fn refused(
+        &self,
+        tool: &str,
+        what: Option<&str>,
+        why: String,
+        offered: bool,
+    ) -> Option<usize> {
         let mut work = lock(&self.work);
         let work = work.as_mut()?;
-        work.refuse(tool, what, why);
+        work.refuse(tool, what, why, offered);
         Some(work.refused.len())
     }
 
@@ -284,12 +291,14 @@ impl TaskTurn {
     }
 }
 
-/// One call a task turn was refused: the command or address when it has one, and
+/// One call a task turn was refused: the command, address or file when it has one, and
 /// why, in the owner's words.
 struct Refused {
     tool: String,
     what: Option<String>,
     why: String,
+    /// A command he may run himself: never one refused outright.
+    offered: bool,
 }
 
 /// What a running task turn was refused and did on its own.
@@ -307,11 +316,12 @@ struct Work {
 }
 
 impl Work {
-    fn refuse(&mut self, tool: &str, what: Option<&str>, why: String) {
+    fn refuse(&mut self, tool: &str, what: Option<&str>, why: String, offered: bool) {
         self.refused.push(Refused {
             tool: tool.to_owned(),
             what: what.map(str::to_owned),
             why,
+            offered,
         });
         self.stuck = true;
     }
@@ -334,7 +344,7 @@ impl Work {
         // Past every check: this machine has no shell to run it with.
         if message.contains("bash tool unavailable") {
             let why = "le shell n'est pas utilisable sur cette machine";
-            self.refuse("bash", None, why.to_owned());
+            self.refuse("bash", None, why.to_owned(), false);
         }
         if let Some(call) = self.running.remove(call_id) {
             if result.never_started() {
@@ -400,6 +410,7 @@ impl Work {
         let mut his: Vec<String> = self
             .refused
             .iter()
+            .filter(|call| call.offered)
             .filter_map(|call| call.what.as_deref().map(shown))
             .collect();
         his.dedup();

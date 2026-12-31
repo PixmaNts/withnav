@@ -9892,6 +9892,26 @@ async fn an_agent_refused_then_silent_blocks_its_task() {
     host.personas.close().await;
 }
 
+// Given a task of Budget's, granted the shell
+// When its turn reads Bosco's model settings, then rewrites them with the shell
+// Then the read runs and the write is refused, the settings unchanged and the file named
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_cannot_rewrite_boscos_own_files_with_the_shell() {
+    let commands = [
+        "cat ../../config/models.json",
+        "sed -i s/mock/x/ ../../config/models.json",
+    ];
+    let host = shell_host(shell_model(&commands, "fait").await, true, false).await;
+    let models = host.dirs.models_path();
+    let before = std::fs::read_to_string(&models).unwrap();
+    let (task, results) = run_shell_task(&host).await;
+    assert!(results[0].contains("mock"), "{results:?}");
+    assert!(results[1].contains("Refused, not run"), "{results:?}");
+    assert_eq!(std::fs::read_to_string(&models).unwrap(), before);
+    assert!(task.to_string().contains("models.json"), "{task}");
+    host.personas.close().await;
+}
+
 // Given a written deny rule, then a command naming a credential file
 // Then each is refused by name and nothing runs
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

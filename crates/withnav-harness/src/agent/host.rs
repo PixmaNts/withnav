@@ -27,6 +27,7 @@ use super::compaction::SUMMARY_PROMPT;
 use super::definitions::Agents;
 use super::prompt::SYSTEM_CONTRACT;
 use crate::flows::profile::FlowProfile;
+use crate::permission::floor::HostFolders;
 
 /// Which registry tools a host's sessions may hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +177,12 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
     /// Whether the decision lets `session`'s calls of `tool` run unless they are dangerous or a
     /// written rule says otherwise; `None`, the default, decides every call as WithNav does.
     fn guards(&self, _session: &str, _tool: &str) -> Option<Guarded> {
+        None
+    }
+
+    /// The host's own folders, which a shell line is asked before changing; `None`, the
+    /// default: none.
+    fn folders(&self) -> Option<HostFolders> {
         None
     }
 

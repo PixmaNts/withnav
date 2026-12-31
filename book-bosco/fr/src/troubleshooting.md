@@ -75,6 +75,8 @@ Bosco reconnaît un [appel risqué](answering.md#ce-qui-vous-est-demandé) à la
 - Une adresse web peut emporter des données.
 - Confier un travail à un agent extérieur ne demande rien.
 - `git checkout fichier` passe si le fichier a déjà été effacé.
+- Chercher un mot dans un dossier (`grep`) rend aussi les lignes d’un fichier qu’une de vos règles refuse de lire.
+- Lire à travers un lien qui boucle ne demande rien (la lecture échoue d’elle-même).
 - À l’inverse, un texte qui cite `rm` ou `drop` peut être pris pour le geste.
 
 ## Ce que Bosco ne sait pas encore faire

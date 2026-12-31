@@ -10,6 +10,7 @@
 //! it only reads. It does not expand globs or variables, and it is not a
 //! sandbox.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{collections::VecDeque, path::Component};
@@ -98,6 +99,17 @@ pub struct FloorContext {
     /// An empty string in a shell line names no file. Set for a guarded call, where asking
     /// about it would refuse a task over a heredoc; `nav` keeps asking.
     pub skip_empty_words: bool,
+    /// `None` in `nav`.
+    pub host: Option<HostFolders>,
+}
+
+/// A host's own folders, which a shell line is asked before changing, as WithNav's `config.json`
+/// and database are; reading them asks nothing.
+#[derive(Debug, Clone, Default)]
+pub struct HostFolders {
+    pub protected: Vec<PathBuf>,
+    /// The session's own folder, which may lie under one of them.
+    pub own: PathBuf,
 }
 
 /// The system temporary directories: `std::env::temp_dir()` and, on Unix, `/tmp`.
@@ -197,7 +209,19 @@ fn protected_targets(cx: &FloorContext) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 fn protected_resolved(path: &Path, cx: &FloorContext) -> bool {
-    let (files, roots) = protected_targets(cx);
+    let (files, mut roots) = protected_targets(cx);
+    if let Some(host) = &cx.host {
+        #[cfg(windows)]
+        let own = crate::tools::win_path::path_identity(path).is_ok_and(|path| {
+            crate::tools::win_path::path_identity(&host.own)
+                .is_ok_and(|own| crate::tools::win_path::path_within(&path, &own))
+        });
+        #[cfg(unix)]
+        let own = path.starts_with(&host.own);
+        if !own {
+            roots.extend(host.protected.iter().cloned());
+        }
+    }
     #[cfg(windows)]
     {
         let identity = |path: &Path| crate::tools::win_path::path_identity(path);
@@ -395,18 +419,57 @@ pub fn check(call: &ToolCall, commands: &[ShellCommand], cx: &FloorContext) -> F
     match call.name.as_str() {
         "read" | "grep" | "glob" => native(call, cx, false),
         "write" | "edit" => native(call, cx, true),
-        "bash" => commands
-            .iter()
-            .map(|command| bash(command, cx))
-            .min_by_key(|floor| match floor {
-                Floor::Credential(_) => 0,
-                Floor::Unresolved(_) => 1,
-                Floor::Protected(_) => 2,
-                Floor::NamesProtected(_) => 3,
-                Floor::None => 4,
-            })
-            .unwrap_or(Floor::None),
+        "bash" => {
+            // With a host's folders to keep, a `cd` is followed: in `cd there && sed -i … file`
+            // nothing else names them.
+            let mut here = Cow::Borrowed(cx);
+            commands
+                .iter()
+                .map(|command| {
+                    let floor = bash(command, &here);
+                    if cx.host.is_some()
+                        && let Some(folder) = entered(command, &here)
+                    {
+                        here.to_mut().workspace = folder;
+                    }
+                    floor
+                })
+                .min_by_key(|floor| match floor {
+                    Floor::Credential(_) => 0,
+                    Floor::Unresolved(_) => 1,
+                    Floor::Protected(_) => 2,
+                    Floor::NamesProtected(_) => 3,
+                    Floor::None => 4,
+                })
+                .unwrap_or(Floor::None)
+        }
         _ => Floor::None,
+    }
+}
+
+/// The folder a plain `cd <folder>` goes to.
+fn entered(command: &ShellCommand, cx: &FloorContext) -> Option<PathBuf> {
+    match command.words.as_slice() {
+        [cd, folder] if !command.opaque && cd == "cd" => resolve_path(folder, cx),
+        _ => None,
+    }
+}
+
+/// Programs that only show what a folder holds, beside [`READERS`]: a host's folders are not
+/// asked about for them.
+fn only_looks(program: Option<&str>, words: &[String]) -> bool {
+    const ACTIONS: &str = "-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls";
+    match program {
+        Some("find") => !words
+            .iter()
+            .any(|word| ACTIONS.split(' ').any(|action| word == action)),
+        // What its SQL saves to a file is read from the text, as a written file.
+        Some("sqlite3") => words.iter().any(|word| word == "-readonly"),
+        Some(program) => matches!(
+            program,
+            "cd" | "du" | "nl" | "readlink" | "realpath" | "tac" | "tree"
+        ),
+        None => false,
     }
 }
 
@@ -788,7 +851,7 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     if words.contains(&"nav") && nav_writer.is_some() && !help {
         return Floor::Protected("nav permissions".into());
     }
-    if !reads_only && writer.is_none() {
+    if !reads_only && writer.is_none() && !(cx.host.is_some() && only_looks(program, &rest)) {
         // Naming a protected file anywhere in the command, inside a quoted
         // script or SQL text too, leaves the question to the flow.
         if let Some(name) = all.iter().flat_map(|word| path_tokens(word)).find(|token| {

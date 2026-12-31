@@ -26,7 +26,7 @@ use withnav_harness::agent::host::{
     Finding, GatePoint, GateQuery, GateVerdict, Guarded, Refusal, RefusedBy, ToolCeiling, ToolGate,
 };
 use withnav_harness::bus::event::EventEnvelope;
-use withnav_harness::permission::floor::{self, FloorContext};
+use withnav_harness::permission::floor::{self, FloorContext, HostFolders};
 use withnav_harness::tools::{ToolResult, path_key};
 
 use withnav_harness::tools::secret::REQUEST_SECRET_TOOL;
@@ -156,6 +156,11 @@ pub(crate) fn reason_words(reason: &str) -> String {
     }
 }
 
+/// What a call was about, for the owner to recognise it: its command, address or file.
+fn named(args: &serde_json::Value) -> Option<&str> {
+    command_of(args).or_else(|| args.get("path")?.as_str())
+}
+
 /// What the model reads for a refusal, and the reason the owner reads.
 fn words(by: &RefusedBy) -> (String, String) {
     let (by_what, why, owner) = match by {
@@ -272,6 +277,15 @@ impl Confinement {
             canonical_root,
             protected: spellings,
         })
+    }
+
+    /// What a shell line of this persona is asked before changing: the folders no file tool
+    /// touches, its own excepted.
+    fn folders(&self) -> HostFolders {
+        HostFolders {
+            protected: self.protected.clone(),
+            own: self.canonical_root.clone(),
+        }
     }
 
     /// The root the persona works in, resolved.
@@ -392,6 +406,10 @@ fn pause_before_again(only_reads: bool, sent: u32) -> Option<Duration> {
 pub(crate) struct WorkflowGate(pub Arc<Confinement>);
 
 impl ToolGate for WorkflowGate {
+    fn folders(&self) -> Option<HostFolders> {
+        Some(self.0.folders())
+    }
+
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
         if query.point != GatePoint::Offer
             && FILE_TOOLS.contains(&query.tool)
@@ -481,6 +499,10 @@ impl ToolGate for GrantGate {
         })
     }
 
+    fn folders(&self) -> Option<HostFolders> {
+        Some(self.persona.as_ref()?.served.as_ref()?.files.folders())
+    }
+
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
         let Some(policy) = &self.persona else {
             return GateVerdict::Refuse("this profile has no tool".into());
@@ -521,7 +543,7 @@ impl ToolGate for GrantGate {
             && query.call_id.is_some()
         {
             let why = "les droits ou le dossier du persona l'interdisent";
-            task.refused(query.tool, None, why.to_owned());
+            task.refused(query.tool, named(query.args), why.to_owned(), false);
         }
         verdict
     }
@@ -534,9 +556,11 @@ impl ToolGate for GrantGate {
         refusal: &Refusal,
     ) -> Option<String> {
         let (said, owner) = words(&refusal.by);
+        // Offered for him to run by hand only where he could have allowed it.
+        let offered = refusal.asks && command_of(args).is_some();
         let had = self
             .task(session)
-            .and_then(|task| task.refused(tool, command_of(args), owner));
+            .and_then(|task| task.refused(tool, named(args), owner, offered));
         let Some(had) = had else {
             // The owner's conversation: his question for a question, the reason for a denial.
             return (!refusal.asks)
@@ -825,6 +849,40 @@ mod tests {
         tasks.open("task");
         let said = gate.refused("task", "bash", &json!({}), &asked).unwrap();
         assert!(said.contains("beyond what the goal asks"), "{said}");
+    }
+
+    // Given a task turn refused a write, a catastrophe and a dangerous command it could be allowed
+    // When the task ends blocked
+    // Then the file is named, and only what the owner could allow is offered to be run by him
+    #[test]
+    fn a_task_names_the_file_and_never_offers_what_is_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (files, tasks) = served(Confinement::new(dir.path(), &[]).unwrap());
+        let gate = GrantGate::persona(Persona::Budget, Arc::new(Files), Some(files));
+        let turn = tasks.open("task");
+        let needs = Refusal {
+            asks: true,
+            by: RefusedBy::Needs("this call is dangerous: deletion".into()),
+        };
+        let never = Refusal {
+            asks: false,
+            by: RefusedBy::Catastrophe("a recursive deletion of /".into()),
+        };
+        gate.refused("task", "write", &json!({"path": "/etc/essai.conf"}), &needs);
+        gate.refused("task", "bash", &json!({"command": "rm -rf /"}), &never);
+        gate.refused("task", "bash", &json!({"command": "rm old"}), &needs);
+        let end = DelegationEnd::Done {
+            answer: "BLOQUÉ : à vous".into(),
+            evidence: vec![],
+        };
+        let DelegationEnd::Blocked { reason, .. } = turn.settle("Budget", end, &str::to_owned)
+        else {
+            panic!("the task is not blocked");
+        };
+        assert!(reason.contains("write : /etc/essai.conf"), "{reason}");
+        let (_, offered) = reason.split_once("lancez-les vous-même : ").unwrap();
+        assert!(offered.starts_with("rm old"), "{offered}");
+        assert!(!offered.contains("rm -rf /") && !offered.contains("/etc/essai.conf"));
     }
 
     /// A working task turn that ran `command`, without or with a result.

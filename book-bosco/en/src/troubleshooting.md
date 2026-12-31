@@ -75,6 +75,8 @@ Bosco recognises a [risky call](answering.md#what-you-are-asked) by the command 
 - A web address can carry data out.
 - Handing work to an outside agent asks nothing.
 - `git checkout file` goes through if the file is already deleted.
+- Searching a folder for a word (`grep`) also returns the lines of a file that one of your rules refuses to read.
+- Reading through a looping link asks nothing (the read fails by itself).
 - Conversely, a text that quotes `rm` or `drop` may be taken for the action.
 
 ## What Bosco cannot do yet

@@ -74,7 +74,7 @@ In a system flake, add this repository as an input and apply `overlays.default`.
 
 ## From source
 
-You need Rust 1.98 or later, and Node.js 22 or later for the extension, whose side panel is built from
+You need Rust 1.98 or later, and Node.js 22.12 or later for the extension, whose side panel is built from
 `webui/`.
 
 ```sh

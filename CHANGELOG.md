@@ -6,6 +6,18 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Bosco**: asks only before what is dangerous. Reading, searching, writing a file, creating a task
+  or a reminder go through, in conversations and in tasks. A deletion, a service restarted, a forced
+  git push, data sent out and the other categories ask one question, and « Toujours autoriser » lets
+  the whole category through for every persona; Administration › Droits lists and removes it. In a
+  task, what would be asked is refused and the task says what and why. A few catastrophes, such as
+  erasing `/` or formatting a disk, are never run. A written deny still wins; `nav` is unchanged.
+- **Bosco**: the question, on the page and on Telegram, says in French what is at risk and what
+  « Toujours » would allow.
+- **Bosco**: work handed to an outside agent starts without a question unless a rule asks for it.
+
 ## [0.17.0] - 2026-12-31
 
 ### Changed

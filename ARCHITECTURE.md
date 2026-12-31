@@ -1035,7 +1035,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Telegram. The
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/phone_question.rs` writes a permission request.
-  Whether a question offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
+  Whether a question offers Always is the harness's: it sends the rules the answer would save, none
+  for a question that comes back every time. `grants.rs::reason_words` says its reason in French.
   The questions of workflows are `telegram/run_questions.rs`; an outside agent's are in
   `telegram/question.rs`, which keeps no copy of the question.
 

@@ -106,10 +106,9 @@ pub(crate) fn danger_words(name: &str) -> String {
 /// `chat-words.ts`); one it has no words for stays as it is.
 pub(crate) fn reason_words(reason: &str) -> String {
     // The decision model's scores are for the trace, not for the owner.
-    let reason = match reason.split_once(" (scores: ") {
-        Some((reason, _)) => reason,
-        None => reason,
-    };
+    let reason = reason
+        .split_once(" (scores: ")
+        .map_or(reason, |(reason, _)| reason);
     if let Some(names) = reason.strip_prefix("this call is dangerous: ") {
         let names: Vec<String> = names.split(", ").map(danger_words).collect();
         return format!("Action à risque : {}.", names.join(", "));

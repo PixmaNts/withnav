@@ -50,7 +50,7 @@ Un mot, un sens.
 |---|---|---|
 | **Proposition** | Ce que Bosco a préparé et qui n’existe pas avant votre accord. Elle n’expire pas | Un workflow à activer |
 | **Droit** | Ce qu’un persona ou un workflow peut utiliser | Lire une page web |
-| **Règle** | Votre réponse « toujours » ou « jamais » pour un genre d’appel | Toujours lire la météo |
+| **Règle** | Votre réponse « toujours » ou « jamais » pour un genre d’action | Toujours autoriser la suppression |
 
 ## Étendre
 

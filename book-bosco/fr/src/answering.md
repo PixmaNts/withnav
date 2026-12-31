@@ -27,6 +27,30 @@ Bosco vous demande quelque chose de quatre façons. Cette page dit où le voir, 
 - « Ignorer » veut dire « pas maintenant » : ni oui ni non. Bosco sait qu’il n’a pas de réponse et peut reposer la question.
 - Écrire un message dans la conversation répond à sa question. Sur Telegram, c’est ainsi qu’on répond.
 
+## Ce qui vous est demandé
+
+**Tout passe, sauf ce qui est reconnu risqué.** Lire, chercher sur le web, écrire un fichier, créer une tâche ou un rappel : aucune question. Une commande, un outil ou une écriture est arrêté quand il relève d’une de ces catégories :
+
+| Catégorie | Exemples |
+|---|---|
+| suppression | `rm`, `find -delete` |
+| disques et volumes | `dd`, `wipefs`, `zfs destroy` |
+| services et processus | redémarrer un service, `kill`, `reboot` |
+| conteneurs | `docker rm`, `docker stop` |
+| historique git | `git push --force`, `git reset --hard` |
+| système et paquets | `nixos-rebuild switch`, désinstaller |
+| droits des fichiers | `chmod -R`, `chown -R` |
+| envoi de données | `curl -d`, `scp` vers une autre machine |
+| fichiers sensibles | écrire dans `/etc`, `~/.bashrc` |
+| base de données | `DROP`, `DELETE` sans `WHERE` |
+
+Un outil d’un serveur MCP que son serveur ne déclare pas en lecture seule est arrêté aussi.
+
+- « Toujours autoriser : suppression » vaut pour **toutes** les suppressions, par tous les personas, dans les conversations et les tâches.
+- Une commande qui nomme un fichier secret (clé, `.env`), ou qu’une de vos règles « demander » vise, vous interroge à chaque fois, sans « Toujours ».
+- Quelques gestes sont refusés quoi que vous ayez répondu : effacer récursivement `/`, votre dossier personnel ou un dossier système, formater un disque.
+- C’est un garde-fou contre l’accident, **pas un enfermement** : voir [les limites](troubleshooting.md#ce-que-la-question-ne-voit-pas).
+
 ## Répondre à une autorisation
 
 Lisez ce que le persona veut faire, puis choisissez.
@@ -34,14 +58,13 @@ Lisez ce que le persona veut faire, puis choisissez.
 | Bouton | Effet |
 |---|---|
 | « Une fois » | Cet appel part. La prochaine fois, Bosco redemande. |
-| « Toujours autoriser » | Il part, et Bosco enregistre une **règle** : il ne redemandera plus pour ce cas. Le bouton dit lequel. Il n’est pas toujours proposé. |
+| « Toujours autoriser » | Il part, et Bosco enregistre une **règle** : il ne redemandera plus pour ce genre d’action. Le bouton dit lequel. Il n’est pas toujours proposé. |
 | « Refuser » | Rien ne part. Vous pouvez écrire pourquoi ; le persona cherche une autre voie. |
 | « Ignorer » | Rien ne part, sans que ce soit un refus. |
 
 - Écrire « oui » n’autorise rien. Un message envoyé pendant qu’une autorisation attend la met de côté : l’appel ne part pas.
 - Pour reprendre un « toujours » : [retirer un droit](personas.md#retirer-un-droit-donné).
-- Bosco ne demande rien pour ce qui reste chez lui : lire vos tâches, afficher une réponse, poser une question, préparer une proposition.
-- Si vous avez réglé un modèle pour « Décision » ou « Réflexion d’arrière-plan » (« Administration », « Rôles »), Bosco peut décider à votre place. « Me laisser décider » vous rend la main.
+- Si vous avez réglé un modèle pour « Décision » (« Administration », « Rôles »), il peut approuver à votre place un appel risqué que votre message demande. Il ne refuse jamais seul. S’il n’approuve pas, un modèle réglé pour « Réflexion d’arrière-plan » peut encore l’approuver une fois pendant que la question attend : « Me laisser décider » vous rend la main.
 
 Sur Telegram, les boutons sont « Autoriser une fois », « Toujours » et « Refuser ». Un appel trop long pour un message, ou qui contient des caractères cachés, ne peut qu’être refusé de là : autorisez-le dans la page.
 

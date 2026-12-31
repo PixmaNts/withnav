@@ -83,7 +83,7 @@ Bosco sees it in conversations opened afterwards, not in those already open. He 
 
 ### Give work and follow it
 
-Ask for it in a conversation with Bosco. A permission may ask for your agreement before the work starts, depending on your rules and the « Décision » model. The agent receives the goal written by Bosco and your words from that message, nothing else from Bosco.
+Ask for it in a conversation with Bosco. **The work starts without asking you**, unless one of your « ask » rules targets it, even to an agent in « Bypass » mode. The agent receives the goal written by Bosco and your words from that message, nothing else from Bosco.
 
 The work is a task in « Travail » and goes on in the background. The task then shows the agent’s answer, the tools it used, its mode and its version. That answer is text from outside: read it again before you rely on it.
 

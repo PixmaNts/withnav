@@ -52,7 +52,7 @@ Each task is a call to the model, which may be billed. At the start: one task at
 
 Each run is a task, with its answer: **« voir la tâche »** (see the task) opens it.
 
-- **A scheduled task acts like the other tasks without you**, with the persona's rights, `bash` and `fetch` included ([without you](personas.md)). No question: what would need your agreement is refused. The title and goal you validate are your request: a broad goal (“answer the mail”) can cover a send that a trapped message suggests.
+- **A scheduled task acts like the other tasks without you**, with the persona's rights, `bash` and `fetch` included ([without you](personas.md)). No question: what would need your agreement is refused. Everything not [recognised as risky](answering.md#what-you-are-asked) goes through, web addresses and tools declared read-only included: a trapped message can suggest some.
 - **« Arrêter les prochains »** (stop the next ones) ends a repeated task. **« Annuler »** (cancel) removes a single one.
 - A kept answer **« Redemandée »** (asked again) appears in the same list.
 - It only starts if Bosco runs. If it missed several runs, it starts only once when Bosco is back.

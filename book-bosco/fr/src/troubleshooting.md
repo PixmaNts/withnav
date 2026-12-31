@@ -65,6 +65,18 @@ Ce qui était prévu continue, et les [questions attendent toujours](answering.m
 - Lisez l’appel entier avant d’autoriser.
 - Méfiez-vous d’un « Toujours autoriser » sur un outil qui envoie.
 
+## Ce que la question ne voit pas
+
+Bosco reconnaît un [appel risqué](answering.md#ce-qui-vous-est-demandé) à la commande écrite, pas à ce qu’elle fera.
+
+- Le contenu d’un script ou d’un `python -c` n’est pas lu.
+- Remplacer le contenu d’un fichier ne demande rien.
+- Une variable qui désigne un fichier sensible n’est pas reconnue. Après « toujours suppression », `rm -rf "$dossier/"*` s’exécute même si la variable est vide.
+- Une adresse web peut emporter des données.
+- Confier un travail à un agent extérieur ne demande rien.
+- `git checkout fichier` passe si le fichier a déjà été effacé.
+- À l’inverse, un texte qui cite `rm` ou `drop` peut être pris pour le geste.
+
 ## Ce que Bosco ne sait pas encore faire
 
 | Limite | À la place |

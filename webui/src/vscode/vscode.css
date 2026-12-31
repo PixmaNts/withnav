@@ -89,6 +89,10 @@ html body { padding: 0; font-size: var(--vscode-font-size); zoom: var(--zoom, 1)
   .vsc-chat .composer-row .chip { padding-inline: 6px; }
   .vsc-chat .composer-row .chip[aria-haspopup]:not(.model) { max-width: 45%; white-space: normal; text-align: left; }
   .vsc-chat .composer-row .chip.model { flex: 1 1 90px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  /* A draft during a turn puts Send beside Stop: the gauge takes what is left and Send keeps its
+     arrow alone, its word still read aloud. */
+  .vsc-chat .ctx-meter { flex: 1 1 40px; min-width: 0; white-space: normal; }
+  .vsc-chat .send.stop ~ .send .send-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* Whose model it is goes under its name: beside it, the name is pushed out. */
   .vsc-chat .m-row { grid-template-columns: 14px minmax(0, 1fr) auto 36px; gap: 2px 6px; padding-left: 22px; }
   .vsc-chat .m-row .id { white-space: normal; overflow-wrap: anywhere; }

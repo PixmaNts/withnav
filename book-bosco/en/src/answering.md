@@ -48,7 +48,7 @@ A tool of an MCP server that its server does not declare read-only is stopped to
 
 - **« Toujours autoriser : suppression »** holds for **every** deletion, by every persona, in conversations and tasks.
 - **« Toujours autoriser »** on a tool of an MCP server holds for every call of it, everywhere: every persona, conversations, tasks, and the workflow steps that call it, which no longer fail for lack of a rule.
-- A command that may change Bosco’s folders (settings, persona definitions, data) asks you every time; reading them asks nothing.
+- A command that writes into Bosco’s folders (settings, persona definitions, data) asks you, with no « Toujours », unless the « Décision » model finds you had asked for it; reading them asks nothing.
 - A command that names a secret file (key, `.env`), or one that an « ask » rule of yours targets, asks you every time, with no « Toujours ».
 - A few actions are refused whatever you answered: erasing `/`, your home folder or a system folder recursively, formatting a disk.
 - This guards against accidents, it **does not confine**: see [the limits](troubleshooting.md#what-the-question-does-not-see).

@@ -103,8 +103,8 @@ pub struct FloorContext {
     pub host: Option<HostFolders>,
 }
 
-/// A host's own folders, which a shell line is asked before changing, as WithNav's `config.json`
-/// and database are; reading them asks nothing.
+/// A host's own folders, where a shell line is asked before a write the floor recognises: a
+/// redirection, a writer's operand, an output option. Naming them asks nothing.
 #[derive(Debug, Clone, Default)]
 pub struct HostFolders {
     pub protected: Vec<PathBuf>,
@@ -482,31 +482,6 @@ fn entered(command: &ShellCommand, cx: &FloorContext) -> Option<PathBuf> {
     match command.words.as_slice() {
         [cd, folder] if !command.opaque && cd == "cd" => resolve_path(folder, cx),
         _ => None,
-    }
-}
-
-/// Programs that only show what a folder holds, beside [`READERS`]: a host's folders are not
-/// asked about for them.
-fn only_looks(program: Option<&str>, words: &[String]) -> bool {
-    const ACTIONS: &str = "-delete -exec -execdir -ok -okdir -fprint -fprint0 -fprintf -fls";
-    match program {
-        Some("find") => !words
-            .iter()
-            .any(|word| ACTIONS.split(' ').any(|action| word == action)),
-        // Printing, unless the script writes a file itself.
-        Some("sed") => {
-            words.iter().any(|word| word == "-n") && !words.iter().any(|word| word.contains("w "))
-        }
-        Some("awk") => !words
-            .iter()
-            .any(|word| word.starts_with("-i") || word.contains('>') || word.contains("system")),
-        // What its SQL saves to a file is read from the text, as a written file.
-        Some("sqlite3") => words.iter().any(|word| word == "-readonly"),
-        Some(program) => matches!(
-            program,
-            "cd" | "du" | "nl" | "readlink" | "realpath" | "tac" | "tree"
-        ),
-        None => false,
     }
 }
 
@@ -895,7 +870,13 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     if words.contains(&"nav") && nav_writer.is_some() && !help {
         return Floor::Protected("nav permissions".into());
     }
-    if !reads_only && writer.is_none() && !(cx.host.is_some() && only_looks(program, &rest)) {
+    if !reads_only && writer.is_none() {
+        // A host's folders are kept against the writes recognised above alone: naming one is
+        // how it is read.
+        let cx = &FloorContext {
+            host: None,
+            ..cx.clone()
+        };
         // Naming a protected file anywhere in the command, inside a quoted
         // script or SQL text too, leaves the question to the flow.
         if let Some(name) = all.iter().flat_map(|word| path_tokens(word)).find(|token| {

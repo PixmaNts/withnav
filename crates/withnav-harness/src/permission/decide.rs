@@ -2749,7 +2749,6 @@ mod tests {
             format!("echo x > {at}/personas/budget.md"),
             format!("cp notes {at}/engine.db"),
             format!("tee {at}/persona-mcp.json"),
-            format!("sqlite3 {at}/engine.db 'UPDATE t SET a=1 WHERE id=1'"),
             format!("cd {at} && sed -i s/a/b/ models.json"),
             // The `cd` of a subshell, which the split line does not tell from another.
             format!("cd {at} && (cd /tmp); sed -i s/a/b/ settings.json"),
@@ -2757,7 +2756,6 @@ mod tests {
             "echo x > \"${HOME}\"/../host/models.json".into(),
             "cd $HOME/../host && sed -i s/a/b/ models.json".into(),
             "tee $PWD/../host/models.json".into(),
-            format!("awk '{{print > \"{at}/models.json\"}}' notes"),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::Allow);
             assert!(
@@ -2765,15 +2763,16 @@ mod tests {
                 "{line} {decision:?}"
             );
         }
+        // Only recognised writes are stopped: naming a folder is how it is read.
         for line in [
-            format!("cat {at}/models.json"),
-            format!("ls -l {at} && du -sh {at}"),
-            format!("grep -r x {at} | head"),
-            format!("find {at} -name '*.json'"),
+            format!("cat {at}/models.json && du -sh {at}"),
             format!("cp {at}/models.json notes"),
-            format!("sqlite3 -readonly {at}/engine.db 'SELECT 1'"),
-            format!("sed -n 1p {at}/models.json"),
-            format!("awk '{{print $1}}' {at}/models.json"),
+            format!("tar czf notes.tgz {at}"),
+            format!("rsync -a {at}/ copy/"),
+            format!("python3 -m json.tool {at}/models.json"),
+            format!("sqlite3 {at}/engine.db 'SELECT 1'"),
+            format!("cd {at} && git status"),
+            format!("for f in a b; do python3 -m json.tool {at}/$f; done"),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::ApplyRule);
             assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged), "{line}");

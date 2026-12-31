@@ -386,8 +386,8 @@ call carries (`permission/danger.rs`, a server's tool not declared read-only bei
 no `danger <category>` rule allows yet is asked, or refused when nobody is there. An "Always" saves
 those rules for every persona. The permission flow is consulted only for such a call with someone
 there, and may approve it, never refuse it. A host also names its own folders (`ToolGate::folders`):
-a shell line that may change them takes the protected check, as for `config.json`; reading them
-(`floor::READERS` and `only_looks`) asks nothing, and a plain `cd folder` is followed.
+a write there that the floor recognises takes the protected check, as for `config.json`; naming them
+asks nothing, and a plain `cd folder` is followed.
 
 The flows are reached through `PermissionFlows`, implemented by `authorize::SessionFlows` over the
 session's `ToolCallFlows`: `flow` is `FlowRuntime::permission_pre_call` with the payload

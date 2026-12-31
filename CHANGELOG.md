@@ -13,15 +13,16 @@ requests land in `develop`.
   git push, data sent out and the other categories ask one question, and « Toujours autoriser » lets
   the whole category through for every persona; Administration › Droits lists and removes it. In a
   task, what would be asked is refused and the task says what and why. A few catastrophes, such as
-  erasing `/` or formatting a disk, are never run. A written deny still wins; `nav` is unchanged.
+  erasing `/` or formatting a disk, are never run. A written deny still wins. `nav` changes in one point: `dd` of a secret file asks there too.
 - **Bosco**: two kinds of question. A confirmation comes back every time, with no « Toujours
   autoriser » and no model to answer it: a command naming a secret, a file that cannot be checked,
   a written « ask » rule, a call repeated or maybe already made. A danger may be approved by the
   decision model, when one is set and your message asks for the action.
 - **Bosco**: the question, on the page and on Telegram, says in French what is at risk and what
   « Toujours » would allow, with or without a decision model.
-- **Bosco**: a command that may change its own folders (settings, persona definitions, data) is asked
-  every time, and refused to a task; reading them asks nothing.
+- **Bosco**: a command that writes into its own folders (settings, persona definitions, data) is
+  asked, unless the decision model finds you asked for it, and refused to a task; reading them asks
+  nothing.
 - **Bosco**: a task's result names the file it was refused to write, and no longer offers to run by
   hand what is never run.
 - **Bosco**: work handed to an outside agent starts without a question unless a rule asks for it.

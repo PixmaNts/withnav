@@ -540,9 +540,9 @@ Steps 6 to 9 of "Decision order" are replaced; the steps before them stand.
 2. A catastrophe is refused and nothing allows it: recursive deletion of `/`, the home or a system
    folder, `mkfs`, a raw write to a disk, `zpool destroy`, a fork bomb.
 3. No "Always" lifts these and the decision model does not answer them: a credential, a path that
-   cannot be resolved, a written `ask`, a call repeated or maybe already made. A shell line that may change the
-   host's own folders (its configuration, its persona definitions, its data, the session's own
-   folder excepted) takes the protected check as a write to WithNav's configuration does: it goes on when the decision model
+   cannot be resolved, a written `ask`, a call repeated or maybe already made. A recognised write by the
+   shell into the host's own folders (its configuration, its persona definitions, its data, the
+   session's own folder excepted) takes the protected check as a write to WithNav's configuration does: it goes on when the decision model
    finds that the owner explicitly asked for it, and asks otherwise.
 4. Each category of danger the call carries and no `danger <category>` rule allows yet is left:
    deletion, disks and volumes, services and processes, containers, git history, system and
@@ -596,6 +596,8 @@ This guards against accidents; it is not a sandbox.
   is matched against the path the call names.
 - Reading through a link that loops, or in a folder that cannot be opened, asks nothing and fails by
   itself; writing there asks.
-- The host's folders are recognised by the paths a line writes, a plain `cd folder` followed and
-  `~`, `$HOME` and `$PWD` read: any other detour (another variable, a glob, a script given no path
-  there) changes them unseen. This is a guard against accidents, not a sandbox.
+- In the host's folders only recognised writes are stopped (redirection, `tee`, `cp`, `mv`, `rm`,
+  `sed -i`…, a plain `cd` followed, `~`, `$HOME` and `$PWD` read): `sqlite3`, a write inside `awk`, a
+  script given the path or any other detour changes them unseen. This is a guard against accidents,
+  not a sandbox. After two `cd` through such a folder a line is judged from both, and may ask for
+  nothing.

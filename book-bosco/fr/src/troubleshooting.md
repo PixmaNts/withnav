@@ -71,7 +71,7 @@ Bosco reconnaît un [appel risqué](answering.md#ce-qui-vous-est-demandé) à la
 
 - Le contenu d’un script ou d’un `python -c` n’est pas lu.
 - Remplacer le contenu d’un fichier ne demande rien.
-- Une variable qui désigne un fichier sensible n’est pas reconnue. Les dossiers de Bosco sont reconnus par leur chemin, `~`, `$HOME` et `$PWD` compris ; tout autre détour (autre variable, script) passe : c’est un garde-fou contre l’accident, pas un enfermement. Après « toujours suppression », `rm -rf "$dossier/"*` s’exécute même si la variable est vide.
+- Une variable qui désigne un fichier sensible n’est pas reconnue. Dans les dossiers de Bosco, seules les écritures reconnues sont arrêtées (redirection, `tee`, `cp`, `mv`, `rm`, `sed -i`) : `sqlite3`, `awk`, un script ou un autre détour passent ; c’est un garde-fou contre l’accident, pas un enfermement. Après deux `cd` passant par un de ces dossiers, une question peut être posée pour rien. Après « toujours suppression », `rm -rf "$dossier/"*` s’exécute même si la variable est vide.
 - Une adresse web peut emporter des données.
 - Confier un travail à un agent extérieur ne demande rien.
 - `git checkout fichier` passe si le fichier a déjà été effacé.

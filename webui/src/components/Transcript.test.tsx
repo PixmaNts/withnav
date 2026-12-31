@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Envelope } from "../api/types";
 import { emptyView, reduceAll } from "../session/reducer";
 import { ChatLabelsContext, NAV_LABELS, NAV_WORDS } from "../session/labels";
+import { DiffLines } from "./Markdown";
 import { Transcript } from "./Transcript";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -92,4 +93,16 @@ it("shows none of it in a product whose words leave them out", () => {
   expect(host.textContent).not.toContain("1:05");
   expect(host.textContent).not.toContain("Mermaid diagram source");
   expect(host.querySelector(".add, .del, button")).toBeNull();
+});
+
+it("colours a line that starts like a file header inside a hunk, and leaves the headers plain", () => {
+  const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n---counter;\n+++counter;\n--- old comment\ndiff --git a/y b/y\n--- a/y\n+++ b/y";
+  const host = mounted(<DiffLines diff={diff} />);
+  const lines = (kind: string) => [...host.querySelectorAll(`.${kind}`)].map((line) => line.textContent);
+  expect([lines("add"), lines("del")]).toEqual([["+++counter;"], ["---counter;", "--- old comment"]]);
+});
+
+it("colours ++ and -- lines of a diff written without hunks", () => {
+  const host = mounted(<DiffLines diff={"+++counter;\n---counter;"} />);
+  expect([host.querySelector(".add")?.textContent, host.querySelector(".del")?.textContent]).toEqual(["+++counter;", "---counter;"]);
 });

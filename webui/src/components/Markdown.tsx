@@ -72,11 +72,15 @@ function linkPaths() {
 
 /** The lines of a diff, the added and the removed ones coloured. */
 export function DiffLines({ diff }: { diff: string }) {
-  return diff.split("\n").map((line, i) => (
-    <div key={i} className={line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : "ctx"}>
-      {line || " "}
-    </div>
-  ));
+  // `+++ b/x` and `--- a/x` name the files before the first hunk; inside one they are changed lines.
+  let hunk = false;
+  return diff.split("\n").map((line, i) => {
+    if (line.startsWith("@@")) hunk = true;
+    else if (line.startsWith("diff ")) hunk = false;
+    const header = !hunk && /^(\+\+\+|---)( |$)/.test(line);
+    const kind = header ? "ctx" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx";
+    return <div key={i} className={kind}>{line || " "}</div>;
+  });
 }
 
 /** A fenced block: copied by its button; a diff is coloured, a diagram's source is named. */

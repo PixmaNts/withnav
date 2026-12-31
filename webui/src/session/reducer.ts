@@ -534,6 +534,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         next.bypass = p.enabled;
         next.bypassSeq = envelope.seq;
       }
+      // A reopened session is parked on nothing: nav does not restore a pause.
+      if (str(p.by) === "system:resume") next.pause = null;
       // A reopened session always starts without bypass: worth a line only when it had it.
       return str(p.by) === "system:resume" && wasOn && next.bypassNotices ? notice(next, envelope.seq, bypassNotice(p.enabled, str(p.by)), "info") : next;
     }

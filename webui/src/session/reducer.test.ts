@@ -447,3 +447,9 @@ it("keeps the shortened text when no call of the latest response is the one aske
   // A subagent's call ids are its own: this conversation's responses say nothing of them.
   expect(asked([{ id: "c", name: "bash", args }], { arguments: cut, child_session_id: "kid" })).toBe(cut);
 });
+
+// nav does not restore a pause when it reopens a session: Continue would be refused (measured 2026-12-31).
+it("offers no way out of a pause once the session has been reopened", () => {
+  const view = [env("agent.yield", { kind: "budget", details: { limit: 8 } }), env("session.bypass", { enabled: false, by: "system:resume" })].reduce(reduce, emptyView());
+  expect(view.pause).toBeNull();
+});

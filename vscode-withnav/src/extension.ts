@@ -170,10 +170,10 @@ function resolveServer(): ServerChoice {
   return choice;
 }
 
-async function replaceOldServer(nav: string): Promise<void> {
+/** Why a running server of another build keeps the client from starting; nothing when it may start. */
+async function replaceOldServer(nav: string): Promise<string | undefined> {
   const run = async (args: string[]) => (await promisify(execFile)(nav, args, { timeout: 15_000 })).stdout;
-  const stays = await stopOldServer(run, nav);
-  if (stays) void vscode.window.showWarningMessage(`WithNav: ${stays}`);
+  return stopOldServer(run, nav);
 }
 
 async function startClient(): Promise<void> {
@@ -182,7 +182,16 @@ async function startClient(): Promise<void> {
   }
   const server = resolveServer();
   const serverPath = server.command;
-  await replaceOldServer(serverPath);
+  // The server would refuse this client: say what to do instead of failing at each restart of it.
+  const stays = await replaceOldServer(serverPath);
+  if (stays) {
+    clientStartFailed = true;
+    state = "error";
+    stateMessage = stays;
+    refreshStatusBar();
+    void vscode.window.showWarningMessage(`WithNav: ${stays}`);
+    return;
+  }
   const serverOptions: ServerOptions = {
     command: serverPath,
     args: ["lsp"],

@@ -53,6 +53,8 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   const favorites = useFavorites("models");
   const starred = (name: string) => !!favorites?.has(name);
   const rows = buildRows(chat.chatModels, filter, collapsed, starred);
+  /** The model just starred or unstarred: the highlight follows it where its row moved. */
+  const moved = useRef<string | null>(null);
   const modelRows = rows.flatMap((row, i) => (row.type === "model" ? [i] : []));
 
   // What each primary agent runs now: the active one per the stream, the others per the server.
@@ -79,6 +81,13 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
     setCursor(filter.trim() ? first : inUse >= 0 ? inUse : first);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
+  useEffect(() => {
+    // Its row of the catalogue, which is there whether starred or not. The VS Code host answers later.
+    if (!moved.current || !favorites) return;
+    const at = rows.map((r) => (r.type === "model" ? r.model.name : null)).lastIndexOf(moved.current);
+    moved.current = null;
+    if (at >= 0) setCursor(at);
+  }, [favorites && rows.filter((r) => r.type === "model").length]);
   useEffect(() => {
     listRef.current?.querySelector(`[data-row="${cursor}"]`)?.scrollIntoView({ block: "nearest" });
   }, [cursor]);
@@ -120,7 +129,10 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
     if (isStarShortcut(e) && favorites) {
       e.preventDefault();
       const row = rows[cursor];
-      if (row?.type === "model") favorites.toggle(row.model.name);
+      if (row?.type === "model") {
+        moved.current = row.model.name;
+        favorites.toggle(row.model.name);
+      }
       return;
     }
     if (e.altKey && e.code === "KeyA" && !e.getModifierState("AltGraph")) {

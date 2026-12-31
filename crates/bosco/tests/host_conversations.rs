@@ -9755,7 +9755,8 @@ async fn a_task_ends_blocked_at_the_fourth_refusal() {
     );
     let reason = task["block_reason"].as_str().unwrap();
     assert!(
-        reason.contains("bash") && reason.contains("dangerous: deletion"),
+        reason.contains("bash")
+            && reason.contains("il lui fallait votre accord. Action à risque : suppression"),
         "{reason}"
     );
     assert!(
@@ -9787,7 +9788,7 @@ async fn an_agent_that_cannot_go_on_blocks_its_task() {
     assert_eq!(task["state"], "blocked", "{task}");
     let reason = task["block_reason"].as_str().unwrap();
     assert!(
-        reason.contains("dangerous: deletion") && reason.contains("videz le dossier a"),
+        reason.contains("suppression") && reason.contains("videz le dossier a"),
         "{reason}"
     );
     host.personas.close().await;
@@ -9802,7 +9803,7 @@ async fn an_agent_refused_then_silent_blocks_its_task() {
     assert_eq!(task["state"], "blocked", "{task}");
     let reason = task["block_reason"].as_str().unwrap();
     assert!(
-        reason.contains("rm -rf a") && reason.contains("dangerous: deletion"),
+        reason.contains("rm -rf a") && reason.contains("Action à risque : suppression"),
         "{reason}"
     );
     host.personas.close().await;

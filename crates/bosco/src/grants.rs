@@ -79,6 +79,84 @@ fn accepted(by: &RefusedBy) -> &'static str {
     }
 }
 
+/// A kind of dangerous action in the owner's words, by the name the harness and a saved
+/// « Toujours » give it (`dangerFr` in the page's `chat-words.ts`).
+pub(crate) fn danger_words(name: &str) -> String {
+    let words = match name {
+        "deletion" => "suppression",
+        "disks" => "disques et volumes",
+        "services" => "services et processus",
+        "containers" => "conteneurs",
+        "git_history" => "historique git",
+        "system" => "système et paquets",
+        "permissions" => "droits des fichiers",
+        "data_out" => "envoi de données",
+        "sensitive_files" => "fichiers sensibles",
+        "database" => "base de données",
+        tool if tool.starts_with("mcp__") => {
+            let tool = bosco_core::display::tool_name(tool);
+            return format!("l’outil {tool}, qui peut modifier quelque chose");
+        }
+        other => other,
+    };
+    words.to_owned()
+}
+
+/// The harness's reason as the owner reads it (`permissionReasonFr` in the page's
+/// `chat-words.ts`); one it has no words for stays as it is.
+pub(crate) fn reason_words(reason: &str) -> String {
+    // The decision model's scores are for the trace, not for the owner.
+    let reason = match reason.split_once(" (scores: ") {
+        Some((reason, _)) => reason,
+        None => reason,
+    };
+    if let Some(names) = reason.strip_prefix("this call is dangerous: ") {
+        let names: Vec<String> = names.split(", ").map(danger_words).collect();
+        return format!("Action à risque : {}.", names.join(", "));
+    }
+    match reason {
+        "no permission rule covers this call" => {
+            return "Aucune règle ne dit si cet appel est permis : à vous de décider.".to_owned();
+        }
+        "a permission rule asks for this call" => {
+            return "Une de vos règles demande votre accord pour cet appel.".to_owned();
+        }
+        "this call needs your approval" => {
+            return "Cet appel demande votre accord à chaque fois.".to_owned();
+        }
+        _ => {}
+    }
+    if let Some((target, _)) = reason.split_once(" is a credential; ") {
+        return format!("{target} est un fichier secret : votre accord est demandé à chaque fois.");
+    }
+    if let Some((target, _)) = reason.split_once(" cannot be resolved, so ") {
+        return format!(
+            "{target} ne peut pas être vérifié : on ne sait pas quel fichier il désigne."
+        );
+    }
+    if let Some((target, _)) = reason.split_once(" is WithNav's own ") {
+        return format!(
+            "{target} fait partie de la configuration ou de la base de Bosco : votre accord est demandé."
+        );
+    }
+    if reason.starts_with("the file was changed after this was asked") {
+        return "Le fichier a été modifié depuis la demande : autoriser maintenant remplacera son \
+                contenu."
+            .to_owned();
+    }
+    let again = reason
+        .strip_suffix(" times in a row with the same arguments")
+        .and_then(|rest| rest.split_once(" was called "));
+    match again {
+        Some((tool, times)) => format!(
+            "« {tool} » est appelé pour la {times}e fois de suite avec les mêmes paramètres : la \
+             réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » \
+             l’arrête, avec ceux prévus juste après lui."
+        ),
+        None => reason.to_owned(),
+    }
+}
+
 /// What the model reads for a refusal, and the reason the owner reads.
 fn words(by: &RefusedBy) -> (String, String) {
     let (by_what, why, owner) = match by {
@@ -95,7 +173,10 @@ fn words(by: &RefusedBy) -> (String, String) {
         RefusedBy::Needs(why) => (
             "the permission rules",
             format!("{why}, and nobody is here to allow it"),
-            format!("il lui fallait votre accord ({why})"),
+            format!(
+                "il lui fallait votre accord. {}",
+                reason_words(why).trim_end_matches('.')
+            ),
         ),
         RefusedBy::Credential => (
             "the fixed floor",

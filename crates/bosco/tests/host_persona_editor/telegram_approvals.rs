@@ -188,9 +188,9 @@ async fn the_question_says_the_whole_call_and_one_press_runs_it_once() {
         format!(
             "Le persona Budget demande à exécuter une commande.\nCommande :\ntruncate -s0 {}\n\
              Dossier : {}\n\
-             this call is dangerous: deletion\n\
-             « Toujours » autorisera sans redemander tout ce qui est à risque « deletion », pour \
-             tous les personas.",
+             Action à risque : suppression.\n\
+             « Toujours » autorisera sans redemander toute action de ce genre (suppression), pour \
+             tous les personas, tâches comprises.",
             ran.display(),
             folder(&host).display()
         )
@@ -923,9 +923,9 @@ async fn a_command_is_shown_to_the_letter_with_its_folder() {
         asked.text(),
         format!(
             "Le persona Budget demande à exécuter une commande.\nCommande :\n{command}\n\
-             Dossier : {}\nthis call is dangerous: deletion\n\
-             « Toujours » autorisera sans redemander tout ce qui est à risque « deletion », pour \
-             tous les personas.",
+             Dossier : {}\nAction à risque : suppression.\n\
+             « Toujours » autorisera sans redemander toute action de ce genre (suppression), pour \
+             tous les personas, tâches comprises.",
             folder.display()
         )
     );

@@ -6,6 +6,7 @@ import { agentToolWords } from "../definition"
 import { FoldSummary, Group, Hint, PageHead, ReadError, type Notify } from "./parts"
 import { getRights, withdrawRule, withdrawWaiver, withdrawWorkflowRight, type Rights, type RuleGrant, type WorkflowRight } from "./rights-api"
 import { toolWords } from "../workflow-tool-text"
+import { dangerFr } from "../chat-words"
 import { describe } from "./shared"
 import { momentFr } from "../owner-zone"
 
@@ -23,6 +24,10 @@ const named = (names: string[]) => names.map((name) => `« ${name} »`).join(", 
 /** Who a rule reaches: the heading it is listed under. */
 const reached = (rule: RuleGrant) =>
   rule.scope === "everyone" ? "Tous les personas" : rule.personas.join(", ") || "Aucun persona servi"
+
+/** A rule in words: a kind of dangerous action, or the tool and the pattern it lets through. */
+const ruleWords = (rule: RuleGrant) =>
+  rule.action === "danger" ? `actions à risque : ${dangerFr(rule.pattern)}` : `${rule.action} « ${rule.pattern} »`
 
 function ruleScope(rule: RuleGrant): string {
   const who = rule.personas.join(", ") || "aucun persona servi"
@@ -80,12 +85,13 @@ function ruleConsequence(rule: RuleGrant, rules: RuleGrant[]): ReactNode {
       )}
       {covering.length > 0 && (
         <p className="m-0">
-          Une autre règle active couvre la même action et peut encore autoriser l’appel : {covering.map((other) => `${other.action} « ${other.pattern} »`).join(", ")}.
+          Une autre règle active couvre la même action et peut encore autoriser l’appel : {covering.map(ruleWords).join(", ")}.
         </p>
       )}
       <p className="m-0">
-        Dès le prochain appel, {rule.action} « {rule.pattern} » ne sera plus autorisé d’office par cette règle : le contrôle des permissions le jugera
-        de nouveau et peut vous poser la question.
+        {rule.action === "danger"
+          ? `Dès la prochaine action de ce genre (${dangerFr(rule.pattern)}), Bosco redemandera votre accord. Dans une tâche, sans vous, elle sera refusée.`
+          : `Dès le prochain appel, ${ruleWords(rule)} ne sera plus autorisé d’office par cette règle : le contrôle des permissions le jugera de nouveau et peut vous poser la question.`}
       </p>
       {rule.affects.length > 0 && (
         <p className="m-0">Une exécution sans vous ne peut pas répondre à une question : {named(rule.affects)} peut échouer à l’étape qui utilise cet outil.</p>
@@ -179,8 +185,10 @@ export function RightsScreen({ notify }: { notify: Notify }) {
   const rule = (item: RuleGrant) => (
     <Right key={ruleKey(item)} {...controls(ruleKey(item))} confirm={() => void run(() => withdrawRule(item.id),
       "Règle retirée. Une autre règle peut encore autoriser l’appel ; sinon le contrôle des permissions le juge de nouveau et peut vous poser la question.")}
-      label={`Retirer la règle ${item.action} ${item.pattern}`}
-      title={<><code className="font-mono">{item.action}</code> : <code className="font-mono">{item.pattern}</code>{item.pattern === "*" && " (tous les usages)"}</>}
+      label={`Retirer la règle ${item.action === "danger" ? dangerFr(item.pattern) : `${item.action} ${item.pattern}`}`}
+      title={item.action === "danger"
+        ? `Actions à risque : ${dangerFr(item.pattern)}`
+        : <><code className="font-mono">{item.action}</code> : <code className="font-mono">{item.pattern}</code>{item.pattern === "*" && " (tous les usages)"}</>}
       facts={<>Portée : {ruleScope(item)}. Accordé le {momentFr(item.created_at)} {ORIGIN[item.origin] ?? item.origin}.{" "}
         {item.last_used_at ? `Dernier usage enregistré : ${momentFr(item.last_used_at)}.` : "Aucun usage enregistré."}</>}
       warning={ruleConsequence(item, rights?.rules ?? [])} />

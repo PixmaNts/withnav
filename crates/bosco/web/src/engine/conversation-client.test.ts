@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
 import { discoverModels } from "./admin-api"
+import { permissionReasonFr } from "./chat-words"
 import { answerSecret, boscoSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
 import { disconnected } from "./api"
 
@@ -316,6 +317,25 @@ describe("the event stream", () => {
     expect(data[0].payload).toMatchObject({ tool: "searxng_web_search (searxng)", always_label: "Toujours autoriser" })
     expect(data[1].payload.always_label).toBe("Toujours autoriser : write notes/**")
     expect(data[2].payload.name).toBe("tools_changed")
+  })
+
+  it("says in French what is at risk, and what Always would let through", async () => {
+    const asked = (seq: number, reason: string, always_label?: string) =>
+      ({ seq, kind: "permission.requested", payload: { request_id: `r-${seq}`, tool: "bash", reason, always_label } })
+    const frames = [
+      asked(1, "this call is dangerous: deletion, services (scores: requested 0.1)", "Always (global): danger deletion; danger services"),
+      asked(2, "this call is dangerous: deletion"),
+      asked(3, "a permission rule asks for this call"),
+    ].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+    serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
+    const text = await (await client.events("c1", null, new AbortController().signal)).text()
+    const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)).payload)
+    expect(data[0].always_label).toBe("Toujours autoriser : suppression, services et processus")
+    expect(permissionReasonFr(data[0].reason)).toBe("Action à risque : suppression, services et processus. « Toujours » autorisera sans redemander toute action de ce genre, pour tous les personas, tâches comprises.")
+    // No button, no word about it.
+    expect(permissionReasonFr(data[1].reason)).toBe("Action à risque : suppression.")
+    expect(permissionReasonFr(data[2].reason)).toBe("Une de vos règles demande votre accord pour cet appel.")
+    expect(permissionReasonFr("this call is dangerous: mcp__searxng__search")).toBe("Action à risque : l’outil search (searxng), qui peut modifier quelque chose.")
   })
 
   it("passes a refused stream through untouched", async () => {

@@ -43,6 +43,8 @@ html body { padding: 0; font-size: var(--vscode-font-size); zoom: var(--zoom, 1)
 @keyframes vsc-turn { to { transform: rotate(360deg); } }
 .vsc-count { color: var(--mu); font-size: 11px; white-space: nowrap; }
 .vsc-aside { display: flex; align-items: center; gap: 4px; }
+/* Bypass on must be seen without reading a tooltip. */
+.vsc-shield[aria-pressed="true"] { color: var(--or); }
 .vsc-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .vsc-side { display: flex; flex: none; width: 280px; border-right: 1px solid var(--bd); }
 @media (max-width: 899px) { .vsc-side { position: absolute; inset: 0; z-index: 5; width: auto; border: 0; background: var(--bg); } }

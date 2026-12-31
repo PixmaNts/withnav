@@ -561,13 +561,20 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// The words of an opaque command, split like a shell would without
-/// understanding it: separators and redirection characters end a word outside
-/// quotes, quoted text and escaped characters stay inside it with their
-/// quotes removed, and nothing is expanded. A quoted path with spaces is one
-/// word. The command stays opaque for rules and "Always".
-fn scan_words(raw: &str) -> Vec<String> {
-    let mut words = Vec::new();
+/// A piece of a line read as plain text.
+pub(super) enum Token {
+    Word(String),
+    /// A separator: what follows belongs to another command.
+    End,
+    /// A `>`: the next word is written.
+    Write,
+}
+
+/// A line split like a shell would without understanding it: separators and redirection
+/// characters end a word outside quotes, quoted text and escaped characters stay inside it with
+/// their quotes removed, and nothing is expanded. A quoted path with spaces is one word.
+pub(super) fn scan(raw: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
     let mut word = String::new();
     let mut started = false;
     let mut quote: Option<char> = None;
@@ -596,8 +603,13 @@ fn scan_words(raw: &str) -> Vec<String> {
             }
             (None, c) if c.is_whitespace() || ";|&()<>`".contains(c) => {
                 if started {
-                    words.push(std::mem::take(&mut word));
+                    tokens.push(Token::Word(std::mem::take(&mut word)));
                     started = false;
+                }
+                if c == '>' {
+                    tokens.push(Token::Write);
+                } else if c == '\n' || ";|&()`".contains(c) {
+                    tokens.push(Token::End);
                 }
             }
             (None, c) => {
@@ -607,9 +619,20 @@ fn scan_words(raw: &str) -> Vec<String> {
         }
     }
     if started {
-        words.push(word);
+        tokens.push(Token::Word(word));
     }
-    words
+    tokens
+}
+
+/// The words of an opaque command. The command stays opaque for rules and "Always".
+fn scan_words(raw: &str) -> Vec<String> {
+    scan(raw)
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Word(word) => Some(word),
+            Token::End | Token::Write => None,
+        })
+        .collect()
 }
 
 fn source_words(command: &ShellCommand) -> Vec<String> {

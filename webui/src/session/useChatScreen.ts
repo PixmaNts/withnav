@@ -2,7 +2,7 @@
 // panel): what the composer's commands do, and what the composer and the connection line say.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { api } from "../api/client";
 import { keys } from "../api/keys";
 import { useCommands } from "../api/queries";
@@ -75,7 +75,7 @@ export function useChatScreen(
   }));
 
   const setBypass = (enabled: boolean): Promise<boolean> => {
-    const apply = async () => { await chat.setBypass(enabled); return true; };
+    const apply = () => chat.setBypass(enabled);
     if (!sessionId && screen.confirms) return enabled ? ask(BYPASS, createWithBypass) : Promise.resolve(true);
     if (chat.bypassReason) { chat.setError(chat.bypassReason); return Promise.resolve(false); }
     if (!enabled || !screen.confirms || screen.confirms.has(run)) return apply();
@@ -89,11 +89,15 @@ export function useChatScreen(
 
   // An idle compaction answers only once done: the composer is not held meanwhile.
   const [compactingIn, setCompactingIn] = useState<string | null>(null);
+  /** The conversation on screen when a late answer arrives. */
+  const onScreen = useRef(sessionId);
+  onScreen.current = sessionId;
   const compact = (id: string, args: string) => {
     setCompactingIn(id);
     void chat.command("compact", args).then((outcome) => {
       setCompactingIn((now) => (now === id ? null : now));
-      if (outcome?.ok) return;
+      // nav web has one composer for all: a line given back there could be run on the other conversation.
+      if (outcome?.ok || onScreen.current !== id) return;
       if (outcome) chat.refuse(outcome.error ?? "The command was refused.");
       screen.composer.current?.restore(`/compact ${args}`.trim());
     });

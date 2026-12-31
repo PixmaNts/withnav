@@ -629,8 +629,8 @@ definitions are nav agent files `<config>/personas/<id>.md` (`dirs.rs`: `persona
 optional strict `<config>/bosco.json` moves either, absolute paths only, and a definition's
 `root` moves one persona's). It refuses a directory equal to, inside or containing WithNav's
 configuration or data directory, as resolved with the overrides above, and a persona root that
-overlaps Bosco's configuration, data or definitions folder, another root, or lies in a
-Git checkout (`BoscoDirs::root_refusal_below`). The data folder
+overlaps Bosco's configuration, data or definitions folder, another root, or lies below a
+Git checkout, its own `.git` aside (`BoscoDirs::root_refusal_below`). The data folder
 holds `bosco.db` (conversations), the harness's permission and memory database under its fixed
 name `withnav.db` (rules, decisions, validations; Bosco's own file, not WithNav's),
 captures and logs; each conversational persona's conversations are in `<data>/personas/<persona>.db`,

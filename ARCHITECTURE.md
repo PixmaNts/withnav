@@ -509,7 +509,8 @@ same 409. With `shadow` nothing is published. Each review writes one line to
 are decided by the same `permission::decide`, with nobody to ask (`session/alone.rs`:
 `Service::may_call_alone` decides, `Service::call_alone` sends one MCP call). `Consent` says what
 the caller's frame holds: a written rule alone, or a list the Captain accepted (`Control::Listed`,
-also how a bounded turn's calls go through `authorize`).
+also how a bounded turn's calls go through `authorize`, and, for a tool its server declares
+read-only, a workflow's `tool` step and a kept answer of Bosco).
 
 **Secret request to answer.** `request_secret` (`tools/secret.rs`, never in a child or read-only
 registry) is a human call like `ask`: a valid call makes `classify_with` yield

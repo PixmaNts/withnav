@@ -17,6 +17,8 @@ requests land in `develop`.
 - **Bosco**: the question, on the page and on Telegram, says in French what is at risk and what
   « Toujours » would allow.
 - **Bosco**: work handed to an outside agent starts without a question unless a rule asks for it.
+- **Bosco**: a workflow's step and a kept answer call a tool its server declares read-only without
+  an « allow » rule.
 
 ## [0.17.0] - 2026-12-31
 

@@ -558,6 +558,10 @@ The shell is read by the existing command splitting, and only command positions 
 command that another runs (`sudo`, `bash -c`, `ssh host '…'`, `xargs`, `find -exec`, `$(…)`). A line
 the splitting cannot read is searched for the same names in its text.
 
+Outside a conversation (amendment 2026-12-27), a host that asks for no read in a conversation also
+asks for none there: a workflow's `tool` step and a kept answer call an MCP tool its server declares
+read-only with no rule. A written `ask` or `deny` still stops it.
+
 ## Accepted limits
 
 This guards against accidents; it is not a sandbox.

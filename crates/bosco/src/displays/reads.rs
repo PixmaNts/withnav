@@ -1,8 +1,8 @@
 //! What an answer may give a display, and what can be read again without the owner. Both take the
 //! closed list of Bosco's own reads and the outside tools whose server declares them read-only;
-//! anything else may act: a workflow that would run again, a message that would leave twice. To be
-//! made again alone, an outside or file read also needs a written rule of the owner, as any call
-//! nobody attends.
+//! anything else may act: a workflow that would run again, a message that would leave twice. A
+//! written rule that asks or denies stops a read made again alone; a web page, or a file outside
+//! the persona's folder, also needs a written rule that allows it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -219,7 +219,7 @@ async fn outside(
             granted,
             arguments,
             &cancel,
-            Consent::Written,
+            Consent::Read,
         ),
     )
     .await;

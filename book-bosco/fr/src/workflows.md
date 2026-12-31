@@ -34,7 +34,7 @@ La proposition le dit avant votre clic.
 
 - **Lire les sites publics écrits dans le workflow**, comme la page météo de votre ville. Un autre site, un site calculé à partir d’une donnée ou une adresse de votre réseau demande une règle.
 - **Vous écrire sur Telegram**, seulement si elle l’annonce. Sinon ses questions attendent dans « Aujourd’hui ».
-- **Appeler un outil** d’un serveur MCP : il faut aussi une règle. Autorisez d’abord cet outil, pour le même persona, avec « Toujours autoriser » dans une conversation. Sans règle, l’étape échoue et dit pourquoi.
+- **Appeler un outil** d’un serveur MCP. Un outil que son serveur déclare en lecture seule passe, sauf si une de vos règles le refuse ou le demande. Un autre demande aussi une règle : autorisez d’abord cet outil avec « Toujours autoriser » dans une conversation. Sans règle, l’étape échoue et dit pourquoi.
 - **Faire travailler un persona**, avec les outils listés.
 
 Un workflow ne s’arrête pour une question que là où il l’a prévu. Voir [répondre à un workflow](answering.md#répondre-à-un-workflow).

@@ -488,8 +488,9 @@ impl StepState {
     }
 }
 
-/// Whether the outside tool `wire` could be called now with `args`, nobody watching: granted to
-/// `persona` by the exact pair, and covered by a written `allow` rule. Nothing is called.
+/// Whether the outside read `wire` could be made now with `args`, nobody watching: granted to
+/// `persona` by the exact pair, and no written rule asks or denies. The caller has checked that
+/// its server declares that it changes nothing. Nothing is called.
 pub(crate) async fn may_call_mcp(
     core: &Arc<HostCore>,
     persona: &Persona,
@@ -506,26 +507,10 @@ pub(crate) async fn may_call_mcp(
             "the persona is not granted this exact tool now".into(),
         ));
     }
-    may_call_alone(core, persona, wire, args).await
+    may_read_own(core, persona, wire, args).await
 }
 
-/// Whether a written `allow` rule covers a call of `tool` with `args`, nobody watching. The rules
-/// alone: the caller has checked that `persona` holds the tool. Nothing is called.
-pub(crate) async fn may_call_alone(
-    core: &Arc<HostCore>,
-    persona: &Persona,
-    tool: &str,
-    args: &Value,
-) -> Result<(), ToolFailure> {
-    let call = (tool, args, None);
-    match ruled(core, persona, "check", call, Consent::Written).await {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(ToolFailure::Refused("no written rule allows it".into())),
-        Err(withheld) => Err(failure(&withheld.refusal)),
-    }
-}
-
-/// Whether the rules let one of Bosco's own reads or drawings be made again, nobody watching: it
+/// Whether the rules let a read or a drawing be made again, nobody watching: it
 /// changes and sends nothing, so only a written `ask` or `deny` stops it. The caller has checked
 /// that `persona` holds the tool. Nothing is called.
 pub(crate) async fn may_read_own(
@@ -809,8 +794,9 @@ impl HostTools {
             },
             request.arguments,
             &cancel,
+            // A read needs no rule here either: a conversation asks for none, so none is made.
             if request.only_reads {
-                Consent::WrittenRead
+                Consent::Read
             } else {
                 Consent::Written
             },

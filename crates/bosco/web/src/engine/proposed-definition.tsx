@@ -148,7 +148,7 @@ function TextRequest({ reading: { proposed } }: RequestProps) {
 }
 
 /** What activating a workflow that calls MCP tools does and does not allow. */
-export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil. Un outil que son serveur déclare en lecture seule passe, sauf si une règle refuse ou demande ; un autre demande une règle écrite qui autorise l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
 
 /** What activating a workflow that calls an app does: the approval is the whole grant. */
 export const APP_LIMITS = "Activer autorise cette version à lire ou écrire dans les données de ces apps, par ces actions seulement. Rien ne part vers l’extérieur. Si une app change et que l’appel ne convient plus, l’exécution ne le fait pas et dit pourquoi."

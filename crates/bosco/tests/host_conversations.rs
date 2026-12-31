@@ -7218,6 +7218,42 @@ async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
     host.personas.close().await;
 }
 
+// Given the Shopper's approved search workflow, its server declaring the tool read-only, and no
+//   permission rule
+// When a note is sent, then one more under a written `deny` rule
+// Then the first note's search reaches the server, as a conversation would let it; the second
+//   sends nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_step_that_only_reads_needs_no_rule() {
+    use bosco_engine::{NoteSubmitted, Proposal};
+    use withnav_harness::permission::rules::Effect;
+    let listed = Arc::new(std::sync::Mutex::new(vec!["searxng_web_search|Looks up."]));
+    let mcp = support::mcp_server_listing(listed, None).await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let Proposal::Proposed { proposal, .. } = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&search_workflow()).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the search workflow is refused");
+    };
+    let accepted = host.engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
+    let note = async |id: &str| {
+        let started = host.engine.run_owner_note("recherche", id, "lamp", None);
+        let NoteSubmitted::Started(run) = started.await.unwrap() else {
+            panic!("the note was not started");
+        };
+        run.state
+    };
+    assert_eq!(note("N-1").await.as_deref(), Some("succeeded"));
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Deny);
+    assert_eq!(note("N-2").await.as_deref(), Some("failed"));
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    host.personas.close().await;
+}
+
 /// A workflow of Budget's on the owner's notes calling the native tool `name` with the note's text
 /// as `argument`, whose text it writes as its output.
 fn native_workflow(id: &str, name: &str, argument: &str) -> Value {

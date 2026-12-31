@@ -641,10 +641,11 @@ async fn a_tool_that_may_act_is_never_called_again_alone() {
     );
 }
 
-// Given a tool its server declares read-only, allowed for one call, then always
-// When the owner keeps an answer drawn from it, and the server later changes the declaration
-// Then the rule opens the two other ways; once the declaration changed the tool is not called
-//   again, and the last answer stays with its date and the reason
+// Given a tool its server declares read-only, with no rule of the owner's
+// When the owner keeps an answer drawn from it, under an `ask` rule then without it, and the
+//   server later changes the declaration
+// Then the two other ways are open unless his rule asks; once the declaration changed the tool is
+//   not called again, and the last answer stays with its date and the reason
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_tool_is_not_called_again() {
     let listed = Arc::new(Mutex::new(vec!["searxng_web_search|Looks up."]));
@@ -658,12 +659,16 @@ async fn a_changed_tool_is_not_called_again() {
         drawn(call)["display"]["blocks"][0]["items"],
         json!([{"title": "Trouvée", "value": "oui"}, {"title": "Mot", "value": "« lamp »"}])
     );
+    host.rule(support::SEARCH_WIRE, Effect::Ask);
     let offer = host.offer(&id, call).await;
     assert_eq!(offer["best"], "as_is", "{offer}");
     let why = offer["recomputed"]["why"].as_str().unwrap();
     assert!(why.contains("toujours"), "{why}");
 
-    host.rule(support::SEARCH_WIRE, Effect::Allow);
+    let rules = PermissionStore::open(&host.dirs.data_dir).unwrap();
+    for rule in rules.rules_matching_action(support::SEARCH_WIRE).unwrap() {
+        rules.revoke(rule).unwrap();
+    }
     let offer = host.offer(&id, call).await;
     assert_eq!(offer["best"], "recomputed", "{offer}");
     assert_eq!(offer["recomputed"]["name"], "Searxng_web_search (searxng)");

@@ -48,9 +48,6 @@ pub enum UnattendedRefusal {
 pub enum Consent {
     /// Nothing: only a written `allow` rule lets the call run.
     Written,
-    /// As [`Consent::Written`], for a call its caller noted as a read: the tool's server must
-    /// declare that it changes nothing.
-    WrittenRead,
     /// A list the owner accepted names the tool: a written rule may still ask or deny.
     Listed,
     /// As [`Consent::Listed`], for a read the host was granted: the tool's server must declare
@@ -142,7 +139,7 @@ impl Service {
             unruled: false,
         };
         let control = match consent {
-            Consent::Written | Consent::WrittenRead => Control::Normal,
+            Consent::Written => Control::Normal,
             Consent::Listed | Consent::Read | Consent::File => Control::Listed,
         };
         let decided = ToolCall {
@@ -226,10 +223,7 @@ impl Service {
             .mcp
             .admitted_call(server, tool, call.tool)
             .ok_or(UnattendedRefusal::NotAdmitted)?;
-        let must_read = matches!(
-            consent,
-            Consent::WrittenRead | Consent::Read | Consent::File
-        );
+        let must_read = matches!(consent, Consent::Read | Consent::File);
         if must_read && !admitted.declared().0 {
             return Err(UnattendedRefusal::NotAdmitted);
         }

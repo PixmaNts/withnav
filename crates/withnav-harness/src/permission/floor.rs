@@ -872,11 +872,12 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     }
     if !reads_only && writer.is_none() {
         // A host's folders are kept against the writes recognised above alone: naming one is
-        // how it is read.
-        let cx = &FloorContext {
-            host: None,
-            ..cx.clone()
-        };
+        // how it is read. Its paths are still resolved, `$HOME` included.
+        let mut cx = cx.clone();
+        if let Some(host) = &mut cx.host {
+            host.protected.clear();
+        }
+        let cx = &cx;
         // Naming a protected file anywhere in the command, inside a quoted
         // script or SQL text too, leaves the question to the flow.
         if let Some(name) = all.iter().flat_map(|word| path_tokens(word)).find(|token| {

@@ -2756,6 +2756,8 @@ mod tests {
             "echo x > \"${HOME}\"/../host/models.json".into(),
             "cd $HOME/../host && sed -i s/a/b/ models.json".into(),
             "tee $PWD/../host/models.json".into(),
+            // WithNav's own file, named to a program that is no known writer.
+            "rsync -a saved.json $HOME/../config/config.json".into(),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::Allow);
             assert!(

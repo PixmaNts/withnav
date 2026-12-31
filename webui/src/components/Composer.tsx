@@ -312,6 +312,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       setText(`/${row.name} `);
       return;
     }
+    // What the list was filtering goes with the command.
+    setText(`/${row.name}`);
     void submit(`/${row.name}`);
   };
 

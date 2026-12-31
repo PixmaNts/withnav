@@ -160,6 +160,14 @@ it("refuses /theme and /new <agent> and suggests neither", async () => {
   expect(props.onClientCommand).toHaveBeenCalledWith("new", "");
 });
 
+it("empties the message once a command chosen from the list has run", async () => {
+  const { host, area, props } = mount({ serverCommands: [{ name: "context", description: "Show the context", args_hint: "" }] });
+  act(() => type(area, "/cont"));
+  await act(async () => host.querySelector<HTMLButtonElement>(".slash [role=option]")!.click());
+  expect(props.onServerCommand).toHaveBeenCalledWith("context", "");
+  expect(area.value).toBe("");
+});
+
 it("keeps every control and path by default", () => {
   const { host, area, props } = mount();
   expect(host.querySelector('input[type="file"]')).not.toBeNull();

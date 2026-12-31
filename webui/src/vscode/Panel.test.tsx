@@ -1212,3 +1212,23 @@ it("confirms before stopping or continuing a subagent, and does nothing when can
   await answer("Continue subagent");
   expect(posted("/continue")).toEqual([["/v1/sessions/A/children/K/continue", { pause_token: null }]]);
 });
+
+it("keeps a bypass asked of a closed panel with the conversation it was asked for", async () => {
+  nav.conversation("A", "a");
+  nav.conversation("B", "b");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (String(input) === "/v1/sessions" && String(init.body).includes('"resume":"A"')) await held;
+    return nav.fetch(input, init);
+  });
+  await open({ sessions: ["A", "B"], active: 0 }, "/work", [{ type: "toggleBypass", opening: true }]);
+  await click(tab("Title B"));
+  await act(async () => release());
+  await settle();
+  expect(asking()).toBeNull();
+  await click(tab("Title A"));
+  expect(asking()!.textContent).toContain("Enable bypass");
+  await answer("Enable bypass");
+  expect(bypasses()).toEqual(["A true"]);
+});

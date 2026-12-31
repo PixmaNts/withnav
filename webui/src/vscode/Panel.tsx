@@ -25,6 +25,8 @@ interface Tab {
   agent?: string;
   /** The subagent shown over the conversation; not saved. */
   child?: string;
+  /** A bypass toggle asked of the closed panel, for this conversation: not taken up yet. */
+  bypassAsked?: boolean;
 }
 
 /** The tabs as the host keeps them: an empty one has no id. */
@@ -85,8 +87,6 @@ export function Panel() {
   /** The stars the host keeps, for every project. */
   const [starred, setStarred] = useState<Pick<Favorites, "models" | "agents">>({ models: [], agents: [] });
   const favorites: Favorites = { ...starred, toggle: (kind, name) => vscode.postMessage({ type: "toggleFavorite", kind, name }) };
-  /** A bypass toggle asked of a closed panel: its conversation is not taken up yet. */
-  const [bypassAsked, setBypassAsked] = useState(false);
   const [picking, setPicking] = useState(false);
   const [deleting, setDeleting] = useState<DeleteSessionRequest | null>(null);
   const askToDelete = (id: string, title: string | null) => panel?.workspace && setDeleting({ workspace: panel.workspace, id, title });
@@ -140,7 +140,8 @@ export function Panel() {
       if (!data.opening || !listed) toggleList();
     } else if (data?.type === "toggleBypass") {
       // A panel on screen: its conversation listens itself.
-      if (data.opening) setBypassAsked(true);
+      // With the tab on screen now: it may have changed once the conversation is taken up.
+      if (data.opening) setPanel((p) => p && { ...p, tabs: p.tabs.map((t, i) => (i === p.active ? { ...t, bypassAsked: true } : t)) });
     }
     else if (data?.type === "deleteConversation") setPicking(true);
     else if (data?.type === "restarted") {
@@ -230,8 +231,8 @@ export function Panel() {
                 confirmed={confirmed}
                 editor={editor}
                 attach={attach}
-                bypassAsked={bypassAsked && tab === shown}
-                onBypassAsked={() => setBypassAsked(false)}
+                bypassAsked={!!tab.bypassAsked}
+                onBypassAsked={() => change(tab.key, (t) => ({ ...t, bypassAsked: false }))}
                 onAttach={(value) => {
                   setAttach(value);
                   keep({ attach: value });

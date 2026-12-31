@@ -14,14 +14,13 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::actor::{AgentActor, ParentCaptain};
-use crate::agent::flow_hook::RecentMessage;
 use crate::agent::flow_hook::{
     FlowVerdict, PermissionCallContext, PermissionCommand, ProtectedCheck, RuleResult as FlowRule,
     RunScores, TOOL_TRAIL_CALLS, ToolCallContext, ToolCallFlows, ValidatedSkill,
     captain_messages_with_cut, current_request_with_cut, delegation_with_cut, recent_with_cut,
     tool_trail_with_cut,
 };
-use crate::agent::host::{Finding, Refusal, RefusedBy, SuppliedRequest};
+use crate::agent::host::{Finding, Refusal, RefusedBy};
 use crate::agent::permissions::{PermissionRequest, Scope};
 use crate::permission::{
     decide::{
@@ -87,7 +86,6 @@ struct SessionFlows<'s> {
     /// The transcript no longer holds the turn's start where it was: the request and the trail
     /// are then reported as cut.
     turn_start_lost: bool,
-    supplied: Option<SuppliedRequest>,
     evidence: OnceLock<Evidence>,
     cancel: CancellationToken,
 }
@@ -167,19 +165,14 @@ impl Evidence {
 impl SessionFlows<'_> {
     fn evidence(&self) -> &Evidence {
         self.evidence.get_or_init(|| {
-            let mut evidence = Evidence::read(
+            Evidence::read(
                 self.transcript,
                 self.parent_captain,
                 self.captain_skill.as_deref(),
                 self.review,
                 self.turn_start,
                 self.turn_start_lost,
-            );
-            if let Some(supplied) = &self.supplied {
-                (evidence.current_request, evidence.current_request_cut) =
-                    supplied_request(supplied);
-            }
-            evidence
+            )
         })
     }
 
@@ -277,32 +270,6 @@ impl PermissionFlows for SessionFlows<'_> {
                 .unwrap_or((ProtectedCheck::Unavailable, None))
         })
     }
-}
-
-/// A supplied request in the shape of one read from a transcript: the agent's wording first, as
-/// the proposal the Captain's words are read against. The Captain's words are never cut.
-fn supplied_request(supplied: &SuppliedRequest) -> (Vec<RecentMessage>, bool) {
-    const BYTES: usize = 8 * 1024;
-    if supplied.captain.len() > BYTES {
-        return (Vec::new(), true);
-    }
-    let mut request = Vec::new();
-    let mut cut = false;
-    if let Some(wording) = &supplied.wording {
-        if wording.len() + supplied.captain.len() > BYTES {
-            cut = true;
-        } else {
-            request.push(RecentMessage {
-                author: "agent",
-                text: wording.clone(),
-            });
-        }
-    }
-    request.push(RecentMessage {
-        author: "captain",
-        text: supplied.captain.clone(),
-    });
-    (request, cut)
 }
 
 /// Where the floor and the rules look for this actor.
@@ -520,11 +487,6 @@ pub(super) async fn authorize_bound(
         review: actor.review,
         turn_start,
         turn_start_lost,
-        supplied: actor
-            .host
-            .gate
-            .as_ref()
-            .and_then(|gate| gate.request(&actor.permission_session)),
         evidence: OnceLock::new(),
         cancel: actor.cancel.clone(),
     };

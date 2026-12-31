@@ -152,16 +152,6 @@ pub enum RefusedBy {
     UnreadableRules,
 }
 
-/// The request a session's permission flows judge its calls against, when the host knows it
-/// better than the transcript does: a turn whose messages another agent or a task wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SuppliedRequest {
-    /// The Captain's own words, or a text he read and started.
-    pub captain: String,
-    /// What an agent made of them: context that identifies the work, never authority.
-    pub wording: Option<String>,
-}
-
 /// One thing the built-in permission flow found against a call. No score nor threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Finding {
@@ -207,11 +197,6 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
 
     /// What a call of `tool` will do, in a sentence for the question that asks to allow it.
     fn summary(&self, _tool: &str) -> Option<String> {
-        None
-    }
-
-    /// The request of `session`'s turn; `None` leaves what the transcript says.
-    fn request(&self, _session: &str) -> Option<SuppliedRequest> {
         None
     }
 

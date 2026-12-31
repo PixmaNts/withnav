@@ -21,8 +21,7 @@ use std::time::Duration;
 use bosco_core::confinement;
 use bosco_core::execution::{Cut, EffectClass, PAUSE_BEFORE_AGAIN};
 use withnav_harness::agent::host::{
-    Finding, GatePoint, GateQuery, GateVerdict, Guarded, Refusal, RefusedBy, SuppliedRequest,
-    ToolCeiling, ToolGate,
+    Finding, GatePoint, GateQuery, GateVerdict, Guarded, Refusal, RefusedBy, ToolCeiling, ToolGate,
 };
 use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::permission::floor::{self, FloorContext};
@@ -486,10 +485,6 @@ impl ToolGate for GrantGate {
         Some(format!("Cet appel va {does}."))
     }
 
-    fn request(&self, session: &str) -> Option<SuppliedRequest> {
-        self.task(session)?.request()
-    }
-
     fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
         // PostCall's session is the same permission_session used by the dispatch gate.
         if let Some(task) = self.task(session) {
@@ -687,7 +682,6 @@ fn session_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_turns::Opening;
     use bosco_engine::{DelegationEnd, Engine};
     use serde_json::json;
     use std::sync::Mutex;
@@ -745,7 +739,7 @@ mod tests {
         let said = gate.refused("chat", "bash", &json!({}), &denied).unwrap();
         assert!(said.contains("written rule") && said.contains("bash rm *"));
         assert_eq!(gate.refused("chat", "bash", &json!({}), &asked), None);
-        tasks.open("task", Opening::default());
+        tasks.open("task");
         let said = gate.refused("task", "bash", &json!({}), &asked).unwrap();
         assert!(said.contains("beyond what the goal asks"), "{said}");
     }
@@ -755,7 +749,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (files, tasks) = served(Confinement::new(dir.path(), &[]).unwrap());
         let gate = GrantGate::persona(Persona::Bosco, Arc::new(Outside), Some(files));
-        let task = tasks.open("task", Opening::default());
+        let task = tasks.open("task");
         let verdict = gate.check(&GateQuery {
             session: "task",
             agent: None,
@@ -970,11 +964,9 @@ mod tests {
         );
         let (files, tasks) = served(Confinement::new(&place.root, &[]).unwrap());
         let gate = GrantGate::persona(Persona::Budget, Arc::new(Reads), Some(files));
-        tasks.open("delegated", Opening::default()).journal(
-            engine.clone(),
-            task.clone(),
-            generation,
-        );
+        tasks
+            .open("delegated")
+            .journal(engine.clone(), task.clone(), generation);
         let sample = place.root.join("sample.txt");
         std::fs::write(&sample, "sample").unwrap();
         let args = serde_json::json!({"path": sample});
@@ -1175,7 +1167,7 @@ mod tests {
         for task in [false, true] {
             let (files, tasks) = confined(&p);
             if task {
-                tasks.open("s", Opening::default());
+                tasks.open("s");
             }
             let gate = GrantGate::persona(Persona::Budget, Arc::new(Files), Some(files));
             for tool in ["write", "read"] {
@@ -1232,7 +1224,7 @@ mod tests {
         for (session, runs) in [("owner", true), ("task", true), ("over", false)] {
             let (files, tasks) = confined(&p);
             if session != "owner" {
-                let task = tasks.open(session, Opening::default());
+                let task = tasks.open(session);
                 if session == "over" {
                     let end = DelegationEnd::Done {
                         answer: "fait".into(),
@@ -1375,7 +1367,7 @@ mod tests {
             })
         };
         assert_eq!(check("owner", "task_create"), GateVerdict::Run);
-        tasks.open("s", Opening::default());
+        tasks.open("s");
         // Before the writes: four refusals close a task turn.
         assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
         for tool in ["task_create", "workflow_propose", "workflow_test"] {
@@ -1402,7 +1394,7 @@ mod tests {
             Arc::new(crate::personas::Roster::builtin()),
             Some(files),
         );
-        tasks.open("delegated", Opening::default());
+        tasks.open("delegated");
         let check = |point: GatePoint, tool: &str| {
             gate.check(&GateQuery {
                 session: "delegated",
@@ -1441,7 +1433,7 @@ mod tests {
             Arc::new(crate::personas::Roster::builtin()),
             Some(files),
         );
-        tasks.open("delegated", Opening::default());
+        tasks.open("delegated");
         for tool in crate::settings_tools::TOOLS
             .into_iter()
             .chain(crate::connections::TOOLS)

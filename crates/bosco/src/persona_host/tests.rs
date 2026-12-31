@@ -220,7 +220,7 @@ impl Home {
             .await
             .unwrap();
         let served = self.host.core().served(&persona).unwrap();
-        served.tasks.open(&id.to_string(), Default::default());
+        served.tasks.open(&id.to_string());
         id
     }
 

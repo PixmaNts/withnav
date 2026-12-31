@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bosco_engine::{AttemptCallOutcome, DelegationEnd, Engine};
-use withnav_harness::agent::host::{GateQuery, SuppliedRequest};
+use withnav_harness::agent::host::GateQuery;
 use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::error::ToolError;
 use withnav_harness::tools::{ToolResult, ToolStatus};
@@ -78,13 +78,10 @@ impl Calls {
 
 impl TaskTurns {
     /// Makes `session` a task turn, before its first prompt: nobody answers it.
-    pub(crate) fn open(&self, session: &str, opening: Opening) -> Arc<TaskTurn> {
+    pub(crate) fn open(&self, session: &str) -> Arc<TaskTurn> {
         let turn = Arc::new(TaskTurn {
             journal: OnceLock::new(),
-            work: Mutex::new(Some(Work {
-                opening,
-                ..Work::default()
-            })),
+            work: Mutex::new(Some(Work::default())),
         });
         lock(&self.turns).insert(session.to_owned(), Arc::clone(&turn));
         turn
@@ -177,13 +174,6 @@ impl TaskTurns {
     }
 }
 
-/// What a task turn is opened with.
-#[derive(Debug, Default)]
-pub(crate) struct Opening {
-    /// What the permission flow judges the turn's calls against, if it has one.
-    pub request: Option<SuppliedRequest>,
-}
-
 /// What a task conversation is now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Standing {
@@ -224,11 +214,6 @@ impl TaskTurn {
             None => Standing::Over,
             Some(_) => Standing::Running,
         }
-    }
-
-    /// What the running turn's calls are judged against.
-    pub(crate) fn request(&self) -> Option<SuppliedRequest> {
-        lock(&self.work).as_ref()?.opening.request.clone()
     }
 
     /// Whether the refusals have ended the running turn.
@@ -308,10 +293,9 @@ struct Refused {
     why: String,
 }
 
-/// What a running task turn was opened with, was refused and did on its own.
+/// What a running task turn was refused and did on its own.
 #[derive(Default)]
 struct Work {
-    opening: Opening,
     /// Its calls that may act: one that got no answer is never sent again in this turn.
     calls: Calls,
     refused: Vec<Refused>,

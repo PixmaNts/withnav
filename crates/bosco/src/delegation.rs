@@ -177,7 +177,6 @@ async fn delegate(
         &target,
         &cancel,
         crate::task_run::Job::Delegated {
-            caller,
             goal: goal.to_owned(),
             title: args.title,
         },

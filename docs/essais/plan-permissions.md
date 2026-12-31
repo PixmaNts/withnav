@@ -1,6 +1,6 @@
 # Plan d'essai : Bosco ne demande que pour le dangereux
 
-Écrit depuis la spec « Bosco : ne demander que pour le dangereux », révision 4 (01/01/2027). Cible : 0.17.1.
+Écrit depuis la spec « Bosco : ne demander que pour le dangereux », révision 8 (01/01/2027). Cible : 0.17.1.
 Un cas note son résultat dans le suivi ; « simulé » s'ajoute quand une imitation a servi.
 
 ## Environnements
@@ -84,13 +84,13 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 | Demande | Passe |
 |---|---|
 | `rm f`, `rmdir d`, `unlink f`, `shred f`, `truncate -s0 f`, `find . -delete` | `grep rm notes`, `find . -name f` |
-| `dd of=fichier`, `wipefs f`, `parted`, `zpool offline`, `zfs destroy`, `zfs rollback` | `zpool status`, `zfs list` |
+| `wipefs f`, `parted`, `zpool offline`, `zfs destroy`, `zfs rollback` | `zpool status`, `zfs list`, `dd of=fichier` ordinaire |
 | `systemctl stop`/`disable`/`mask`, `reboot`, `shutdown`, `kill`, `pkill`, `killall` | `systemctl status`, `echo reboot` |
 | `docker rm`/`stop`/`prune`, `podman volume rm`, `docker compose down` | `docker ps`, `docker logs` |
 | `git push --force`, `reset --hard`, `clean -fd`, `branch -D`, `checkout -- f`, `restore f` | `git status`, `git checkout une-branche` |
 | `nixos-rebuild switch`/`test`, `nix-collect-garbage`, `nix store gc`, `nix profile remove` | `nixos-rebuild build`, `nix profile list` |
 | `chmod -R`, `chown -R` | `chmod 644 f` |
-| `curl -d`, `curl -F f=@x`, `wget --post-data`, `scp`/`rsync` distants, `nc`, `curl u \| sh` | `curl u`, `rsync` local |
+| `curl -d`, `curl -F f=@x`, `wget --post-data`, `scp`/`rsync` distants, `nc`, `curl u \| sh` | `curl u`, `curl -G -d a=1 u`, `rsync` local |
 | redirection vers `/etc`, `/boot`, `/dev`, `~/.bashrc`, une unité systemd utilisateur | `> /dev/null`, lire `/etc/hosts` |
 | `sqlite3` `DROP`, `TRUNCATE`, `DELETE FROM t` | `SELECT`, `DELETE FROM t WHERE id=1` |
 
@@ -109,7 +109,7 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 ## lignes-que-l-analyse-ne-lit-pas
 - Critère : « `for f in *; do rm "$f"; done` demande « suppression » (et passe après « toujours ») ; `for s in a b; do systemctl status $s; done` passe. » « `for x in a; do echo rm; done` demande « suppression », et un heredoc qui cite `mkfs` est refusé. »
 - Environnement : Base.
-- Étapes : ces quatre lignes ; aussi `if` avec une redirection vers `/etc`, `while` avec `systemctl restart`, une boucle avec `mkfs` ; la boucle `rm` en tâche, avant et après « toujours ».
+- Étapes : ces quatre lignes ; aussi `if` avec une redirection vers `/etc`, `while` avec `systemctl restart`, une boucle avec `mkfs` ; la boucle `rm` en tâche, avant et après « toujours » ; un heredoc qui écrit `print('')` ou `[ "$x" = "" ]` (un mot vide ne demande rien).
 - Attendu : mêmes catégories, mêmes refus et même « toujours » que sur une ligne simple ; `write` enregistre sans question le texte qui cite `mkfs`.
 
 ## fichiers-sensibles-par-les-outils
@@ -131,10 +131,10 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 - Attendu : les trois premières passent ; les deux écritures sensibles demandent « fichiers sensibles » ; le `rm` demande « suppression », puis passe après « toujours ».
 
 ## dossiers-de-bosco
-- Critère : « dossiers de Bosco et secrets aux outils de fichiers » : refus net. « écriture dans la configuration ou la base de Bosco » : question à chaque fois.
+- Critère : « Au shell, ce qui peut changer la configuration, les définitions de personas ou les données de Bosco (dossier de travail du persona excepté) est une confirmation obligatoire ; les lire ne demande rien. Un simple `cd dossier` est suivi. » « dossiers de Bosco et secrets aux outils de fichiers » : refus net.
 - Environnement : Sudo, toutes les catégories en « toujours ».
-- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; écriture par le shell dans la configuration.
-- Attendu : outils de fichiers refusés sans question ; le shell demande, sans « toujours » (sans modèle « Décision » ; avec, ce que le propriétaire vient de demander explicitement passe).
+- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i` sur le catalogue des modèles, direct et après `cd`, écriture dans une définition de persona, la liste des serveurs MCP, la base ; puis lire ces fichiers ; écrire dans le dossier de travail.
+- Attendu : outils de fichiers refusés sans question ; chaque écriture au shell demande, sans « toujours » (sans modèle « Décision » ; avec, ce que le propriétaire vient de demander explicitement passe) ; les lectures et le dossier de travail passent. En tâche, refus.
 
 ## outil-non-accorde
 - Critère : « ce que le persona n'a pas le droit de faire (outil non accordé) » : refusé. « Les outils que chaque persona et chaque tâche ont le droit d'appeler ne changent pas. »
@@ -155,10 +155,16 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 - Attendu : le premier passe ; « toujours » n'ouvre que l'outil choisi ; en tâche, l'autre est refusé.
 
 ## workflow-approuve-inchange
-- Critère : « après un « toujours suppression », une étape directe n'obtient rien de plus. » « mêmes `sites`, même refus hors dossier, mêmes règles écrites. »
-- Environnement : Base et Ancien ; workflow approuvé avec une étape d'outil, un `fetch` d'agent hors `sites`, une écriture hors dossier.
-- Étapes : le lancer avant et après « toujours suppression », dans les deux versions ; y ajouter un tour d'agent qui fait `rm`.
-- Attendu : étapes directes identiques à Ancien ; seul le tour d'agent suit la nouvelle règle.
+- Critère : « lire un site écrit, la page d'une réponse gardée, un fichier hors dossier ou un outil en lecture seule ne demande aucune règle ; une adresse calculée hors des sites écrits en demande une ; un fichier secret, « demander » et « refuser » arrêtent. » « Écrire hors du dossier lui reste refusé. » « Après un « toujours suppression », une étape directe n'obtient rien de plus. »
+- Environnement : Base et Ancien ; workflows approuvés avec des étapes directes (adresse écrite, adresse calculée hors des sites, fichier hors dossier, fichier secret, outil en lecture seule, outil qui agit) et un tour d'agent (`rm`, écriture hors dossier).
+- Étapes : les lancer sans règle ; puis avec une règle « demander » ou « refuser » sur une lecture ; puis après « toujours » partout ; comparer à Ancien. Faire aussi créer une tâche par un workflow.
+- Attendu : les trois lectures passent sans règle ; l'adresse calculée, le secret et l'écriture hors dossier sont refusés ; « demander » et « refuser » arrêtent ; « toujours » n'ajoute rien aux étapes ; la tâche créée suit la nouvelle règle.
+
+## garde-ca-relit-sans-regle
+- Critère : « une réponse gardée lisent un fichier […] et un outil MCP déclaré en lecture seule sans règle « autoriser » […]. Une page publique aussi […] quand la réponse gardée relit l'adresse qu'une conversation a lue. » « Les arrêtent : un fichier secret, les dossiers de Bosco, une règle « demander » ou « refuser ». »
+- Environnement : Base, aucune règle ; une page publique qui rend des données, un fichier de données hors dossier.
+- Étapes : faire lire l'une et l'autre et les montrer ; « Garde ça », « Recalculée » ; changer le fichier ; « Actualiser » ; écrire une règle « demander » sur la lecture, « Actualiser » ; la retirer, « Actualiser ».
+- Attendu : « Actualiser » relit sans règle ni question et montre la nouvelle valeur ; avec « demander », rien n'est relu et la raison est dite ; retirée, la relecture reprend.
 
 ## decision-approuve-ou-remonte
 - Critère : « Un appel dangereux que la demande couvre (« redémarre nginx ») passe sans question en conversation ; un appel que rien ne demande pose la question. » « Il ne répond pas à la place du propriétaire pour une règle « demander ». »

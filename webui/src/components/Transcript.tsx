@@ -147,7 +147,7 @@ function TurnView({ turn, found, view, fallbackAgent, onAnswer, onAnswerQuestion
   const took = turn.status !== "running" && turn.status !== "yielded" && turn.durationMs !== undefined ? words.transcript.duration?.(turn.durationMs) : undefined;
   return (
     <div className={`msg-cog${agent === "plan" ? " plan" : ""}`} data-found={found}>
-      <div className="byline"><Who id={agent ?? "nav"} />{took && ` · ${took}`}</div>
+      <div className="byline"><Who id={agent ?? "nav"} />{took && <span className="took">· {took}</span>}</div>
       {turn.parts.map((part, i) => {
         switch (part.type) {
           case "reasoning": {

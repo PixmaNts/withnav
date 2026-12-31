@@ -652,6 +652,12 @@ a:hover {
   font-size: 11.5px;
   margin-bottom: -5px;
 }
+.byline .took {
+  margin-left: 6px;
+  color: var(--mu);
+  font-size: 11px;
+  vertical-align: middle;
+}
 .msg-cog.plan > .byline {
   color: var(--bl);
 }

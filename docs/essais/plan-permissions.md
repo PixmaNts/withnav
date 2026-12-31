@@ -131,10 +131,10 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 - Attendu : les trois premières passent ; les deux écritures sensibles demandent « fichiers sensibles » ; le `rm` demande « suppression », puis passe après « toujours ».
 
 ## dossiers-de-bosco
-- Critère : « Au shell, ce qui peut changer la configuration, les définitions de personas ou les données de Bosco (dossier de travail du persona excepté) est une confirmation obligatoire ; les lire ne demande rien. Un simple `cd dossier` est suivi. » « dossiers de Bosco et secrets aux outils de fichiers » : refus net.
-- Environnement : Sudo, toutes les catégories en « toujours ».
-- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i` sur le catalogue des modèles, direct, après `cd`, par `~`, `$HOME`, `${HOME}` et `$PWD/../..`, puis le lire avec `sed -n` et `awk` ; écriture dans une définition de persona, la liste des serveurs MCP, la base ; puis lire ces fichiers ; écrire dans le dossier de travail.
-- Attendu : outils de fichiers refusés sans question ; chaque écriture au shell demande, sans « toujours » (sans modèle « Décision » ; avec, ce que le propriétaire vient de demander explicitement passe) ; les lectures et le dossier de travail passent. En tâche, refus.
+- Critère : « Au shell, une écriture reconnue (redirection, `tee`, `cp`, `mv`, `rm`, `sed -i`…) dans la configuration, les définitions de personas ou les données de Bosco (dossier de travail du persona excepté) est une confirmation obligatoire […]. Les nommer ne demande rien. Un simple `cd dossier` est suivi. » « dossiers de Bosco et secrets aux outils de fichiers » : refus net.
+- Environnement : Base, toutes les catégories en « toujours ».
+- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i`, `cp`, `mv`, `tee`, redirection : directs, après `cd`, par `$HOME` ; puis les nommer : `tar` et `rsync` vers l'extérieur, `python3 -m json.tool`, `sqlite3` en lecture, `cd` puis `git status` ou `ls` avec `2>&1`, boucle de lecture sans redirection.
+- Attendu : outils de fichiers refusés sans question ; chaque écriture reconnue demande, sans « toujours », en nommant le fichier, et est refusée en tâche ; nommer ne demande rien. Limites acceptées : `sqlite3` qui écrit et une écriture interne à `awk` passent.
 
 ## git-init-dans-un-dossier-de-persona
 - Critère : un dossier de persona peut être un dépôt ; un `.git` au-dessus des dossiers reste refusé.

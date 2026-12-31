@@ -1,21 +1,25 @@
 import { Crew } from "./Crew";
 import { CaretDown, CaretRight, MagnifyingGlass, Plugs, X } from "@phosphor-icons/react";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { AgentEntry, ModelEntry } from "../api/types";
 import { windowSize } from "../lib/format";
 import { groupCatalog, shortName, type CatalogRow } from "../lib/catalog";
 import type { SessionChat } from "../session/useSessionChat";
 import { useChatWords } from "../session/labels";
+import { isStarShortcut, Star, useFavorites } from "../lib/favorites";
 import type { ChatWords } from "../session/words";
 
 // The model picker popover: a session override of the active agent's model and
 // variant. Chat models only, grouped gateway › provider and collapsible, like
 // the terminal picker (`crates/withnav-tui/src/catalog.rs`). It never writes config.json.
 
-type Row = CatalogRow;
+type Row = CatalogRow | { type: "favorites" };
 
-function buildRows(models: ModelEntry[], filter: string, collapsed: Set<string>): Row[] {
-  return groupCatalog(models, filter, { collapsed: (key) => collapsed.has(key) });
+/** The starred models first, under their own heading, then the catalogue as grouped. */
+function buildRows(models: ModelEntry[], filter: string, collapsed: Set<string>, starred: (name: string) => boolean): Row[] {
+  const catalog: Row[] = groupCatalog(models, filter, { collapsed: (key) => collapsed.has(key) });
+  const first = groupCatalog(models.filter((m) => starred(m.name)), filter, { collapsed: () => false }).filter((row) => row.type === "model");
+  return first.length ? [{ type: "favorites" }, ...first.map((row) => ({ ...row, direct: true })), ...catalog] : catalog;
 }
 
 export { shortName };
@@ -46,7 +50,9 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   const tabs = primaries.length ? primaries : [{ id: chat.agentId } as AgentEntry];
   const editing = tab === chat.agentId;
   const sel = chat.selection;
-  const rows = useMemo(() => buildRows(chat.chatModels, filter, collapsed), [chat.chatModels, filter, collapsed]);
+  const favorites = useFavorites("models");
+  const starred = (name: string) => !!favorites?.has(name);
+  const rows = buildRows(chat.chatModels, filter, collapsed, starred);
   const modelRows = rows.flatMap((row, i) => (row.type === "model" ? [i] : []));
 
   // What each primary agent runs now: the active one per the stream, the others per the server.
@@ -111,7 +117,13 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
       if (row?.type === "model") choose(row.model);
       return;
     }
-    if (e.altKey && e.code === "KeyA") {
+    if (isStarShortcut(e) && favorites) {
+      e.preventDefault();
+      const row = rows[cursor];
+      if (row?.type === "model") favorites.toggle(row.model.name);
+      return;
+    }
+    if (e.altKey && e.code === "KeyA" && !e.getModifierState("AltGraph")) {
       // Folds every group, or unfolds them all once everything is folded.
       e.preventDefault();
       const anyOpen = rows.some((r) => (r.type === "gateway" || r.type === "provider") && !r.collapsed);
@@ -178,6 +190,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
         <div className="picker-list" id="model-list" role="listbox" aria-label={words.list} ref={listRef}>
           {!rows.length && <div className="picker-empty">{chat.chatModels.length ? words.noMatch : words.noModels}</div>}
           {rows.map((row, i) => {
+            if (row.type === "favorites") return <div key="favorites" className="g-row">★<span>Favorites</span></div>;
             if (row.type === "gateway")
               return (
                 <button key={`g:${row.key}`} type="button" className="g-row" aria-expanded={!row.collapsed} onClick={() => toggle(row.key)}>
@@ -199,7 +212,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
             const on = m.name === shown.model;
             return (
               <button
-                key={m.name}
+                key={`${i}:${m.name}`}
                 id={`model-${i}`}
                 data-row={i}
                 type="button"
@@ -216,7 +229,7 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
               >
                 <span className="mark">{on ? "●" : "○"}</span>
                 <span className="id">{shortName(m)}</span>
-                <span className="used">{usedBy(m.name)}</span>
+                <span className="used">{usedBy(m.name)}{favorites && <Star on={starred(m.name)} toggle={() => favorites.toggle(m.name)} />}</span>
                 <span className="ctx">{windowSize(m.context_window) || "—"}</span>
               </button>
             );

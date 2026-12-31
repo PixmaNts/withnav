@@ -115,6 +115,17 @@ export function useChatScreen(
       })),
     });
 
+  const openAgents = () =>
+    screen.openPalette({
+      title: "Agent",
+      placeholder: "Choose an agent…",
+      empty: "No agent to choose.",
+      favorites: "agents",
+      items: (chat.agents?.agents ?? [])
+        .filter((a) => a.mode === "primary" || a.mode === "all")
+        .map((a) => ({ id: a.id, group: "Agent", label: words.agentName(a.id) ?? a.id, description: a.description, hint: a.id === chat.agentId ? "current" : "", run: () => void chat.switchAgent(a.id) })),
+    });
+
   const openHelp = () => {
     const local = Object.entries(words.composer.commandRows)
       .filter(([name]) => screen.openTheme || name !== "theme")
@@ -150,6 +161,10 @@ export function useChatScreen(
   const runServer = async (name: string, args: string): Promise<boolean> => {
     const arg = args.trim();
     if (name === "bypass" && (arg === "on" || arg === "off")) return setBypass(arg === "on");
+    if (name === "agent" && !arg) {
+      openAgents();
+      return true;
+    }
     if (!sessionId) return draftCommand(name, arg);
     if (name === "compact") {
       compact(sessionId, arg);
@@ -213,6 +228,7 @@ export function useChatScreen(
     busyLine: compacting ? COMPACTING : null,
     runServer,
     openSkills,
+    openAgents,
     clientCommand,
     toggleAgent,
     modelLabel: chat.selection.model ? `${chat.selection.model}${variantLabel ? ` · ${variantLabel}` : ""}` : "no model",

@@ -200,6 +200,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
                 error={chat.error}
                 onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
                 onToggleAgent={screen.toggleAgent}
+                onOpenAgents={screen.openAgents}
                 notice={editor && (
                   <label className="vsc-context" title="Send what the editor shows with each message">
                     <input type="checkbox" checked={attach} onChange={(e) => onAttach(e.target.checked)} />

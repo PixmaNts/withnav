@@ -16,6 +16,9 @@ requests land in `develop`.
 - **nav web and VS Code**: a turn out of steps or held by the guard has « Continue » and « Stop »; an
   authorisation answered elsewhere closes its card; the context gauge is read again after a
   reconnection and its hover gives the detail.
+- **nav web and VS Code**: the agent chip and `/agent` open a menu of the agents, with search and
+  descriptions. Models and agents can be starred (Ctrl+Alt+F) and come first; VS Code keeps the stars
+  it had.
 - **nav, VS Code**: a path written in a conversation opens the file at its line. A turn shows how long
   it took, a `diff` block is coloured, a `mermaid` block is named, and code blocks have « Copy »; nav
   web has the same three last ones. `withnav.chat.fontSize`, the palette commands on a closed panel,

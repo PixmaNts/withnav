@@ -1324,6 +1324,11 @@ a:hover {
   outline: 1px solid color-mix(in srgb, var(--ac) 50%, transparent);
   outline-offset: -1px;
 }
+.star {
+  margin-left: 6px;
+  color: var(--mu);
+  cursor: pointer;
+}
 .m-row .mark {
   color: var(--ac);
 }

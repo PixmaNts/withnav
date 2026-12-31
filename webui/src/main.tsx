@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { BrowserFavorites } from "./lib/browserFavorites";
 import { pairFromHash } from "./api/http";
 import { HttpError } from "./api/http";
 import { applyTheme, storedTheme } from "./theme/themes";
@@ -33,7 +34,9 @@ const queryClient = new QueryClient({
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <BrowserFavorites>
+        <App />
+      </BrowserFavorites>
     </QueryClientProvider>
   </StrictMode>,
 );

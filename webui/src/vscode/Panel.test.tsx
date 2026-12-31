@@ -1108,3 +1108,46 @@ it("reads the context again each time the stream reconnects, and details it on h
   await settle();
   expect(gauge().title).toContain("150k");
 });
+
+const labels = () => palette().map((o) => o.querySelector(".lbl")!.firstChild!.textContent);
+const paletteSearch = () => page.querySelector<HTMLInputElement>(".palette input")!;
+const agentChip = () => shown().querySelector<HTMLButtonElement>(".composer-row .chip:has(.crew)")!;
+
+it("opens a menu of the primary agents from the chip and from /agent, stars first", async () => {
+  Object.assign(nav.catalog, { agents: [agent("build"), agent("plan"), agent("review"), { ...agent("lux"), mode: "subagent" }] });
+  await open();
+  await fromHost({ type: "favorites", models: [], agents: ["review"] });
+  await click(agentChip());
+  expect(labels()).toEqual(["review", "build", "plan"]);
+  expect(palette()[1]!.textContent).toContain("does build");
+  expect(palette()[1]!.textContent).toContain("current");
+  await press("ArrowDown", paletteSearch());
+  await press("f", paletteSearch(), { code: "KeyF", ctrlKey: true, altKey: true });
+  expect(posts("toggleFavorite")).toEqual([{ type: "toggleFavorite", kind: "agents", name: "build" }]);
+  await press("Escape", paletteSearch());
+  expect(page.querySelector(".palette")).toBeNull();
+  await write("/agent");
+  type(paletteSearch(), "pla");
+  await settle();
+  await press("Enter", paletteSearch());
+  await write("go");
+  expect(creations()).toEqual([{ workspace: "/work", editor: true, agent: "plan" }]);
+});
+
+const modelRows = () => [...page.querySelectorAll('.picker [role="option"]')].map((o) => o.getAttribute("aria-label"));
+
+it("puts a starred model first, asks the host to keep the star, and folds with Ctrl+Alt+A", async () => {
+  nav.catalog.models = [model("gw/a"), model("gw/b")];
+  await open();
+  await click(shown().querySelector(".chip.model"));
+  expect(modelRows()).toEqual(["gw/a", "gw/b"]);
+  const box = () => page.querySelector<HTMLInputElement>(".picker input")!;
+  await press("ArrowDown", box());
+  await press("f", box(), { code: "KeyF", ctrlKey: true, altKey: true });
+  expect(posts("toggleFavorite")).toEqual([{ type: "toggleFavorite", kind: "models", name: "gw/b" }]);
+  await fromHost({ type: "favorites", models: ["gw/b"], agents: [] });
+  expect(modelRows()).toEqual(["gw/b", "gw/a", "gw/b"]);
+  expect(page.querySelector(".picker-list")!.textContent).toContain("Favorites");
+  await press("a", box(), { code: "KeyA", ctrlKey: true, altKey: true });
+  expect(modelRows()).toEqual(["gw/b"]);
+});

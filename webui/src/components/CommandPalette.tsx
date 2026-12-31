@@ -2,6 +2,7 @@ import { CaretLeft, MagnifyingGlass } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ranked } from "../lib/search";
 import { useChatWords } from "../session/labels";
+import { isStarShortcut, Star, useFavorites, type FavoriteKind } from "../lib/favorites";
 
 export interface PaletteCommand {
   id: string;
@@ -21,6 +22,8 @@ export interface PalettePage {
   placeholder: string;
   items: PaletteCommand[];
   empty?: string;
+  /** Its items, by their `id`, can be starred: those come first. */
+  favorites?: FavoriteKind;
 }
 
 /** The ⌘K palette: centred, dim backdrop, grouped rows with key hints. */
@@ -32,10 +35,24 @@ export function CommandPalette({ root, onClose }: { root: PalettePage; onClose: 
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const page = stack[stack.length - 1]!;
-  const items = useMemo(() => ranked(page.items, query, (c) => c.label, (c) => `${c.group} ${c.description ?? ""} ${c.hint ?? ""}`), [page, query]);
+  const favorites = useFavorites(page.favorites ?? "agents");
+  const stars = page.favorites ? favorites : null;
+  const found = useMemo(() => ranked(page.items, query, (c) => c.label, (c) => `${c.group} ${c.description ?? ""} ${c.hint ?? ""}`), [page, query]);
+  const items = stars ? [...found.filter((c) => stars.has(c.id)), ...found.filter((c) => !stars.has(c.id))] : found;
+  /** The highlight follows the row a star moves. */
+  const starredNow = useRef<string | null>(null);
+  const toggleStar = (id: string) => {
+    starredNow.current = id;
+    stars!.toggle(id);
+  };
 
   useEffect(() => input.current?.focus(), [stack.length]);
   useEffect(() => setIndex(0), [query, stack.length]);
+  useEffect(() => {
+    const at = items.findIndex((c) => c.id === starredNow.current);
+    if (at >= 0) setIndex(at);
+    starredNow.current = null;
+  });
   useEffect(() => {
     list.current?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
   }, [index]);
@@ -63,6 +80,9 @@ export function CommandPalette({ root, onClose }: { root: PalettePage; onClose: 
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       if (items.length) setIndex((i) => (i - 1 + items.length) % items.length);
+    } else if (stars && isStarShortcut(e)) {
+      e.preventDefault();
+      if (items[index]) toggleStar(items[index].id);
     } else if (e.key === "Enter") {
       e.preventDefault();
       choose(items[index]);
@@ -119,7 +139,7 @@ export function CommandPalette({ root, onClose }: { root: PalettePage; onClose: 
                 {item.label}
                 {item.description && <span className="desc">{item.description}</span>}
               </span>
-              <span className="hint">{item.hint}</span>
+              <span className="hint">{item.hint}{stars && <Star on={stars.has(item.id)} toggle={() => toggleStar(item.id)} />}</span>
             </button>
           ))}
         </div>

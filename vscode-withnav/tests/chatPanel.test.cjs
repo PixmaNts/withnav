@@ -62,11 +62,12 @@ async function nav(t, handle = (_request, response) => response.end("{}")) {
 }
 
 /** The panel as VS Code opens it: `page.send` is a message of the page, `page.got` what the host posted back. */
-function open(server, { tabs, asked = [] } = {}) {
+function open(server, { tabs, asked = [], global = new Map() } = {}) {
   const state = new Map(tabs ? [["withnav.openTabs", tabs]] : []);
   const bindings = [];
   const chat = registerChatPanel(
-    { extensionUri: "/ext", subscriptions: [], workspaceState: { get: (key) => state.get(key), update: async (key, value) => void state.set(key, value) } },
+    { extensionUri: "/ext", subscriptions: [], workspaceState: { get: (key) => state.get(key), update: async (key, value) => void state.set(key, value) },
+      globalState: { get: (key, fallback) => global.get(key) ?? fallback, update: async (key, value) => void global.set(key, value) } },
     server,
     (params) => bindings.push(params),
   );
@@ -340,4 +341,19 @@ test("a path the page asks to open outside the folder is said so, and nothing op
   page.send({ type: "openFile", path: "../secret.txt", line: 2 });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(said, ["WithNav: file missing or outside the workspace: ../secret.txt"]);
+});
+
+test("the favorites of an earlier version are given to the page, and a toggle is kept for every project", async (t) => {
+  const { server } = await served(t);
+  const global = new Map([["withnav.favoriteModels", ["gw/a"]]]);
+  const page = open(server, { global });
+  const told = () => page.got.filter((m) => m.type === "favorites").at(-1);
+  page.send({ type: "ready" });
+  assert.deepEqual(told(), { type: "favorites", models: ["gw/a"], agents: [] });
+  page.send({ type: "toggleFavorite", kind: "agents", name: "plan" });
+  page.send({ type: "toggleFavorite", kind: "models", name: "gw/a" });
+  page.send({ type: "toggleFavorite", kind: "secrets", name: "x" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(told(), { type: "favorites", models: [], agents: ["plan"] });
+  assert.deepEqual([...global], [["withnav.favoriteModels", []], ["withnav.favoriteAgents", ["plan"]]]);
 });

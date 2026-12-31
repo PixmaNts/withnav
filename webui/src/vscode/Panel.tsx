@@ -9,6 +9,7 @@ import { CommandPalette } from "../components/CommandPalette";
 import { DeleteSessionDialog, rootSessions, type DeleteSessionRequest } from "../components/SessionActions";
 import { sessionTitle } from "../lib/compose";
 import { useMediaQuery } from "../lib/drawer";
+import { FavoritesContext, type Favorites } from "../lib/favorites";
 import { plural } from "../lib/format";
 import { keep, vscode } from "./bridge";
 import { Conversation } from "./Conversation";
@@ -79,6 +80,9 @@ export function Panel() {
   /** The block that says what the editor shows now, and whether messages take it along. */
   const [editor, setEditor] = useState<string>();
   const [attach, setAttach] = useState(() => vscode.getState()?.attach !== false);
+  /** The stars the host keeps, for every project. */
+  const [starred, setStarred] = useState<Pick<Favorites, "models" | "agents">>({ models: [], agents: [] });
+  const favorites: Favorites = { ...starred, toggle: (kind, name) => vscode.postMessage({ type: "toggleFavorite", kind, name }) };
   /** A bypass toggle asked of a closed panel: its conversation is not taken up yet. */
   const [bypassAsked, setBypassAsked] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -124,6 +128,7 @@ export function Panel() {
       const tabs = (saved?.sessions?.length ? saved.sessions : [null]).map((id) => make(id));
       setPanel({ workspace: data.workspace, tabs, active: saved && tabs[saved.active] ? saved.active : 0 });
     } else if (data?.type === "editor") setEditor(data.block);
+    else if (data?.type === "favorites") setStarred({ models: data.models, agents: data.agents });
     else if (data?.type === "appearance") document.documentElement.style.setProperty("--zoom", String(data.fontSize / 14));
     else if (data?.type === "newSession") add(null);
     // `opening`: the command found the panel closed. It then shows the list, and never hides it.
@@ -169,6 +174,7 @@ export function Panel() {
   const shown = panel.tabs[panel.active]!;
   const row = rows.find((r) => r.id === shown.id);
   return (
+    <FavoritesContext.Provider value={favorites}>
     <div className="vsc-panel">
       <div className="vsc-strip">
         <div className="vsc-tabs" ref={watchStrip}>
@@ -252,5 +258,6 @@ export function Panel() {
       )}
       {deleting && <DeleteSessionDialog request={deleting} onClose={() => setDeleting(null)} onDeleted={(gone) => close((t) => !!t.id && gone.has(t.id))} />}
     </div>
+    </FavoritesContext.Provider>
   );
 }

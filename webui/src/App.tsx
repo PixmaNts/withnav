@@ -445,6 +445,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
             error={chat.error}
             onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
             onToggleAgent={toggleAgent}
+            onOpenAgents={screen.openAgents}
             onSend={screen.send}
             onServerCommand={runServer}
             busyLine={screen.busyLine}

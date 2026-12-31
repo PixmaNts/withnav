@@ -22,6 +22,9 @@ const PAGE_COMMANDS = {
 /** `workspaceState` key of the open conversations: `{ sessions: (id | null)[], active }`. */
 const TABS_KEY = "withnav.openTabs";
 
+/** `globalState` keys of the starred models and agents, shared by every project. */
+const FAVORITE_KEYS = { models: "withnav.favoriteModels", agents: "withnav.favoriteAgents" };
+
 /** The routes of a conversation. Nothing else the page asks for is carried. */
 const ROUTES = /^\/v1\/(sessions|models|agents|commands|waiting)(\/|$)/;
 /** Stands for "the server the page thinks it talks to": an address of anything else is refused. */
@@ -51,6 +54,13 @@ export function registerChatPanel(
   };
 
   const tellAppearance = () => post({ type: "appearance", fontSize: fontSize() });
+  const favorites = (key: string) => context.globalState.get<string[]>(key, []);
+  const tellFavorites = () => post({ type: "favorites", models: favorites(FAVORITE_KEYS.models), agents: favorites(FAVORITE_KEYS.agents) });
+  const toggleFavorite = async (key: string, name: string) => {
+    const names = favorites(key);
+    await context.globalState.update(key, names.includes(name) ? names.filter((n) => n !== name) : [...names, name]);
+    tellFavorites();
+  };
 
   /** The page has said it is there; until then what it is asked to do waits. */
   let listening = false;
@@ -111,6 +121,7 @@ export function registerChatPanel(
             post({ type: "init", workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null, tabs: context.workspaceState.get(TABS_KEY) });
             tellEditor();
             tellAppearance();
+            tellFavorites();
             listening = true;
             waiting.splice(0).forEach(post);
             break;
@@ -127,6 +138,11 @@ export function registerChatPanel(
             break;
           case "tabs":
             void context.workspaceState.update(TABS_KEY, message.tabs);
+            break;
+          case "toggleFavorite":
+            if ((message.kind === "models" || message.kind === "agents") && typeof message.name === "string") {
+              void toggleFavorite(FAVORITE_KEYS[message.kind as keyof typeof FAVORITE_KEYS], message.name).catch(report);
+            }
             break;
           case "session":
             show(typeof message.id === "string" ? message.id : undefined, typeof message.incarnation === "string" ? message.incarnation : undefined);

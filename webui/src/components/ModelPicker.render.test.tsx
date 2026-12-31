@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentsBody, ModelEntry } from "../api/types";
 import type { SessionChat } from "../session/useSessionChat";
 import { ModelPicker } from "./ModelPicker";
+import { BrowserFavorites } from "../lib/browserFavorites";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 Element.prototype.scrollIntoView ??= () => {};
@@ -46,4 +47,28 @@ it("names no config.json without agents", () => {
 it("keeps nav's explanation for an agent without a model of its own", () => {
   const agents = { default_agent: "coordinator", agents: [{ id: "coordinator", description: "", mode: "primary", assignment: null, effective: null, warning: null, inherits_parent: false }] };
   expect(render(agents, [])).toBe("No variants for this model. coordinator has no model of its own in config.json.");
+});
+
+it("keeps nav web's stars in the browser and stars with Ctrl+Alt+F or a click", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  const picker = () => {
+    const chat = { agents: null, agentId: "build", chatModels: [model([])], selection: { agent: "build", model: null, variant: null }, error: null, pickModel: vi.fn() } as unknown as SessionChat;
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    act(() => root!.render(<BrowserFavorites><ModelPicker chat={chat} onClose={() => {}} onSwitchAgent={() => {}} /></BrowserFavorites>));
+    return host;
+  };
+  const stars = () => [...document.querySelectorAll(".picker .star")].map((s) => s.textContent);
+  const first = picker();
+  expect(stars()).toEqual(["☆"]);
+  act(() => void first.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, altKey: true, bubbles: true })));
+  expect(stars()).toEqual(["★", "★"]);
+  act(() => root!.unmount());
+  document.body.replaceChildren();
+  picker();
+  expect(stars()).toEqual(["★", "★"]);
+  act(() => void document.querySelector<HTMLElement>(".picker .star")!.click());
+  expect(stars()).toEqual(["☆"]);
+  localStorage.clear();
+  vi.unstubAllGlobals();
 });

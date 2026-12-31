@@ -119,6 +119,8 @@ interface Props {
   onAttachments?: (files: File[]) => void;
   onOpenModels: () => void;
   onToggleAgent: () => void;
+  /** What the agent's chip opens; without it, the chip switches as Tab does. */
+  onOpenAgents?: () => void;
   onSend: (content: import("../api/types").ContentBlock[], files?: File[]) => Promise<boolean>;
   /** `false`: refused, the line stays. */
   onServerCommand: (name: string, args: string) => Promise<boolean | void>;
@@ -478,7 +480,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             </button>
           )}
           {caps.agents && (
-            <button type="button" className="chip" onClick={props.onToggleAgent} disabled={!!disabled} title={said.switchAgent}>
+            <button type="button" className="chip" aria-haspopup={props.onOpenAgents && "dialog"} onClick={props.onOpenAgents ?? props.onToggleAgent} disabled={!!disabled} title={said.switchAgent}>
               <Crew id={agent} /> ▾
             </button>
           )}

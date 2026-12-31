@@ -41,7 +41,7 @@ export const NAV_WORDS = {
     skillUsage: "usage: /skill <name> [request]",
     /** The message sent for `/skill <name>` without a request. */
     applySkill: (skill: string) => `Apply the ${skill} skill.`,
-    switchAgent: "Switch Nav between work and route planning (Tab on an empty message)",
+    switchAgent: "Choose the agent (Tab on an empty message switches between work and route planning)",
     model: "Model and variant for this session",
     delegate: "Delegate",
     delegateHint: "Ask Nav to do this work itself instead of guiding you through it",

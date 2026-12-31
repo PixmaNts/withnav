@@ -41,6 +41,7 @@ html body { padding: 0; font-size: var(--vscode-font-size); zoom: var(--zoom, 1)
 .vsc-dot[data-status="done"] { background: var(--gr); }
 .vsc-dot[data-status="live"] { border: 2px solid var(--gr); }
 @keyframes vsc-turn { to { transform: rotate(360deg); } }
+.vsc-waiting { display: flex; flex: none; align-items: center; gap: 4px; background: transparent; border: 1px solid var(--or); border-radius: 10px; padding: 0 6px; color: var(--or); font-size: 11px; }
 .vsc-count { color: var(--mu); font-size: 11px; white-space: nowrap; }
 .vsc-aside { display: flex; align-items: center; gap: 4px; }
 /* Bypass on must be seen without reading a tooltip. */

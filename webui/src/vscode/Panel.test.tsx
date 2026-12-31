@@ -1045,6 +1045,20 @@ it("keeps the line breaks of a message, as the screen before did", async () => {
   expect(getComputedStyle(words).whiteSpace).toBe("pre-wrap");
 });
 
+it("says on the strip that another conversation waits, and goes to it", async () => {
+  nav.conversation("A", "a");
+  nav.conversation("B", "b");
+  await open({ sessions: ["A", "B"], active: 0 });
+  const flag = () => button("1 conversation waiting for you", strips());
+  expect(flag()).toBeUndefined();
+  await act(async () => nav.emit("B", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } }));
+  await settle();
+  await click(flag());
+  expect(tab("Title B").getAttribute("aria-current")).toBe("page");
+  // On screen, its card says it.
+  expect(flag()).toBeUndefined();
+});
+
 it("says a subagent's waiting authorisation is not answered by a message", async () => {
   nav.conversation("A", "a");
   await open({ sessions: ["A"], active: 0 });

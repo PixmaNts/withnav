@@ -178,6 +178,9 @@ export function Panel() {
   if (!panel) return null;
   const shown = panel.tabs[panel.active]!;
   const row = rows.find((r) => r.id === shown.id);
+  // The strip may show one tab only: a conversation that waits behind it is told beside it.
+  const waiting = panel.tabs.filter((t) => t !== shown && marks[t.key] === "waiting");
+  const waitingText = `${plural(waiting.length, "conversation")} waiting for you`;
   return (
     <FavoritesContext.Provider value={favorites}>
     <div className="vsc-panel">
@@ -209,6 +212,11 @@ export function Panel() {
             );
           })}
         </div>
+        {waiting.length > 0 && (
+          <button type="button" className="vsc-waiting" aria-label={waitingText} title={waitingText} onClick={() => activate(waiting[0]!.key)}>
+            <Dot mark="waiting" />{waiting.length}
+          </button>
+        )}
         {row && <span className="vsc-count">{plural(row.message_count, "msg")}</span>}
         <span className="vsc-aside" ref={setAside} />
       </div>

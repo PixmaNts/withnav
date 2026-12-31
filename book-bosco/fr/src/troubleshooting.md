@@ -73,7 +73,7 @@ Ce qui était prévu continue, et les [questions attendent toujours](answering.m
 | Un workflow ne donne pas d’échéance à une tâche | Ajoutez-la avec « Modifier » |
 | Seul un workflow programmé a « Lancer maintenant » | Donnez-lui un horaire, ou lancez-le par une [note](workflows.md#une-note-de-vous) |
 | Une étape de décision demande un modèle « Décision » | Sans lui, demandez une condition simple |
-| Une app ne surveille rien au fil de l’eau | Utilisez un workflow avec une [source](workflows.md#une-source) |
+| Une app ne surveille rien au fil de l’eau | Utilisez un [workflow programmé](workflows.md#un-horaire-répété) |
 | Une app ne lit pas seule un PDF | Accordez un outil MCP qui le lit, ou donnez le CSV |
 | Bosco n’additionne pas à votre place | Demandez un outil qui donne les totaux |
 | Un rappel ne s’affiche que dans la page | Voir [les rappels](tasks.md#poser-un-rappel) |

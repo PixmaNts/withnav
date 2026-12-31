@@ -43,6 +43,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     delegate: "Déléguer",
     delegateHint: "Demander de faire le travail au lieu de vous guider",
     contextHint: (estimate, window, budget) => `Taille estimée de la prochaine demande : ${estimate} sur ${window} (limite d’entrée : ${budget}).`,
+    contextDetail: null,
     stop: "Arrêter",
     stopHint: "Arrêter la conversation (votre prochain message la reprend)",
     send: "Envoyer",

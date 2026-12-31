@@ -27,6 +27,8 @@ interface Props {
   readOnly?: boolean;
   empty?: React.ReactNode;
   secrets?: SecretActions;
+  /** What takes a paused turn up again or ends it; without it, the pause is only told. */
+  pause?: { onContinue: () => Promise<void>; onStop: () => Promise<void> };
   /**
    * The item to open at, by its key (`m:<seq>`, `turn:<id>`): brought into view and marked once it
    * has arrived. Absent or never found, the transcript opens at its end.
@@ -68,7 +70,22 @@ function Who({ id }: { id: string }) {
   return name === null ? <Crew id={id} /> : <span className="crew">{name}</span>;
 }
 
-export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets, focus }: Props) {
+/** The two ways out of a turn parked for the Captain. A guard's pause goes on only with its token. */
+function PauseActions({ pause, onContinue, onStop }: { pause: NonNullable<SessionView["pause"]> } & NonNullable<Props["pause"]>) {
+  const [busy, setBusy] = useState(false);
+  const act = (work: () => Promise<void>) => () => {
+    setBusy(true);
+    void work().finally(() => setBusy(false));
+  };
+  return (
+    <div className="actions pause-actions" role="group" aria-label="Paused turn">
+      {(pause.kind === "budget" || pause.token) && <button type="button" className="btn" disabled={busy} onClick={act(onContinue)}>Continue</button>}
+      <button type="button" className="btn ghost" disabled={busy} onClick={act(onStop)}>Stop</button>
+    </div>
+  );
+}
+
+export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets, focus, pause }: Props) {
   // A turn resumed after a permission keeps its key and takes the new turn's id.
   const found = focus ? view.items.find((item) => item.key === focus || (item.kind === "turn" && `turn:${item.turnId}` === focus))?.key : undefined;
   const ref = useStickToBottom(view, found);
@@ -78,6 +95,7 @@ export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChil
       {view.items.map((item) => (
         <ItemView key={item.key} item={item} found={item.key === found || undefined} view={view} agent={agent} onAnswer={onAnswer} onAnswerQuestion={onAnswerQuestion} onOpenChild={onOpenChild} onOpenApp={onOpenApp} readOnly={readOnly} secrets={secrets} />
       ))}
+      {view.pause && pause && !readOnly && <PauseActions pause={view.pause} {...pause} />}
     </div>
   );
 }

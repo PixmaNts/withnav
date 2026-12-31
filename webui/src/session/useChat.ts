@@ -140,8 +140,15 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
     },
   } : undefined, [sessionId, readOnly, secretList, afterSecretChange]);
 
+  /** Takes a paused turn up again; nav pauses a root conversation as it does a subagent. */
+  const continuePause = useCallback(async () => {
+    if (!sessionId) return;
+    await withErrors(() => api.continueChild(sessionId, sessionId, view.pause?.token));
+  }, [sessionId, view.pause, withErrors]);
+
   return {
     ...core,
+    continuePause,
     secrets: secretActions,
     secretError,
     refreshSecrets,

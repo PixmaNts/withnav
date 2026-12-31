@@ -5,12 +5,12 @@
 // commands, agents) are added by `useChat`.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { HttpError, permissionAnswerError } from "../api/errors";
 import { keys } from "../api/keys";
 import type { AgentEntry, ContentBlock, Envelope, ModelEntry } from "../api/types";
 import { useChatLabels, useChatWords } from "./labels";
-import { useAgentsQuery, useContextQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
+import { useAgentsQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
 import type { PermissionDecision, SessionClient } from "./client";
 import type { AskAnswer } from "./reducer";
 import { isRasterImage, uploadImages } from "./uploads";
@@ -89,8 +89,12 @@ export function useSessionChat(
   }, []);
 
   const defaultAgent = agents.data?.default_agent ?? models.data?.default_agent ?? "build";
-  const contextQuery = useContextQuery(client, sessionId, !!summary.data && !stopped && stream.view.context === null);
-  const view = stream.view.context === null && contextQuery.data ? { ...stream.view, context: contextQuery.data } : stream.view;
+  const { view, status: streamStatus, seeContext, expire } = stream;
+  // `context.updated` is live only: each time the stream connects, what it missed is read back.
+  useEffect(() => {
+    if (streamStatus !== "live" || !sessionId || stopped) return;
+    void client.context(sessionId).then((context) => seeContext(sessionId, context), () => {});
+  }, [streamStatus, sessionId, stopped, client, seeContext]);
   const agentId = sessionId ? view.agent ?? summary.data?.agent ?? defaultAgent : draft.agent ?? defaultAgent;
   const agentEntry: AgentEntry | undefined = agents.data?.agents.find((a) => a.id === agentId);
   const chatModels: ModelEntry[] = useMemo(
@@ -270,11 +274,13 @@ export function useSessionChat(
       try {
         await client.answerPermission(sessionId, requestId, decision, message, { callDigest: perm?.callDigest, turnId: perm?.turnId });
       } catch (e) {
+        // Settled elsewhere, and its event may never come: the card must not go on waiting.
+        if (e instanceof HttpError && e.reason === "permission_stale") expire(requestId);
         throw permissionAnswerError(e, labels);
       }
       await answered();
     },
-    [sessionId, permissions, client, labels, answered],
+    [sessionId, permissions, client, labels, answered, expire],
   );
   const cardActions = useMemo(() => {
     const ignore = client.ignoreQuestion;

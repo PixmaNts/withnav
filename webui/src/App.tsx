@@ -428,6 +428,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
             onOpenApp={openMcpApp}
             readOnly={chat.readOnly}
             secrets={chat.secrets}
+            pause={{ onContinue: chat.continuePause, onStop: chat.stop }}
             empty={<EmptyState workspace={workspace} sessionId={route.session} loading={chat.stream.status === "connecting"} agent={chat.agentId} />}
           />
           </CardActionsContext.Provider>

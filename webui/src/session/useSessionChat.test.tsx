@@ -13,10 +13,10 @@ import { useSessionChat, type SessionChat } from "./useSessionChat";
 
 vi.mock("./chatQueries", () => ({
   useSummaryQuery: () => ({ data: { session_id: "s1", actor_state: "idle", read_only: false } }),
-  useAgentsQuery: () => ({}), useModelsQuery: () => ({}), useContextQuery: () => ({}),
+  useAgentsQuery: () => ({}), useModelsQuery: () => ({}), 
 }));
 vi.mock("./useSessionStream", () => ({
-  useSessionStream: () => ({ status: "live", view: { ...emptyView(), permissions: { r1: { requestId: "r1", toolCallId: "c", tool: "skill", agent: "coordinator", reason: "", scope: { kind: "", value: "" }, arguments: "{}", callDigest: "d1", turnId: "t1" } } } }),
+  useSessionStream: () => ({ status: "live", seeContext: () => {}, expire: () => {}, view: { ...emptyView(), permissions: { r1: { requestId: "r1", toolCallId: "c", tool: "skill", agent: "coordinator", reason: "", scope: { kind: "", value: "" }, arguments: "{}", callDigest: "d1", turnId: "t1" } } } }),
 }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -25,7 +25,8 @@ afterEach(() => { if (root) act(() => root!.unmount()); root = null; });
 
 /** The controller as it was last rendered. */
 let chat: SessionChat;
-function mount(client: SessionClient, alreadyStarted?: string): SessionChat {
+function mount(over: Partial<SessionClient>, alreadyStarted?: string): SessionChat {
+  const client = { context: async () => { throw new Error("no context"); }, ...over } as SessionClient;
   function Harness() { chat = useSessionChat(client, "s1", () => {}); return null; }
   root = createRoot(document.createElement("div"));
   const tree = <QueryClientProvider client={new QueryClient()}><Harness /></QueryClientProvider>;

@@ -17,7 +17,8 @@ const SOURCE_LABEL: Record<string, string> = {
   override: "a session override",
 };
 
-import { elapsed } from "../lib/format";
+import type { ContextSnapshot } from "../api/types";
+import { elapsed, tokens } from "../lib/format";
 
 export const NAV_WORDS = {
   /** An agent's name where the product has its own; null keeps nav's crew badge. */
@@ -45,6 +46,16 @@ export const NAV_WORDS = {
     delegate: "Delegate",
     delegateHint: "Ask Nav to do this work itself instead of guiding you through it",
     contextHint: (estimate: string, window: string, budget: string) => `Estimate of the next request: ${estimate} of a ${window} window (input budget ${budget}).`,
+    /** What the gauge's hover adds; `null` where the product keeps to the one line. */
+    contextDetail: ((context: ContextSnapshot) => {
+      const b = context.breakdown;
+      const used = context.last_usage;
+      return [
+        `System: ${tokens(b.system ?? 0)}`, `Rules: ${tokens(b.rules ?? 0)}`, `Skills catalog: ${tokens(b.skills_catalog ?? 0)}`, `Tools: ${tokens(b.tools ?? 0)}`, `Messages: ${tokens(b.messages ?? 0)}`,
+        `Output reserve: ${tokens(context.output_reserve ?? 0)}`, `Safety margin: ${tokens(context.margin ?? 0)}`,
+        `Last request · provider count: ${used ? `${tokens(used.prompt_tokens)} prompt + ${tokens(used.completion_tokens)} completion` : "—"}`,
+      ].join("\n");
+    }) as ((context: ContextSnapshot) => string) | null,
     stop: "Stop",
     stopHint: "Stop the session (the next message resumes it)",
     send: "Send",

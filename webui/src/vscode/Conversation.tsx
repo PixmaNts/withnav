@@ -178,6 +178,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
                   onOpenApp={(app) => vscode.postMessage({ type: "openApp", app })}
                   readOnly={chat.readOnly}
                   secrets={chat.secrets}
+                  pause={{ onContinue: chat.continuePause, onStop: chat.stop }}
                   empty={
                     <EmptySession title={workspace ? "New session" : "Open a folder"}>
                       <div>{workspace ? "The first message starts a session on this folder." : "WithNav works on the folder open in VS Code."}</div>

@@ -44,7 +44,7 @@ function fakeNav() {
   const busy = { reads: 0 };
   const refusals: { remove?: string } = {};
   /** What the catalogues list, and how a server command is answered. */
-  const catalog: { agents: unknown[]; models: unknown[]; command: (id: string, name: string, args: string) => Response | Promise<Response> } = {
+  const catalog: { agents: unknown[]; models: unknown[]; context?: unknown; stale?: boolean; command: (id: string, name: string, args: string) => Response | Promise<Response> } = {
     agents: [], models: [], command: () => json({ operation_id: "op", ok: true }),
   };
   const conversation = (id: string, said?: string, over: Partial<Session> = {}) => {
@@ -109,7 +109,8 @@ function fakeNav() {
       return new Response(null, { status: 204 });
     }
     if (rest === "commands") return catalog.command(id!, body.name, body.arguments);
-    if (rest === "permissions") return json({ accepted: true });
+    if (rest === "permissions") return catalog.stale ? json({ error: "gone", reason: "permission_stale" }, 409) : json({ accepted: true });
+    if (rest === "children" || rest === "stop") return json({ accepted: true, actor_state: "idle" });
     if (rest === "bypass") {
       session.bypass = body.enabled;
       emit(id!, "session.bypass", { enabled: body.enabled, by: "user:http" });
@@ -137,7 +138,7 @@ function fakeNav() {
       emit(id!, "turn.end", { turn_id: turn, outcome: "completed" });
       return json({ accepted: true, actor_state: "running" });
     }
-    if (rest === "context") return json({ error: "no" }, 404);
+    if (rest === "context") return catalog.context ? json(catalog.context) : json({ error: "no" }, 404);
     return json({ session_id: id, actor_state: session.stopped ? "stopped" : "idle", workspace: "/work", agent: "build", model: "m", incarnation: session.stopped ? null : session.incarnation, current_seq: 0, read_only: !!session.readOnly, bypass: !!session.bypass, bypass_seq: session.events.findLast((e) => e.kind === "session.bypass")?.seq ?? 0, ...session.summary });
   };
   return { fetch, calls, conversation, emit, kill, sessions, busy, refusals, catalog, json };
@@ -1041,4 +1042,69 @@ it("completes a command from the slash list without running it", async () => {
   expect(titles()).toEqual(["Title A"]);
   await press("Enter");
   expect(titles()).toEqual(["New session"]);
+});
+
+const paused = async (kind: string, details: unknown) => {
+  await act(async () => {
+    nav.emit("A", "turn.start", { turn_id: "T", agent: "build" });
+    nav.emit("A", "agent.yield", { turn_id: "T", question: "step budget exhausted", kind, details });
+    nav.emit("A", "turn.end", { turn_id: "T", outcome: "yielded" });
+  });
+  await settle();
+};
+const posted = (end: string) => nav.calls.filter((c) => c.method === "POST" && c.path.endsWith(end)).map((c) => [c.path, c.body]);
+
+it("continues or stops a paused turn", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await paused("budget", { limit: 3 });
+  await click(button("Continue", shown()));
+  expect(posted("/continue")).toEqual([["/v1/sessions/A/children/A/continue", { pause_token: null }]]);
+  const token = { incarnation: "I1", hold_id: "H" };
+  await paused("watchdog", { pause_token: token });
+  await click(button("Continue", shown()));
+  expect(posted("/continue").at(-1)![1]).toEqual({ pause_token: token });
+  // Without its token a watchdog pause cannot be continued, only stopped.
+  await paused("watchdog", {});
+  expect(button("Continue", shown())).toBeUndefined();
+  await click(button("Stop", shown().querySelector(".pause-actions")!));
+  expect(posted("/stop")).toEqual([["/v1/sessions/A/stop", undefined]]);
+});
+
+it("closes the card of an authorisation already settled elsewhere and waits no more", async () => {
+  nav.conversation("A", "a");
+  nav.catalog.stale = true;
+  await open({ sessions: ["A"], active: 0 });
+  await act(async () => nav.emit("A", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } }));
+  await settle();
+  expect(mark("Title A")).toBe("Waiting for you");
+  await click([...shown().querySelectorAll("button")].find((b) => b.textContent!.startsWith("Allow once")));
+  expect([...shown().querySelectorAll("button")].filter((b) => b.textContent!.startsWith("Allow once"))).toEqual([]);
+  expect(shown().querySelector(".transcript")!.textContent).toContain("expired");
+  expect(mark("Title A")).not.toBe("Waiting for you");
+});
+
+const gauge = () => shown().querySelector<HTMLElement>(".ctx-meter")!;
+const snapshot = (revision: number, input_budget: number) => ({
+  model: "m", window: 200000, window_source: "catalog", estimate_total: 12000, input_budget, percent: 6, revision, incarnation: "I1",
+  output_reserve: 8000, margin: 2000, breakdown: { system: 3000, rules: 500, skills_catalog: 400, tools: 2100, messages: 6000 },
+  last_usage: { prompt_tokens: 11000, completion_tokens: 700, step: "s" },
+});
+
+it("reads the context again each time the stream reconnects, and details it on hover", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await act(async () => nav.emit("A", "context.updated", snapshot(1, 190000)));
+  await settle();
+  expect(gauge().title).toContain("190k");
+  for (const line of ["System: 3k", "Messages: 6k", "Output reserve: 8k", "Safety margin: 2k", "11k prompt + 700 completion"]) expect(gauge().title).toContain(line);
+  nav.catalog.context = snapshot(2, 150000);
+  await act(async () => {
+    const session = nav.sessions.get("A")!;
+    for (const stream of session.streams) stream.error(new Error("socket hang up"));
+    session.streams.clear();
+  });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 1500)));
+  await settle();
+  expect(gauge().title).toContain("150k");
 });

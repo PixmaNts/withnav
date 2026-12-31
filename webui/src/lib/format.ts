@@ -56,3 +56,10 @@ export function ago(then: number, now = Date.now()): string {
   if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h ago`;
   return `${Math.floor(seconds / 86_400)} d ago`;
 }
+
+export function tokens(n: unknown): string {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "?";
+  if (n >= 999_500) return `${Math.round(n / 100_000) / 10}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}

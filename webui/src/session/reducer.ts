@@ -9,6 +9,9 @@
 import { NAV_WORDS, type ChatWords } from "./words";
 import type { ContextSnapshot, Envelope, ImageRef } from "../api/types";
 import { goalNote, outcomeText, remembered } from "./outcome";
+import { tokens } from "../lib/format";
+
+export { tokens };
 import { parseWake, type WakeNote } from "./wake";
 
 export type ToolStatus = "running" | "ok" | "error" | "denied" | "interrupted";
@@ -264,6 +267,23 @@ function wholeArguments(shown: string, request: { tool_call_id?: unknown; tool?:
   // The server writes object keys in order.
   const text = JSON.stringify(call.args, sortedKeys);
   return text.startsWith(head!) && text.endsWith(tail) ? text : shown;
+}
+
+/** `view` with a context snapshot, from its live event or read back; an older one is ignored. */
+export function withContext(view: SessionView, p: Envelope["payload"] | ContextSnapshot): SessionView {
+  const read = p as Partial<ContextSnapshot>;
+  if (typeof read?.window !== "number" || typeof read.percent !== "number") return view;
+  // Revisions only order snapshots of one incarnation; a new one replaces.
+  const current = view.context;
+  if (current && current.incarnation === read.incarnation && current.revision > read.revision!) return view;
+  return { ...view, context: read as ContextSnapshot };
+}
+
+/** `view` with an authorisation the server says is settled, though no event has said how. */
+export function withExpired(view: SessionView, requestId: string): SessionView {
+  const perm = view.permissions[requestId];
+  if (!perm || perm.resolution) return view;
+  return { ...view, permissions: { ...view.permissions, [requestId]: { ...perm, resolution: "expired" } } };
 }
 
 /** Applies one envelope. Returns the same object when nothing changed. */
@@ -525,13 +545,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     }
     case "context.updated":
-      if (typeof p.window === "number" && typeof p.percent === "number") {
-        const current = next.context;
-        // Revisions only order snapshots of one incarnation; a new one replaces.
-        if (current && current.incarnation === p.incarnation && current.revision > p.revision) return next;
-        next.context = p as ContextSnapshot;
-      }
-      return next;
+      return withContext(next, p);
     // Live only: said at each pass, ended by its result, `context.compacted` or the end of the turn.
     case "context.compacting":
       next.compaction = next.compaction ?? "running";
@@ -713,13 +727,6 @@ function setText(turn: Turn, stepId: string, text: string): Turn {
   if (text) parts[index] = { type: "text", stepId, text };
   else parts.splice(index, 1);
   return { ...turn, parts };
-}
-
-export function tokens(n: unknown): string {
-  if (typeof n !== "number" || !Number.isFinite(n)) return "?";
-  if (n >= 999_500) return `${Math.round(n / 100_000) / 10}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
 }
 
 /** The permissions still waiting for an answer. */

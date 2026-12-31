@@ -507,7 +507,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             </button>
           )}
           {context && (
-            <span className={`ctx-meter ${level}`} title={said.contextHint(tokens(context.estimate_total), tokens(context.window), tokens(context.input_budget))}>
+            <span className={`ctx-meter ${level}`} title={[said.contextHint(tokens(context.estimate_total), tokens(context.window), tokens(context.input_budget)), said.contextDetail?.(context)].filter(Boolean).join("\n")}>
               {tokens(context.estimate_total)} / {tokens(context.window)} · {context.percent}%
             </span>
           )}

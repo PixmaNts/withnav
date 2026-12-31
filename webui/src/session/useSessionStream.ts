@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { followSession, type StreamSignal } from "../api/sse";
-import type { Envelope } from "../api/types";
+import type { ContextSnapshot, Envelope } from "../api/types";
 import { SessionClientContext, type SessionClient } from "./client";
-import { emptyView, reduceAll, type SessionView } from "./reducer";
+import { emptyView, reduceAll, withContext, withExpired, type SessionView } from "./reducer";
 import { useChatWords } from "./labels";
 
 export type StreamStatus = "idle" | "connecting" | "live" | "reconnecting" | "ended" | "error";
@@ -15,6 +15,9 @@ export interface SessionStream {
   reconnect: () => void;
   /** Drops the view and reads the whole stream again: a restarted server does not go on from our seq. */
   reload: () => void;
+  /** A context snapshot read back: what the live-only events said while not connected. */
+  seeContext: (sessionId: string, snapshot: ContextSnapshot) => void;
+  expire: (requestId: string) => void;
 }
 
 /**
@@ -133,5 +136,9 @@ export function useSessionStream(
     setView(viewRef.current);
     reconnect();
   }, [seed, reconnect]);
-  return { view, status, error, reconnect, reload };
+  const seeContext = useCallback((id: string, context: ContextSnapshot) => {
+    if (sessionRef.current === id) setView((current) => withContext(current, context));
+  }, []);
+  const expire = useCallback((requestId: string) => setView((current) => withExpired(current, requestId)), []);
+  return { view, status, error, reconnect, reload, seeContext, expire };
 }

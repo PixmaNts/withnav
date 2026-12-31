@@ -2753,6 +2753,11 @@ mod tests {
             format!("cd {at} && sed -i s/a/b/ models.json"),
             // The `cd` of a subshell, which the split line does not tell from another.
             format!("cd {at} && (cd /tmp); sed -i s/a/b/ settings.json"),
+            "sed -i s/a/b/ $HOME/../host/models.json".into(),
+            "echo x > \"${HOME}\"/../host/models.json".into(),
+            "cd $HOME/../host && sed -i s/a/b/ models.json".into(),
+            "tee $PWD/../host/models.json".into(),
+            format!("awk '{{print > \"{at}/models.json\"}}' notes"),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::Allow);
             assert!(
@@ -2767,10 +2772,32 @@ mod tests {
             format!("find {at} -name '*.json'"),
             format!("cp {at}/models.json notes"),
             format!("sqlite3 -readonly {at}/engine.db 'SELECT 1'"),
+            format!("sed -n 1p {at}/models.json"),
+            format!("awk '{{print $1}}' {at}/models.json"),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::ApplyRule);
             assert_eq!(run_by(&decision), Some(ApprovedBy::Unflagged), "{line}");
         }
+    }
+
+    #[test]
+    fn a_question_after_a_cd_names_the_file_not_the_script() {
+        let mut f = fixture();
+        let host = f.dir.path().canonicalize().unwrap().join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        f.cx.host = Some(floor::HostFolders {
+            protected: vec![host.clone()],
+            own: f.cx.workspace.clone(),
+        });
+        let line = bash(&format!(
+            "cd {} && sed -i s/a/b/ models.json",
+            host.display()
+        ));
+        let (decision, _) = f.decide_with(GUARDED, &line, 1, FlowAnswer::Allow);
+        let Verdict::AskCaptain { reason, .. } = &decision.verdict else {
+            panic!("{decision:?}");
+        };
+        assert!(reason.starts_with("models.json is "), "{reason}");
     }
 
     #[test]

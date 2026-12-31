@@ -596,5 +596,6 @@ This guards against accidents; it is not a sandbox.
   is matched against the path the call names.
 - Reading through a link that loops, or in a folder that cannot be opened, asks nothing and fails by
   itself; writing there asks.
-- The host's folders are recognised by the paths a line writes, a plain `cd folder` followed: a
-  script or an interpreter that is given no path there changes them unseen.
+- The host's folders are recognised by the paths a line writes, a plain `cd folder` followed and
+  `~`, `$HOME` and `$PWD` read: any other detour (another variable, a glob, a script given no path
+  there) changes them unseen. This is a guard against accidents, not a sandbox.

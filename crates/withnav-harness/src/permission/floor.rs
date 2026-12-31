@@ -339,7 +339,23 @@ fn resolve(path: &str, cx: &FloorContext, follow_last: bool) -> Option<PathBuf> 
     if path.is_empty() || path.contains('\0') {
         return None;
     }
-    let expanded: Option<PathBuf> = None;
+    // For a host that keeps folders, the two spellings of the home and `$PWD` are read too.
+    let expanded = cx.host.as_ref().and_then(|_| {
+        [("$HOME", cx.home.as_ref()), ("${HOME}", cx.home.as_ref())]
+            .into_iter()
+            .chain([
+                ("$PWD", Some(&cx.workspace)),
+                ("${PWD}", Some(&cx.workspace)),
+            ])
+            .find_map(|(name, folder)| {
+                let rest = path.strip_prefix(name)?;
+                let rest = match rest {
+                    "" => "",
+                    _ => rest.strip_prefix('/')?,
+                };
+                Some(folder?.join(rest))
+            })
+    });
     let joined = if let Some(expanded) = expanded {
         expanded
     } else if path == "~" {
@@ -477,6 +493,13 @@ fn only_looks(program: Option<&str>, words: &[String]) -> bool {
         Some("find") => !words
             .iter()
             .any(|word| ACTIONS.split(' ').any(|action| word == action)),
+        // Printing, unless the script writes a file itself.
+        Some("sed") => {
+            words.iter().any(|word| word == "-n") && !words.iter().any(|word| word.contains("w "))
+        }
+        Some("awk") => !words
+            .iter()
+            .any(|word| word.starts_with("-i") || word.contains('>') || word.contains("system")),
         // What its SQL saves to a file is read from the text, as a written file.
         Some("sqlite3") => words.iter().any(|word| word == "-readonly"),
         Some(program) => matches!(
@@ -834,7 +857,8 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
         .chain(writer.iter().flatten().copied())
         .chain(all.iter().flat_map(|word| sql_written_files(word)))
         .collect();
-    for word in written {
+    // Last first: a writer's files follow its script, and the question names one of them.
+    for word in written.into_iter().rev() {
         if not_a_windows_path(word, cx) {
             continue;
         }

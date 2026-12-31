@@ -175,6 +175,8 @@ async fn rules(
                 .iter()
                 .filter(|other| {
                     other.id != item.id
+                        // Every kind of dangerous action is under the one action `danger`.
+                        && (item.action != "danger" || other.pattern == item.pattern)
                         && matching
                             .get(&item.action)
                             .is_some_and(|ids| ids.contains(&other.id))

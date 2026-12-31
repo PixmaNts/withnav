@@ -9088,6 +9088,26 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     let rule = &rules[0];
     assert_eq!(rule["action"], "danger");
     assert_eq!(rule["pattern"], "sensitive_files");
+    // The rule of another kind of action covers nothing of this one.
+    let other = withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "danger",
+            "services",
+            Effect::Allow,
+            withnav_harness::permission::rules::RuleScope::Global,
+            withnav_harness::permission::rules::RuleOrigin::Manual,
+        )
+        .unwrap();
+    let listed = host.rights().await;
+    for item in listed["rules"].as_array().unwrap() {
+        let covered = item["covered_by"].as_array();
+        assert!(covered.is_none_or(Vec::is_empty), "{listed}");
+    }
+    assert_eq!(
+        host.withdraw_rule(other.id).await.status(),
+        StatusCode::NO_CONTENT
+    );
     assert_eq!(rule["scope"], "everyone");
     assert_eq!(rule["personas"], json!(["bosco", "shopper"]));
     assert_eq!(rule["origin"], "always");

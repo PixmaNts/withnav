@@ -71,7 +71,7 @@ Bosco recognises a [risky call](answering.md#what-you-are-asked) by the command 
 
 - The content of a script or of a `python -c` is not read.
 - Replacing the content of a file asks nothing.
-- A variable that names a sensitive file is not recognised. Once deletion is allowed for good, `rm -rf "$folder/"*` runs even if the variable is empty.
+- A variable that names a sensitive file is not recognised. Bosco’s folders are recognised by their path, `~`, `$HOME` and `$PWD` included; any other detour (another variable, a script) goes through: this guards against accidents, it does not confine. Once deletion is allowed for good, `rm -rf "$folder/"*` runs even if the variable is empty.
 - A web address can carry data out.
 - Handing work to an outside agent asks nothing.
 - `git checkout file` goes through if the file is already deleted.

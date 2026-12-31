@@ -289,6 +289,7 @@ pub(super) fn floor_context(actor: &AgentActor) -> FloorContext {
         config_dir: actor.permission_dirs.config.clone(),
         data_dir: actor.permission_dirs.data.clone(),
         home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        host: actor.host.gate.as_ref().and_then(|gate| gate.folders()),
         ..FloorContext::default()
     }
 }
@@ -553,10 +554,11 @@ pub(super) async fn authorize_bound(
         .take()
         .filter(|note| !note.is_empty())
     {
+        // A guarded question says what is at risk, which the flow's note would hide.
         match &mut decision.verdict {
             Verdict::Deny { message, .. } => *message = note,
-            Verdict::AskCaptain { reason, .. } => *reason = note,
-            Verdict::Run { .. } => {}
+            Verdict::AskCaptain { reason, .. } if decision.trace.needs.is_none() => *reason = note,
+            Verdict::AskCaptain { .. } | Verdict::Run { .. } => {}
         }
     }
     // A call that may already have been made is the Captain's to allow, whatever allows it: no

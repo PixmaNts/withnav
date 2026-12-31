@@ -2844,6 +2844,19 @@ async fn a_dangerous_call_the_request_covers_runs_and_another_is_asked() {
             .iter()
             .any(|k| k == "permission.requested");
         assert_eq!(asked, question, "{judge:?}");
+        if question {
+            // The judge's own English note would hide what is at risk from the owner.
+            let events = host.until_turn_end("budget", &id, 0).await;
+            let asked = events
+                .iter()
+                .find(|e| e["kind"] == "permission.requested")
+                .unwrap();
+            let reason = asked["payload"]["reason"].as_str().unwrap();
+            assert!(
+                reason.starts_with("this call is dangerous: deletion"),
+                "{reason}"
+            );
+        }
         host.personas.close().await;
     }
 }

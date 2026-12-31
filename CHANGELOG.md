@@ -59,6 +59,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- nav web, VS Code and Bosco: on a narrow screen, the `/` list no longer writes a command's
+  description over its name.
 - nav web and VS Code: « Bypass off: the session was reopened » is said only when the bypass was on,
   no longer at each reload.
 - **nav, VS Code**: after an update, the server of the previous version is replaced when the window

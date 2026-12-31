@@ -2107,6 +2107,10 @@ a:hover {
   .p-item .group {
     display: none;
   }
+  /* The slash list writes the name first: in the column that shrinks, its description covered it. */
+  .slash .p-item {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
   /* Rows a finger can hit, and the workspace actions always visible (no hover). */
   .sess,
   .new-session {

@@ -444,8 +444,10 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
             error={chat.error}
             onOpenModels={() => setOverlay(overlay === "models" ? null : "models")}
             onToggleAgent={toggleAgent}
-            onSend={chat.send}
+            onSend={screen.send}
             onServerCommand={runServer}
+            busyLine={screen.busyLine}
+            skillRefused={chat.view.skillRefused}
             onClientCommand={clientCommand}
             onStop={() => void chat.stop()}
             onError={chat.setError}

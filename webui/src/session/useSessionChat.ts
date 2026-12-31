@@ -152,6 +152,18 @@ export function useSessionChat(
     }
   }, [sessionId, scope, client, refreshSummary]);
 
+  /** The conversation the draft is for, made now: by its first message, or by what needs one to exist. */
+  const create = useCallback(async () => {
+    const created = await client.create({
+      ...(draft.agent ? { agent: draft.agent } : {}),
+      ...(draft.model ? { model: draft.model } : {}),
+      ...(draft.variant !== undefined ? { variant: draft.variant } : {}),
+    });
+    setDraft({ agent: null, model: null, variant: undefined });
+    onCreated(created.session_id);
+    return created.session_id;
+  }, [client, draft, onCreated]);
+
   const send = useCallback(
     async (content: ContentBlock[], files: File[] = []): Promise<boolean> => {
       if (!scope) return false;
@@ -162,16 +174,8 @@ export function useSessionChat(
         const pictures = files.filter((f) => !documents.includes(f));
         if (pictures.length && !upload) throw new Error(words.composer.imagesRefused);
         let id = sessionId;
-        if (!id) {
-          const created = await client.create({
-            ...(draft.agent ? { agent: draft.agent } : {}),
-            ...(draft.model ? { model: draft.model } : {}),
-            ...(draft.variant !== undefined ? { variant: draft.variant } : {}),
-          });
-          id = created.session_id;
-          setDraft({ agent: null, model: null, variant: undefined });
-          onCreated(id);
-        } else await ensureLive();
+        if (!id) id = await create();
+        else await ensureLive();
         // A retry after a failed send reuses the uploads that succeeded instead of filling the quota.
         // The files go first and one at a time: storing one may ask the owner a question.
         const lines = attachFile ? await uploadImages(id, documents, async (session, file) => ({ attachment_id: await attachFile(session, file) }), 1) : [];
@@ -185,7 +189,7 @@ export function useSessionChat(
       setBusy(false);
       return ok === true;
     },
-    [scope, client, sessionId, draft, withErrors, ensureLive, onCreated, abandoned, qc, words],
+    [scope, client, sessionId, create, withErrors, ensureLive, abandoned, qc, words],
   );
 
   const stop = useCallback(async () => {
@@ -318,6 +322,7 @@ export function useSessionChat(
     withErrors,
     ensureLive,
     refreshSummary,
+    create,
     send,
     stop,
     pickModel,

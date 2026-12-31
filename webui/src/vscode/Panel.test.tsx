@@ -43,6 +43,10 @@ function fakeNav() {
   /** Summary reads still to answer with a 503. */
   const busy = { reads: 0 };
   const refusals: { remove?: string } = {};
+  /** What the catalogues list, and how a server command is answered. */
+  const catalog: { agents: unknown[]; models: unknown[]; command: (id: string, name: string, args: string) => Response | Promise<Response> } = {
+    agents: [], models: [], command: () => json({ operation_id: "op", ok: true }),
+  };
   const conversation = (id: string, said?: string, over: Partial<Session> = {}) => {
     const events = said ? [{ seq: 1, kind: "message.received", payload: { source: "user:http", content: said } }] : [];
     sessions.set(id, { stopped: true, incarnation: "none", events, streams: new Set(), row: {}, ...over });
@@ -90,8 +94,8 @@ function fakeNav() {
         return open.map((e) => ({ session_id: id, workspace: "/work", turn_id: "T", request_id: (e.payload as any).request_id, tool: "bash", summary: "ls" }));
       }) });
     }
-    if (url.pathname === "/v1/models") return json({ models: [], default_agent: "build" });
-    if (url.pathname === "/v1/agents") return json({ agents: [], default_agent: "build" });
+    if (url.pathname === "/v1/models") return json({ models: catalog.models, default_agent: "build" });
+    if (url.pathname === "/v1/agents") return json({ agents: catalog.agents, default_agent: "build" });
     if (url.pathname === "/v1/commands") return json({ commands: [] });
     const session = sessions.get(id!);
     if (!session) return json({ error: "unknown session" }, 404);
@@ -104,6 +108,8 @@ function fakeNav() {
       sessions.delete(id!);
       return new Response(null, { status: 204 });
     }
+    if (rest === "commands") return catalog.command(id!, body.name, body.arguments);
+    if (rest === "permissions") return json({ accepted: true });
     if (rest === "bypass") {
       session.bypass = body.enabled;
       emit(id!, "session.bypass", { enabled: body.enabled, by: "user:http" });
@@ -134,7 +140,7 @@ function fakeNav() {
     if (rest === "context") return json({ error: "no" }, 404);
     return json({ session_id: id, actor_state: session.stopped ? "stopped" : "idle", workspace: "/work", agent: "build", model: "m", incarnation: session.stopped ? null : session.incarnation, current_seq: 0, read_only: !!session.readOnly, bypass: !!session.bypass, bypass_seq: session.events.findLast((e) => e.kind === "session.bypass")?.seq ?? 0, ...session.summary });
   };
-  return { fetch, calls, conversation, emit, kill, sessions, busy, refusals };
+  return { fetch, calls, conversation, emit, kill, sessions, busy, refusals, catalog, json };
 }
 
 let nav: ReturnType<typeof fakeNav>;
@@ -334,9 +340,10 @@ it("does not send the first message of a tab started anew while its conversation
   const release = holdCreations();
   await open();
   await write("first words");
-  // The Send button waits for the message on its way; Enter still takes a command of the screen's own.
+  // The Send button waits for the message on its way; Enter still takes a command of the screen's own:
+  // once to complete it, once to run it.
   type(prompt(), "/new");
-  await act(async () => void prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  for (let i = 0; i < 2; i++) await act(async () => void prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
   await release();
   expect(posts("tabs").at(-1).tabs).toEqual({ sessions: [null], active: 0 });
   expect(sent()).toEqual([]);
@@ -872,4 +879,166 @@ it("links a root file with its line, nests no button, and survives a link nothin
   await open({ sessions: ["A"], active: 0 });
   expect([...shown().querySelectorAll<HTMLButtonElement>(".file-link")].map((link) => link.title)).toEqual(["Open main.py:6", "Open src/a.py:2", "Open a%FF.md"]);
   expect(shown().querySelector("button button")).toBeNull();
+});
+
+const commandsRun = () => nav.calls.filter((c) => c.path.endsWith("/commands") && c.method === "POST").map((c) => `${c.body.name} ${c.body.arguments}`.trim());
+const composerError = () => shown().querySelector(".composer-error")?.textContent ?? null;
+const palette = () => [...page.querySelectorAll('.palette [role="option"]')];
+const press = async (key: string, on: Element = prompt(), more: KeyboardEventInit = {}) => {
+  await act(async () => void on.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })));
+  await settle();
+};
+const agent = (id: string) => ({ id, description: `does ${id}`, mode: "primary", effective: { model: "gw/m-one", variant: null, source: "config" } });
+const model = (name: string, variants: string[] = []) => ({ name, gateway: "gw", provider_group: "gw", upstream_id: name, api: "chat", variants, default_variant: null, context_window: 1000 });
+
+it("keeps a refused command in the composer with its reason: syntax, HTTP error, refusal", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await write("/skill");
+  expect([prompt().value, composerError()]).toEqual(["/skill", expect.stringContaining("/skill")]);
+  nav.catalog.command = () => nav.json({ error: "a tool call is waiting" }, 409);
+  await write("/goal ship it");
+  expect([prompt().value, composerError()]).toEqual(["/goal ship it", expect.stringContaining("a tool call is waiting")]);
+  nav.catalog.command = () => nav.json({ operation_id: "op", ok: false, error: "no such goal" });
+  await write("/goal pause");
+  expect([prompt().value, composerError()]).toEqual(["/goal pause", "no such goal"]);
+  nav.catalog.command = () => nav.json({ operation_id: "op", ok: true });
+  await write("/goal resume");
+  expect([prompt().value, composerError()]).toEqual(["", null]);
+});
+
+it("gives back the text of a skill refused after it was accepted, unless another was written", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  const refuse = async () => {
+    await act(async () => nav.emit("A", "command.result", { operation_id: "op", name: "skill", ok: false, error: "no such skill" }));
+    await settle();
+  };
+  await write("/skill gone do it");
+  expect(prompt().value).toBe("");
+  await refuse();
+  expect(prompt().value).toBe("/skill gone do it");
+  await write("/skill gone again");
+  type(prompt(), "something else");
+  await refuse();
+  expect(prompt().value).toBe("something else");
+});
+
+it("sets the conversation to come before its first message: agent, model, variant and help", async () => {
+  Object.assign(nav.catalog, { agents: [agent("build"), agent("plan")], models: [model("gw/m-one"), model("gw/m-two", ["low", "high"])] });
+  await open();
+  await write("/agent plan");
+  await write("/model gw/m-two");
+  await write("/variant high");
+  expect([prompt().value, composerError()]).toEqual(["", null]);
+  await write("/model gw/nope");
+  expect([prompt().value, composerError()]).toEqual(["/model gw/nope", expect.stringContaining("gw/nope")]);
+  await write("/help");
+  expect(palette().map((o) => o.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("/model")]));
+  await press("Escape", page.querySelector(".palette input")!);
+  await write("go");
+  expect(creations()).toEqual([{ workspace: "/work", editor: true, agent: "plan", model: "gw/m-two", variant: "high" }]);
+});
+
+it("creates the conversation for a bypass asked before the first message, once confirmed", async () => {
+  await open();
+  await write("/bypass on");
+  await answer("Cancel");
+  expect([creations(), prompt().value]).toEqual([[], "/bypass on"]);
+  await click(shield());
+  await answer("Enable bypass");
+  expect(creations()).toEqual([{ workspace: "/work", editor: true }]);
+  expect(bypasses()).toEqual(["NEW true"]);
+  expect(shield()!.getAttribute("aria-label")).toBe("Bypass active");
+});
+
+it("offers the variants the server gives for this conversation, then off and inherit", async () => {
+  nav.conversation("A", "a");
+  nav.catalog.models = [model("m", ["from-catalogue"])];
+  nav.catalog.command = (_id, _name, args) => nav.json({ operation_id: "op", ok: true, data: args ? {} : { variant: null, offered: ["low", "high"] } });
+  await open({ sessions: ["A"], active: 0 });
+  await write("/variant");
+  expect(palette().map((o) => o.querySelector(".lbl")!.textContent)).toEqual(["low", "high", "off", "inherit"]);
+  await click(palette().find((o) => o.textContent!.includes("inherit")));
+  expect(commandsRun()).toEqual(["variant", "variant inherit"]);
+});
+
+it("chooses a variant before the first message without pinning the model or the agent", async () => {
+  Object.assign(nav.catalog, { agents: [agent("build")], models: [model("gw/m-one", ["low"])] });
+  await open();
+  await write("/variant");
+  expect(palette().map((o) => o.querySelector(".lbl")!.textContent)).toEqual(["low", "off", "inherit"]);
+  await click(palette()[0]);
+  await write("go");
+  expect(creations()).toEqual([{ workspace: "/work", editor: true, variant: "low" }]);
+});
+
+it("sends no variant once inherit is chosen", async () => {
+  Object.assign(nav.catalog, { agents: [agent("build")], models: [model("gw/m-one", ["low"])] });
+  await open();
+  await write("/variant off");
+  await write("/variant inherit");
+  await write("go");
+  expect(creations()).toEqual([{ workspace: "/work", editor: true }]);
+});
+
+it("says it is compacting while a message can still be sent, until the result", async () => {
+  nav.conversation("A", "a");
+  let done!: (response: Response) => void;
+  nav.catalog.command = () => new Promise<Response>((resolve) => (done = resolve));
+  await open({ sessions: ["A"], active: 0 });
+  await write("/compact");
+  expect(shown().textContent).toContain("Compacting");
+  await write("meanwhile");
+  expect(texts()).toEqual(["meanwhile"]);
+  await act(async () => done(nav.json({ operation_id: "op", ok: true, data: {} })));
+  await settle();
+  expect(shown().textContent).not.toContain("Compacting");
+});
+
+it("keeps the line of a compaction asked during a turn until its final result, and says a failure", async () => {
+  nav.conversation("A", "a");
+  nav.catalog.command = (id) => {
+    const data = { accepted: true, applies: "after_turn" };
+    nav.emit(id, "command.result", { operation_id: "op", name: "compact", ok: true, data });
+    return nav.json({ operation_id: "op", ok: true, data });
+  };
+  await open({ sessions: ["A"], active: 0 });
+  await write("/compact");
+  expect(shown().textContent).toContain("Compacting");
+  await act(async () => nav.emit("A", "turn.end", { turn_id: "T", outcome: "completed" }));
+  await settle();
+  expect(shown().textContent).toContain("Compacting");
+  await act(async () => nav.emit("A", "command.result", { operation_id: "op", name: "compact", ok: false, error: "nothing to compact" }));
+  await settle();
+  expect(shown().textContent).not.toContain("Compacting");
+  expect(shown().textContent).toContain("nothing to compact");
+});
+
+it("asks before sending while an authorisation waits, and keeps the text when cancelled", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await act(async () => nav.emit("A", "permission.requested", { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", reason: "why", scope: { kind: "command", value: "ls" } }));
+  await settle();
+  await write("and then this");
+  expect(asking()!.textContent).toContain("authorisation");
+  await answer("Cancel");
+  expect([prompt().value, texts()]).toEqual(["and then this", []]);
+  await click(button("Send", shown()) ?? [...shown().querySelectorAll("button")].find((b) => b.textContent!.includes("Send")));
+  await answer("Send anyway");
+  expect([prompt().value, texts()]).toEqual(["", ["and then this"]]);
+});
+
+it("completes a command from the slash list without running it", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  type(prompt(), "/ne");
+  for (const complete of [() => press("Tab"), () => press("Enter"), () => click(shown().querySelector(".slash [role=option]"))]) {
+    type(prompt(), "/ne");
+    await complete();
+    expect(prompt().value).toBe("/new ");
+  }
+  expect(titles()).toEqual(["Title A"]);
+  await press("Enter");
+  expect(titles()).toEqual(["New session"]);
 });

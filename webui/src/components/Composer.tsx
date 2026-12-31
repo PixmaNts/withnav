@@ -52,6 +52,8 @@ export interface ComposerHandle {
   toggleDelegate: () => void;
   /** Adds files to the message as they are, past `prepareFiles`. */
   attach: (files: File[]) => void;
+  /** Puts `text` back into an empty message: a refusal that came after it was taken out. */
+  restore: (text: string) => void;
   /** Takes a file out of whichever draft carries it. */
   detach: (file: File) => void;
 }
@@ -93,6 +95,12 @@ interface Props {
   error: ReactNode;
   /** Shown above the message: why it cannot go, or what to know before sending it. */
   notice?: ReactNode;
+  /** What the conversation is busy with besides a turn, said above the message. */
+  busyLine?: string | null;
+  /** In the `/` list, Tab, Enter and a click complete the command without running it. */
+  completeSlash?: boolean;
+  /** Goes up when a skill accepted before is refused: its line comes back. */
+  skillRefused?: number | null;
   /** Send is held back; `notice` says why. */
   blocked?: boolean;
   /**
@@ -112,7 +120,8 @@ interface Props {
   onOpenModels: () => void;
   onToggleAgent: () => void;
   onSend: (content: import("../api/types").ContentBlock[], files?: File[]) => Promise<boolean>;
-  onServerCommand: (name: string, args: string) => Promise<void>;
+  /** `false`: refused, the line stays. */
+  onServerCommand: (name: string, args: string) => Promise<boolean | void>;
   onClientCommand: (name: ClientCommand, args: string) => void;
   onStop: () => void;
   onError: (message: string | null) => void;
@@ -202,7 +211,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     void props.prepareFiles(incoming, scope).then((ready) => ready.length && latestAdd.current(scope, ready));
   };
 
+  const restore = (value: string) => (store ? store.write(scope, (d) => ({ ...d, text: d.text || value })) : setOwnText((now) => now || value));
+  /** The last line sent with a skill, and the refusals seen by then: a replayed older one gives nothing back. */
+  const sentSkill = useRef<{ line: string; after: number } | null>(null);
+  useEffect(() => {
+    const sent = sentSkill.current;
+    if (!sent || (props.skillRefused ?? -1) <= sent.after) return;
+    sentSkill.current = null;
+    restore(sent.line);
+  }, [props.skillRefused]);
+
   useImperativeHandle(ref, () => ({
+    restore,
     focus: () => area.current?.focus(),
     fill: (value: string) => {
       setText(value);
@@ -264,11 +284,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     // A failure keeps the draft and unlocks the composer: nothing else would ever unlock it.
     try {
       if (routed.type === "server") {
-        await props.onServerCommand(routed.name, routed.arguments);
-        setText("");
+        if ((await props.onServerCommand(routed.name, routed.arguments)) !== false) consume(line);
       } else {
         // An empty text block is dropped, unless it carries the delegation line.
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
+        // Before the answer: a refusal may arrive first.
+        if (routed.content.some((b) => b.type === "skill")) sentSkill.current = { line, after: props.skillRefused ?? -1 };
         if (await props.onSend(content, files)) {
           consume(line);
           change(scope, (now) => now.filter((f) => !files.includes(f)));
@@ -284,7 +305,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
 
   const chooseSlash = (row: CommandInfo) => {
     setSlashDismissed(true);
-    const needsArgs = row.args_hint.startsWith("<");
+    const needsArgs = props.completeSlash || row.args_hint.startsWith("<");
     if (needsArgs) {
       setText(`/${row.name} `);
       return;
@@ -349,6 +370,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           ))}
         </div>
       )}
+      {props.busyLine && <div className="notice" role="status">{props.busyLine}</div>}
       {props.notice}
       <div
         className={`composer${dragging ? " dropping" : ""}`}

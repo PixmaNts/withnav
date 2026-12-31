@@ -195,6 +195,10 @@ export interface SessionView {
   currentTurn: string | null;
   /** A turn parked for the owner: out of steps, or held by the watchdog. */
   pause: { kind: "budget" | "watchdog"; token?: { incarnation: string; hold_id: string } } | null;
+  /** A compaction under way, or asked for when the running turn ends. */
+  compaction: "running" | "deferred" | null;
+  /** The event that last refused a skill the server had accepted: its text is given back. */
+  skillRefused: number | null;
   /** The workspace from `session.start`. */
   workspace: string | null;
   startedAt: string | null;
@@ -223,6 +227,8 @@ export const emptyView = (): SessionView => ({
   lastSeq: null,
   currentTurn: null,
   pause: null,
+  compaction: null,
+  skillRefused: null,
   workspace: null,
   startedAt: null,
   endedAt: null,
@@ -281,6 +287,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       next.endedAt = envelope.occurred_at;
       next.currentTurn = null;
       next.pause = null;
+      next.compaction = null;
       next.items = next.items.map((item) => (item.kind === "turn" && item.status === "running" ? { ...item, status: "interrupted" } : item));
       next.permissions = mapRecord(next.permissions, (perm) => (perm.resolution || perm.kept ? perm : { ...perm, resolution: "cancelled" }));
       next.tools = mapRecord(next.tools, (call) => (call.status === "running" ? { ...call, status: "interrupted" } : call));
@@ -388,6 +395,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     }
     case "turn.end": {
+      if (next.compaction === "running") next.compaction = null;
       const turnId = str(p.turn_id, next.currentTurn ?? "");
       const outcome = str(p.outcome);
       const status: Turn["status"] =
@@ -524,7 +532,12 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         next.context = p as ContextSnapshot;
       }
       return next;
+    // Live only: said at each pass, ended by its result, `context.compacted` or the end of the turn.
+    case "context.compacting":
+      next.compaction = next.compaction ?? "running";
+      return next;
     case "context.compacted":
+      if (next.compaction === "running") next.compaction = null;
       return notice(next, envelope.seq, wordsOf(next).compacted(tokens(p.estimate_before), tokens(p.estimate_after)), "info");
     case "goal.updated":
     case "goal.cleared":
@@ -532,6 +545,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     case "command.result": {
       const name = str(p.name);
+      if (name === "compact") next.compaction = p.ok !== false && p.data?.applies === "after_turn" ? "deferred" : null;
+      if (name === "skill" && p.ok === false) next.skillRefused = envelope.seq;
       // Not commands: a question ignored, and what the watchdog says, as the terminal client shows it.
       if (name === "question") {
         next.items = next.items.map((item) => item.kind === "turn" ? {

@@ -77,6 +77,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
     newSession: onNew,
     openModels: () => setOverlay("models"),
     openPalette: setOverlay,
+    confirms: confirmed,
   });
 
   useEffect(() => {
@@ -131,21 +132,9 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
     setOverlay(null);
     requestAnimationFrame(() => composer.current?.focus());
   };
-  // The first bypass of a run is confirmed, wherever it is asked from: shield, palette or `/bypass on`.
-  const run = `${session}:${incarnation}`;
-  const [asking, setAsking] = useState<string | null>(null);
-  const setBypass = (enabled: boolean) => {
-    if (chat.bypassReason) chat.setError(chat.bypassReason);
-    else if (enabled && !confirmed.has(run)) setAsking(run);
-    else void chat.setBypass(enabled);
-  };
-  const runServer = async (name: string, args: string) => {
-    if (name === "bypass" && args.trim() === "on") setBypass(true);
-    else await screen.runServer(name, args);
-  };
   useEffect(() => {
     if (!shown) return;
-    const onMessage = ({ data }: MessageEvent) => data?.type === "toggleBypass" && !data.opening && setBypass(!chat.bypass);
+    const onMessage = ({ data }: MessageEvent) => data?.type === "toggleBypass" && !data.opening && void screen.setBypass(!chat.bypass);
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   });
@@ -154,9 +143,12 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
   useEffect(() => {
     if (!bypassAsked || taking) return;
     onBypassAsked();
-    setBypass(!chat.bypass);
+    void screen.setBypass(!chat.bypass);
   }, [bypassAsked, taking]);
   const connection = screen.connection ?? commands.error?.message;
+  const asked = screen.confirmation;
+  /** Before the first message the shield creates the conversation; afterwards it may be unavailable. */
+  const shieldOff = session ? chat.bypassReason : undefined;
 
   return (
     <SessionClientContext.Provider value={chat.client}>
@@ -168,8 +160,8 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
             {shown && aside && createPortal(
               <>
                 <PermissionBadges yolo={chat.summary?.yolo} unavailable={chat.summary?.permissions_unavailable} />
-                <button type="button" className="icon-btn vsc-shield" aria-pressed={chat.bypass} aria-label={chat.bypass ? "Bypass active" : "Safe mode"} disabled={!!chat.bypassReason}
-                  title={chat.bypassReason ?? (chat.bypass ? "Bypass active: ordinary permission prompts are answered for you; protected requests still ask." : "Safe mode: every gated call is reviewed and may ask you.")} onClick={() => setBypass(!chat.bypass)}>
+                <button type="button" className="icon-btn vsc-shield" aria-pressed={chat.bypass} aria-label={chat.bypass ? "Bypass active" : "Safe mode"} disabled={!!shieldOff}
+                  title={shieldOff ?? (chat.bypass ? "Bypass active: ordinary permission prompts are answered for you; protected requests still ask." : "Safe mode: every gated call is reviewed and may ask you.")} onClick={() => void screen.setBypass(!chat.bypass)}>
                   {chat.bypass ? <ShieldSlash size={15} aria-hidden /> : <ShieldCheck size={15} aria-hidden />}
                 </button>
               </>,
@@ -213,8 +205,11 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
                     <span>{readEditorContext(editor).context}</span>
                   </label>
                 )}
-                onSend={(content, files) => chat.send(attach && editor ? withLines(content, [editor]) : content, files)}
-                onServerCommand={runServer}
+                onSend={(content, files) => screen.send(attach && editor ? withLines(content, [editor]) : content, files)}
+                onServerCommand={screen.runServer}
+                busyLine={screen.busyLine}
+                completeSlash
+                skillRefused={chat.view.skillRefused}
                 onClientCommand={screen.clientCommand}
                 onStop={() => void chat.stop()}
                 onError={chat.refuse}
@@ -222,16 +217,9 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
               {overlay === "models" && <ModelPicker chat={chat} onClose={close} onSwitchAgent={(id) => void chat.switchAgent(id)} />}
             </main>
             {overlay && typeof overlay === "object" && <CommandPalette root={overlay} onClose={close} />}
-            {asking === run && (
-              <ConfirmDialog title="Enable bypass" icon={<ShieldSlash size={16} aria-hidden />} danger busy={false} error={null} confirmLabel="Enable bypass"
-                onDismiss={() => setAsking(null)}
-                onConfirm={() => {
-                  confirmed.add(run);
-                  close();
-                  setAsking(null);
-                  void chat.setBypass(true);
-                }}>
-                <p className="confirm-lead">Bypass ordinary permission prompts; protected requests still ask</p>
+            {asked && (
+              <ConfirmDialog title={asked.title} icon={<ShieldSlash size={16} aria-hidden />} danger busy={false} error={null} confirmLabel={asked.label} onDismiss={asked.cancel} onConfirm={asked.confirm}>
+                <p className="confirm-lead">{asked.lead}</p>
               </ConfirmDialog>
             )}
           </div>

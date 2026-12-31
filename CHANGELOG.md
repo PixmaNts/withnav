@@ -8,6 +8,11 @@ requests land in `develop`.
 
 ### Changed
 
+- **nav web and VS Code**: a refused command keeps its text in the composer with the reason. `/agent`,
+  `/model`, `/variant` and `/help` work before the first message, `/variant` alone offers the variants
+  in a list, and a message can be written while `/compact` runs. In VS Code, `/bypass on` creates the
+  conversation, sending past a waiting authorisation asks first, and the `/` list completes a command
+  without running it.
 - **nav, VS Code**: a path written in a conversation opens the file at its line. A turn shows how long
   it took, a `diff` block is coloured, a `mermaid` block is named, and code blocks have « Copy »; nav
   web has the same three last ones. `withnav.chat.fontSize`, the palette commands on a closed panel,

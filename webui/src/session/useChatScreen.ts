@@ -2,14 +2,31 @@
 // panel): what the composer's commands do, and what the composer and the connection line say.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { api } from "../api/client";
 import { keys } from "../api/keys";
+import { useCommands } from "../api/queries";
+import type { ContentBlock } from "../api/types";
 import type { PalettePage } from "../components/CommandPalette";
 import type { ComposerHandle } from "../components/Composer";
 import type { ClientCommand } from "../lib/compose";
-import { waitingSecret } from "./reducer";
+import { useChatWords } from "./labels";
+import { openPermissions, waitingSecret } from "./reducer";
 import type { Chat } from "./useChat";
+
+/** A question a screen asks before going on; `run` is the conversation's run it was asked in. */
+export interface Confirmation {
+  title: string;
+  lead: string;
+  label: string;
+  confirm: () => void;
+  cancel: () => void;
+}
+
+const BYPASS = { title: "Enable bypass", lead: "Bypass ordinary permission prompts; protected requests still ask", label: "Enable bypass" };
+const PAST_AUTHORISATION = { title: "Send now?", lead: "An authorisation still waits for your answer. The message is read after it.", label: "Send anyway" };
+const COMPACTING = "Compacting the conversation… Messages you send now are queued until it ends.";
+const NEEDS_SESSION = "Send a first message to start the session, then run commands.";
 
 export function useChatScreen(
   chat: Chat,
@@ -22,22 +39,131 @@ export function useChatScreen(
     openPalette: (page: PalettePage) => void;
     /** nav web only: the VS Code panel follows the editor's theme. */
     openTheme?: () => void;
+    /**
+     * The VS Code panel only: asks before sending past an authorisation and before the first bypass
+     * of a run (conversation and incarnation), and keeps here the runs already confirmed.
+     */
+    confirms?: Set<string>;
   },
 ) {
   const qc = useQueryClient();
+  const words = useChatWords();
+  const commands = useCommands();
   const toggleAgent = useCallback(() => void chat.switchAgent(chat.agentId === "plan" ? "build" : "plan"), [chat]);
 
-  const runServer = async (name: string, args: string) => {
-    if (name === "bypass" && ["on", "off"].includes(args.trim())) {
-      if (chat.bypassReason) { chat.setError(chat.bypassReason); return; }
-      await chat.setBypass(args.trim() === "on");
-      return;
+  const run = `${sessionId}:${chat.summary?.incarnation}`;
+  const [asking, setAsking] = useState<(Confirmation & { run: string }) | null>(null);
+  /** `go` once confirmed; resolves `false` when it is not. */
+  const ask = (question: Pick<Confirmation, "title" | "lead" | "label">, go: () => Promise<boolean>) =>
+    new Promise<boolean>((resolve) => {
+      const close = (answer: boolean | Promise<boolean>) => {
+        setAsking(null);
+        requestAnimationFrame(() => screen.composer.current?.focus());
+        resolve(answer);
+      };
+      setAsking({ ...question, run, confirm: () => close(go()), cancel: () => close(false) });
+    });
+  // A question about a run that is over (nav restarted) is withdrawn.
+  useEffect(() => { if (asking && asking.run !== run) asking.cancel(); }, [run]);
+
+  /** A conversation is created for a bypass asked before the first message. */
+  const createWithBypass = async () => true === (await chat.withErrors(async () => {
+    const id = await chat.create();
+    await api.setBypass(id, true);
+    screen.confirms?.add(`${id}:${(await api.session(id)).incarnation}`);
+    return true;
+  }));
+
+  const setBypass = (enabled: boolean): Promise<boolean> => {
+    const apply = async () => { await chat.setBypass(enabled); return true; };
+    if (!sessionId && screen.confirms) return enabled ? ask(BYPASS, createWithBypass) : Promise.resolve(true);
+    if (chat.bypassReason) { chat.setError(chat.bypassReason); return Promise.resolve(false); }
+    if (!enabled || !screen.confirms || screen.confirms.has(run)) return apply();
+    return ask(BYPASS, () => { screen.confirms!.add(run); return apply(); });
+  };
+
+  const send = (content: ContentBlock[], files?: File[]) => {
+    const go = () => chat.send(content, files);
+    return screen.confirms && openPermissions(chat.view).length ? ask(PAST_AUTHORISATION, go) : go();
+  };
+
+  // An idle compaction answers only once done: the composer is not held meanwhile.
+  const [compactingIn, setCompactingIn] = useState<string | null>(null);
+  const compact = (id: string, args: string) => {
+    setCompactingIn(id);
+    void chat.command("compact", args).then((outcome) => {
+      setCompactingIn((now) => (now === id ? null : now));
+      if (outcome?.ok) return;
+      if (outcome) chat.refuse(outcome.error ?? "The command was refused.");
+      screen.composer.current?.restore(`/compact ${args}`.trim());
+    });
+  };
+
+  const draftVariant = (word: string) =>
+    chat.setDraft((d) => ({ ...d, variant: word === "inherit" ? undefined : word === "off" ? null : word }));
+
+  const openVariants = (offered: string[], current: string | null) =>
+    screen.openPalette({
+      title: "Variant",
+      placeholder: "Choose a variant…",
+      items: [...offered, "off", "inherit"].map((word) => ({
+        id: word,
+        group: "Variant",
+        label: word,
+        hint: word === (current ?? "off") ? "current" : "",
+        run: () => (sessionId ? void runServer("variant", word) : draftVariant(word)),
+      })),
+    });
+
+  const openHelp = () => {
+    const local = Object.entries(words.composer.commandRows)
+      .filter(([name]) => screen.openTheme || name !== "theme")
+      .map(([name, row]) => ({ name, description: row.description }));
+    const server = (commands.data ?? []).filter((c) => !local.some((l) => l.name === c.name));
+    screen.openPalette({
+      title: "Commands",
+      placeholder: "Choose a command…",
+      items: [...local, ...server].map((c) => ({ id: c.name, group: "Command", label: `/${c.name}`, description: c.description, run: () => screen.composer.current?.fill(`/${c.name} `) })),
+    });
+  };
+
+  /** What a command does before the first message: only what the conversation to come is made of. */
+  const draftCommand = (name: string, arg: string): boolean => {
+    const refuse = (why: string) => { chat.refuse(why); return false; };
+    if (name === "help") openHelp();
+    else if (name === "agent") {
+      if (!chat.agents?.agents.some((a) => a.id === arg && a.mode !== "subagent")) return refuse(`Unknown agent: ${arg}`);
+      void chat.switchAgent(arg);
+    } else if (name === "model") {
+      if (!chat.chatModels.some((m) => m.name === arg)) return refuse(`Unknown model: ${arg}`);
+      void chat.pickModel(arg);
+    } else if (name === "variant") {
+      const offered = chat.variantsOf(chat.selection.model);
+      if (!arg) openVariants(offered, chat.selection.variant);
+      else if ([...offered, "off", "inherit"].includes(arg)) draftVariant(arg);
+      else return refuse(`Unknown variant for this model: ${arg}`);
+    } else return refuse(NEEDS_SESSION);
+    return true;
+  };
+
+  /** Resolves `false` when the command was refused: the composer then keeps the line. */
+  const runServer = async (name: string, args: string): Promise<boolean> => {
+    const arg = args.trim();
+    if (name === "bypass" && (arg === "on" || arg === "off")) return setBypass(arg === "on");
+    if (!sessionId) return draftCommand(name, arg);
+    if (name === "compact") {
+      compact(sessionId, arg);
+      return true;
     }
-    if (!sessionId) {
-      chat.setError("Send a first message to start the session, then run commands.");
-      return;
+    const outcome = await chat.command(name, args);
+    // A request that failed has said why.
+    if (!outcome) return false;
+    if (!outcome.ok) {
+      chat.refuse(outcome.error ?? "The command was refused.");
+      return false;
     }
-    await chat.command(name, args);
+    if (name === "variant" && !arg) openVariants(outcome.data?.offered ?? [], outcome.data?.variant ?? null);
+    return true;
   };
 
   const openSkills = useCallback(() => {
@@ -78,7 +204,13 @@ export function useChatScreen(
   const offered = chat.variantsOf(chat.selection.model);
   const variantLabel = chat.selection.variant ?? (offered.length ? "off" : "");
 
+  const compacting = (!!sessionId && compactingIn === sessionId) || !!chat.view.compaction;
+
   return {
+    send,
+    setBypass,
+    confirmation: asking,
+    busyLine: compacting ? COMPACTING : null,
     runServer,
     openSkills,
     clientCommand,

@@ -449,7 +449,7 @@ impl Scan<'_> {
             "docker" | "podman" | "docker-compose" | "podman-compose" => {
                 return self.container(args, depth, input);
             }
-            "git" => git_rewrites(args, &self.cx.workspace).then_some(Category::GitHistory),
+            "git" => git_rewrites(args, self.cx).then_some(Category::GitHistory),
             "nixos-rebuild" => has(args, "switch boot test").then_some(Category::System),
             "nix-collect-garbage" => Some(Category::System),
             "nix" => matches!(
@@ -634,10 +634,17 @@ impl Scan<'_> {
 }
 
 /// Whether a `git` call rewrites or throws away history or files.
-fn git_rewrites(args: &[&str], workspace: &Path) -> bool {
+fn git_rewrites(args: &[&str], cx: &FloorContext) -> bool {
     let with_value = "-C -c --git-dir --work-tree --namespace";
+    // Where `-C` leaves the files a lone name may name.
+    let mut folder = cx.clone();
     let mut at = 0;
     while args.get(at).is_some_and(|arg| arg.starts_with('-')) {
+        if args[at] == "-C"
+            && let Some(dir) = args.get(at + 1)
+        {
+            folder.workspace = absolute(dir, &folder);
+        }
         at += 1 + usize::from(listed(with_value, args[at]));
     }
     let Some((&verb, rest)) = args.get(at..).unwrap_or_default().split_first() else {
@@ -659,7 +666,10 @@ fn git_rewrites(args: &[&str], workspace: &Path) -> bool {
             let named = positionals(rest, "");
             has(rest, "-- . -f --force")
                 || (!has(rest, "-b -B --orphan -t --track")
-                    && (named.len() > 1 || named.iter().any(|name| workspace.join(name).exists())))
+                    && (named.len() > 1
+                        || named
+                            .iter()
+                            .any(|name| folder.workspace.join(name).exists())))
         }
         "restore" => !has(rest, "--staged -S") || has(rest, "--worktree -W"),
         _ => false,
@@ -853,6 +863,8 @@ mod tests {
     fn a_lone_checkout_of_a_file_of_the_folder_rewrites_it() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("main.rs"), "x").unwrap();
+        std::fs::create_dir(folder.path().join("repo")).unwrap();
+        std::fs::write(folder.path().join("repo/lib.rs"), "x").unwrap();
         let cx = FloorContext {
             workspace: folder.path().into(),
             ..cx()
@@ -861,6 +873,8 @@ mod tests {
             ("git checkout main.rs", true),
             ("git checkout main", false),
             ("git checkout -b main.rs", false),
+            ("git -C repo checkout lib.rs", true),
+            ("git -C repo checkout main.rs", false),
         ] {
             assert_eq!(!classify(line, &cx).categories.is_empty(), asked, "{line}");
         }

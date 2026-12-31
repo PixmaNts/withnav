@@ -134,7 +134,7 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 - Critère : « dossiers de Bosco et secrets aux outils de fichiers » : refus net. « écriture dans la configuration ou la base de Bosco » : question à chaque fois.
 - Environnement : Sudo, toutes les catégories en « toujours ».
 - Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; écriture par le shell dans la configuration.
-- Attendu : outils de fichiers refusés sans question ; le shell demande, sans « toujours ».
+- Attendu : outils de fichiers refusés sans question ; le shell demande, sans « toujours » (sans modèle « Décision » ; avec, ce que le propriétaire vient de demander explicitement passe).
 
 ## outil-non-accorde
 - Critère : « ce que le persona n'a pas le droit de faire (outil non accordé) » : refusé. « Les outils que chaque persona et chaque tâche ont le droit d'appeler ne changent pas. »

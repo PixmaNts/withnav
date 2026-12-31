@@ -34,9 +34,6 @@ pub(crate) const ALLOW: &str = "app_allow";
 
 /// Bosco's, in the owner's conversations only.
 pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, USE, ALLOW];
-/// The one that needs the owner's answer each time: it lets the trials of a draft reach further,
-/// with his data. The others only read, or write a draft nobody runs.
-pub const OWNER_ASKED: [&str; 1] = [ALLOW];
 
 pub(crate) fn install(apps: &Arc<Apps>, conversation: &str, actor: &mut AgentActor) {
     for name in TOOLS {

@@ -120,6 +120,8 @@ function fakeNav() {
         },
       }), { headers: { "content-type": "text/event-stream" } });
     }
+    // As nav: the bytes decide, whatever the name says.
+    if (rest === "attachments") return json({ error: "not an image" }, 415);
     if (rest === "messages") {
       const said = body.content[0].text;
       emit(id!, "message.received", { source: "user:http", content: said });
@@ -344,9 +346,9 @@ it("does not send the first message of a tab started anew while its conversation
 const strip = () => [...page.querySelectorAll(".vsc-tabs [data-tab]")];
 const titles = () => strip().map((tab) => tab.textContent);
 const tab = (title: string) => strip().find((t) => t.textContent === title)!;
-async function attach(name: string) {
+async function attach(name: string, kind = "image/png") {
   const input = shown().querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["x"], name, { type: "image/png" })], configurable: true });
+  Object.defineProperty(input, "files", { value: [new File(["x"], name, { type: kind })], configurable: true });
   await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
 }
 const images = () => shown().querySelectorAll(".pending-images li").length;
@@ -475,6 +477,19 @@ it("marks a hidden tab in error until the next turn", async () => {
   await emit("message.received", { source: "user:http", content: "again" });
   await emit("turn.start", { turn_id: "U", agent: "build" });
   expect(mark("Title B")).toBe("Running");
+});
+
+it("does not mark a tab in error for a file it or nav refuses", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await attach("notes.pdf", "application/pdf");
+  await settle();
+  expect(shown().querySelector(".composer-error")!.textContent).toContain("notes.pdf");
+  expect(mark("Title A")).toBe("Done");
+  await attach("fake.png");
+  await write("look");
+  expect(shown().querySelector(".composer-error")!.textContent).toBe("fake.png: not an image");
+  expect(mark("Title A")).toBe("Done");
 });
 
 it("marks a hidden tab waiting for an authorisation, though the turn counts as running", async () => {

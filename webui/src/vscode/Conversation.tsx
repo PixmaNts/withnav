@@ -117,7 +117,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
     return () => { left = true; };
   }, [session, restarts]);
 
-  const failed = !!chat.error || chat.stream.status === "error";
+  const failed = (!!chat.error && !chat.refused) || chat.stream.status === "error";
   const status = session || chat.busy || failed ? statusOf(chat.view, { busy: chat.busy, failed }) : null;
   useEffect(() => onStatus(status), [status]);
 
@@ -217,7 +217,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
                 onServerCommand={runServer}
                 onClientCommand={screen.clientCommand}
                 onStop={() => void chat.stop()}
-                onError={chat.setError}
+                onError={chat.refuse}
               />
               {overlay === "models" && <ModelPicker chat={chat} onClose={close} onSwitchAgent={(id) => void chat.switchAgent(id)} />}
             </main>

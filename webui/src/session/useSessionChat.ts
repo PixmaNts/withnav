@@ -38,9 +38,12 @@ export function withLines(content: ContentBlock[], lines: string[]): ContentBloc
   return content.map((block, i) => (i === at && block.type === "text" ? { ...block, text: `${block.text}\n\n${joined}` } : block));
 }
 
-/** A refused upload says nothing of which image it was: name it. */
-const named = (file: File) => (error: unknown): never => {
-  if (error instanceof HttpError) error.message = `${file.name || "image"}: ${error.message}`;
+/** A refused upload says nothing of which image it was: name it, and tell `refused` when the image is why. */
+const named = (file: File, refused: (message: string) => void) => (error: unknown): never => {
+  if (error instanceof HttpError) {
+    error.message = `${file.name || "image"}: ${error.message}`;
+    if (error.status >= 400 && error.status < 500) refused(error.message);
+  }
   throw error;
 };
 
@@ -78,6 +81,12 @@ export function useSessionChat(
   const [draft, setDraft] = useState<Draft>({ agent: null, model: null, variant: undefined });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The last error that was about what had been written or attached, not about the conversation. */
+  const [refused, setRefused] = useState<string | null>(null);
+  const refuse = useCallback((message: string | null) => {
+    setRefused(message);
+    setError(message);
+  }, []);
 
   const defaultAgent = agents.data?.default_agent ?? models.data?.default_agent ?? "build";
   const contextQuery = useContextQuery(client, sessionId, !!summary.data && !stopped && stream.view.context === null);
@@ -166,7 +175,7 @@ export function useSessionChat(
         // A retry after a failed send reuses the uploads that succeeded instead of filling the quota.
         // The files go first and one at a time: storing one may ask the owner a question.
         const lines = attachFile ? await uploadImages(id, documents, async (session, file) => ({ attachment_id: await attachFile(session, file) }), 1) : [];
-        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, (session, file) => upload(session, file).catch(named(file)))).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
+        const images: ContentBlock[] = upload ? (await uploadImages(id, pictures, (session, file) => upload(session, file).catch(named(file, setRefused)))).map((attachmentId) => ({ type: "image", attachment_id: attachmentId })) : [];
         // Given up while its first message created the conversation: nothing is said in it.
         if (!sessionId && abandoned?.()) return false;
         await client.send(id, [...withLines(content, lines), ...images]);
@@ -304,6 +313,8 @@ export function useSessionChat(
     busy,
     error,
     setError,
+    refuse,
+    refused: !!error && error === refused,
     withErrors,
     ensureLive,
     refreshSummary,

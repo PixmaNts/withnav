@@ -26,10 +26,10 @@ requests land in `develop`.
   hand what is never run.
 - **Bosco**: work handed to an outside agent starts without a question unless a rule asks for it.
 - **Bosco**: a workflow's step and a kept answer read without an « allow » rule, as a conversation
-  does: a file in or outside the persona's folder, any public web page (one computed from data
-  included) and a tool its server declares read-only. Credentials and written « ask » or « deny »
-  rules still stop them, and an address of your network still needs a rule naming it. Workflows you
-  already approved read as far.
+  does: a file in or outside the persona's folder, a tool its server declares read-only, the public
+  sites written in the workflow and, for a kept answer, the page it was drawn from. Credentials and
+  written « ask » or « deny » rules still stop them. An address a step computes from data, and one of
+  your network, still need a rule.
 
 ## [0.17.0] - 2026-12-31
 

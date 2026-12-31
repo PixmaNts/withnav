@@ -1,8 +1,7 @@
 //! What an answer may give a display, and what can be read again without the owner. Both take the
 //! closed list of Bosco's own reads and the outside tools whose server declares them read-only;
 //! anything else may act: a workflow that would run again, a message that would leave twice. A
-//! written rule that asks or denies stops a read made again alone; a web page, or a file outside
-//! the persona's folder, also needs a written rule that allows it.
+//! written rule that asks or denies stops a read made again alone; nothing else needs a rule.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -246,6 +245,11 @@ async fn outside(
 }
 
 fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
+    // The address is the one a conversation already read: reading it again needs no rule.
+    let site = call.args["url"]
+        .as_str()
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .map(|url| url.origin().ascii_serialization());
     ToolRequest {
         step: None,
         persona: persona.id().to_owned(),
@@ -254,7 +258,7 @@ fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
         arguments: call.args.as_object().cloned().unwrap_or_default(),
         only_reads: true,
         requester: REQUESTER.to_owned(),
-        sites: Default::default(),
+        sites: site.into_iter().collect(),
         timeout: TIMEOUT,
     }
 }

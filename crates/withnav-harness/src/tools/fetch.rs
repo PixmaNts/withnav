@@ -306,6 +306,7 @@ async fn judged_client(guarded: &Guarded, url: &Url) -> Result<Client, Box<ToolR
     };
     let names_host = match guarded.guard.check(asked.as_str()).await {
         FetchVerdict::Allowed { names_host } => names_host,
+        FetchVerdict::NeedsRule => return Err(needs_rule("no written rule allows this address")),
         FetchVerdict::Refused(reason) => return Err(refused(reason)),
         FetchVerdict::Unavailable(reason) => {
             return Err(Box::new(fail("rules_unavailable", reason)));
@@ -1691,12 +1692,11 @@ mod tests {
                 .allowed
                 .iter()
                 .find(|(prefix, _)| url.starts_with(prefix))
-                .map_or(
-                    FetchVerdict::Refused("not allowed".into()),
-                    |(_, names_host)| FetchVerdict::Allowed {
+                .map_or(FetchVerdict::NeedsRule, |(_, names_host)| {
+                    FetchVerdict::Allowed {
                         names_host: *names_host,
-                    },
-                );
+                    }
+                });
             Box::pin(std::future::ready(verdict))
         }
     }
@@ -1815,6 +1815,7 @@ mod tests {
         let (tool, guard, lookups) = guarded(&[(&allowed, true)], |_| &["127.0.0.1"]);
         let refused = run(&tool, &format!("{base}/ok/out")).await;
         assert_eq!(code(&refused), "destination_refused", "{refused:?}");
+        assert_eq!(refused.metadata["needed_rule"], format!("{base}/*"));
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         assert_eq!(run(&tool, &format!("{base}/ok/in")).await.output, "fin");
         assert_eq!(

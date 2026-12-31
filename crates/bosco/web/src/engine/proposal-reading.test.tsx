@@ -58,7 +58,7 @@ describe("an approval proposal", () => {
     ], { rights_delta: { added: ["mcp:banque/transactions", "native:fetch"], removed: [] } }))
     expect(mayDo()).toEqual([
       "Appelle l’outil transactions du serveur banque, au nom de Shopper. S’il ne fait pas que lire, une règle écrite doit l’autoriser.",
-      "Lit des pages web, y compris à une adresse calculée à partir d’une donnée.",
+      "Lit des pages web, sur les seuls sites écrits dans sa définition.",
       "Fait travailler Shopper avec les outils bash, read : 3 tours au plus, 64 jetons de réponse, 15 s. Avec bash, il peut agir à l’extérieur.",
       "Pose une question à un modèle (vendor/m).",
       "Fait un calcul, sans fichier ni réseau.",

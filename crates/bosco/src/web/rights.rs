@@ -67,8 +67,8 @@ fn reach(host: &HostCore, scope: &RuleScope) -> (&'static str, Option<String>, V
 }
 
 /// The action a workflow tool right is called under, when a written rule may be what lets it run:
-/// an MCP tool, or the native `fetch`, which needs one for an address that is not public. The
-/// other native tools only read, with no rule.
+/// an MCP tool, or the native `fetch`, which needs one for an address the definition does not
+/// write or that is not public. The other native tools only read, with no rule.
 fn called_action(right: &WorkflowRightItem) -> Option<String> {
     if right.kind != WorkflowRightKind::Tool {
         return None;

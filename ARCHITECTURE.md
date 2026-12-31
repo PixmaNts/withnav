@@ -1173,9 +1173,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `web/rights.rs` shows both.
 
 - A workflow's `tool` step reaches MCP servers and the granted native tools through
-  `persona_tools.rs`. A read needs no rule (a file anywhere but a credential, a public page, an MCP
-  tool declared read-only); an MCP call that may act runs on a written `allow` rule only, since nobody
-  is there to answer. A `fetch`
+  `persona_tools.rs`. A read needs no rule (a file anywhere but a credential, an MCP tool declared
+  read-only, a public page of a site the accepted definition writes); an MCP call that may act, and a
+  `fetch` of any other address, run on a written `allow` rule only, since nobody is there to answer.
+  A `fetch` listed in an `agent` step needs no rule for a public address. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
   host. Text that came from outside keeps its mark through `bosco-core`'s

@@ -32,7 +32,7 @@ Bosco n’a pas ce droit au départ. Dans « Personas », ouvrez Bosco, puis d
 
 La proposition le dit avant votre clic.
 
-- **Lire des pages web et des fichiers**, dans le dossier du persona ou en dehors, comme dans une conversation : aucune règle à écrire. Un fichier secret, et ce qu’une de vos règles refuse ou demande, n’est pas lu. Une page peut avoir une adresse calculée à partir d’une donnée. Une adresse de votre réseau ou de cette machine demande encore une règle qui nomme cet hôte.
+- **Lire des fichiers**, dans le dossier du persona ou en dehors, et **les sites publics écrits dans le workflow**, comme la page météo de votre ville : aucune règle à écrire. Un fichier secret, et ce qu’une de vos règles refuse ou demande, n’est pas lu. Un autre site, un site calculé à partir d’une donnée (l’adresse tirée d’un mail, par exemple) ou une adresse de votre réseau demande une règle.
 - **Vous écrire sur Telegram**, seulement si elle l’annonce. Sinon ses questions attendent dans « Aujourd’hui ».
 - **Appeler un outil** d’un serveur MCP. Un outil que son serveur déclare en lecture seule passe, sauf si une de vos règles le refuse ou le demande. Un autre demande aussi une règle : autorisez d’abord cet outil avec « Toujours autoriser » dans une conversation. Sans règle, l’étape échoue et dit pourquoi.
 - **Faire travailler un persona**, avec les outils listés.

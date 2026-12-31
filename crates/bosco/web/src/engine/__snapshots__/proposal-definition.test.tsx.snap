@@ -677,7 +677,7 @@ exports[`a change proposal, for every kind of definition > step native text 1`] 
   "[rightsAdded=true]",
   "Ajoute : l’outil natif fetch",
   "Ce qu’il peut faire",
-  "- Lit des pages web, y compris à une adresse calculée à partir d’une donnée.",
+  "- Lit des pages web, sur les seuls sites écrits dans sa définition.",
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",

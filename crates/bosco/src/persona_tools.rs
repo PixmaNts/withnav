@@ -17,8 +17,9 @@
 //! called without a session: the persona's definition and grants must hold it now, its host gate
 //! judges the call, and the harness decides it as it does every call made outside a conversation
 //! ([`withnav_harness::session::Service::may_call_alone`]). It only reads, so it needs no written
-//! rule, inside the persona's folder, outside it or on the web; a credential and a written `ask`
-//! or `deny` stop it. Its answer is always text.
+//! rule, inside the persona's folder or outside it, nor on the sites the approved definition
+//! writes; a `fetch` of any other address needs one. A credential and a written `ask` or `deny`
+//! stop it. Its answer is always text.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -41,7 +42,7 @@ use withnav_harness::error::ToolError;
 use withnav_harness::mcp::{DirectOutcome, DirectText};
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::permission::rules::{Rule, names_host};
-use withnav_harness::session::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal};
+use withnav_harness::session::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal, Withheld};
 use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict};
 use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult, ToolStatus};
 
@@ -212,9 +213,12 @@ async fn ruled(
     requester: &str,
     (tool, args, target): (&str, &Value, Option<&Path>),
     consent: Consent,
-) -> Result<Option<Rule>, UnattendedRefusal> {
+) -> Result<Option<Rule>, Withheld> {
     let (Some(service), Some(root)) = (core.service(persona), core.root(persona)) else {
-        return Err(UnattendedRefusal::RulesUnavailable);
+        return Err(Withheld {
+            refusal: UnattendedRefusal::RulesUnavailable,
+            unruled: false,
+        });
     };
     let call = AloneCall {
         workspace: &root,
@@ -232,10 +236,22 @@ struct FetchRules {
     core: Arc<HostCore>,
     persona: Persona,
     requester: String,
-    /// The sites the approved definition shows, for a tool step or a display, whose persona
-    /// must still hold `fetch` and whose redirects are followed between them; `None` for an
-    /// agent step.
+    /// The sites read with no rule, for a tool step (those the approved definition shows) or a
+    /// kept answer (that of the address it read), whose persona must still hold `fetch`; `None`
+    /// for an agent step, whose approved version is the grant of any public address.
     sites: Option<BTreeSet<String>>,
+}
+
+impl FetchRules {
+    /// An address computed outside those sites needs a written rule: a workflow with nobody
+    /// watching does not go where a mail told it to.
+    fn consent(&self, url: &str) -> Consent {
+        match &self.sites {
+            None => Consent::Read,
+            Some(sites) if url.parse().is_ok_and(|url| on_sites(sites, &url)) => Consent::Read,
+            Some(_) => Consent::Written,
+        }
+    }
 }
 
 impl FetchGuard for FetchRules {
@@ -259,7 +275,7 @@ impl FetchGuard for FetchRules {
                 &self.persona,
                 &self.requester,
                 call,
-                Consent::Read,
+                self.consent(url),
             )
             .await
             {
@@ -269,7 +285,8 @@ impl FetchGuard for FetchRules {
                         .zip(url.parse().ok())
                         .is_some_and(|(rule, url)| names_host(&rule.resource, &url)),
                 },
-                Err(refusal) => match refusal {
+                Err(Withheld { unruled: true, .. }) => FetchVerdict::NeedsRule,
+                Err(Withheld { refusal, .. }) => match refusal {
                     UnattendedRefusal::RulesUnavailable => {
                         FetchVerdict::Unavailable(reason(&refusal))
                     }
@@ -509,7 +526,7 @@ pub(crate) async fn may_read_own(
     ruled(core, persona, "check", call, Consent::Listed)
         .await
         .map(drop)
-        .map_err(|refusal| failure(&refusal))
+        .map_err(|withheld| failure(&withheld.refusal))
 }
 
 /// Whether the owner's rules let an app in service call the tool `wire`: the version he approved
@@ -624,25 +641,27 @@ async fn prepare_native<'a>(
     };
     let persona = call.gate()?;
     let tool = if request.name == "fetch" {
-        // Decided for each request it makes, the first included; whoever only asks is told now.
-        if asking {
-            let first = json!({"url": call.args["url"]});
-            let judged = ("fetch", &first, None);
-            ruled(core, &persona, &request.requester, judged, Consent::Read)
-                .await
-                .map_err(|refusal| failure(&refusal))?;
-        }
-        Box::new(FetchTool::guarded(Arc::new(FetchRules {
+        let rules = FetchRules {
             core: Arc::clone(core),
             persona,
             requester: request.requester.clone(),
             sites: Some(request.sites.clone()),
-        })))
+        };
+        // Decided for each request it makes, the first included; whoever only asks is told now.
+        if asking {
+            let first = json!({"url": call.args["url"]});
+            let consent = rules.consent(first["url"].as_str().unwrap_or_default());
+            let judged = ("fetch", &first, None);
+            ruled(core, &rules.persona, &request.requester, judged, consent)
+                .await
+                .map_err(|withheld| failure(&withheld.refusal))?;
+        }
+        Box::new(FetchTool::guarded(Arc::new(rules)))
     } else {
         let decided = (request.name.as_str(), &call.args, call.target.as_deref());
         ruled(core, &persona, &request.requester, decided, Consent::Read)
             .await
-            .map_err(|refusal| failure(&refusal))?;
+            .map_err(|withheld| failure(&withheld.refusal))?;
         tool
     };
     Ok((tool, call))

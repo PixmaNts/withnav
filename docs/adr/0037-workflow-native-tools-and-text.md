@@ -22,10 +22,11 @@ tools answer with plain text, which failed the step after the call had been made
   validation, whatever the persona holds.
 - **The same checks as an MCP call.** The right `native:<name>` belongs to the approved version and
   is checked in the transaction that records the call. The persona's definition, grants, gate and
-  permission rules are read at each call. A question to the owner is a refusal. A read needs no
-  written rule, inside the folder, outside it or on the web, as in a conversation.
-  *(Amended 2026-12-31: until then a file outside the folder was refused and `fetch` needed a rule
-  beyond the sites the approval showed; see [0015](0015-permission-rules-and-instinct-flow.md).)*
+  permission rules are read at each call. A question to the owner is a refusal. A read of a file
+  needs no written rule, inside the folder or outside it, as in a conversation; `fetch` does, save
+  for what the approval showed (next point).
+  *(Amended 2026-12-31: until then a file outside the folder was refused; see
+  [0015](0015-permission-rules-and-instinct-flow.md).)*
 - **A fetch nobody attends goes only where a rule was written for it** (owner, 2026-12-22). In a
   conversation the owner sees each address; a workflow may take it from a mail or a page, and one
   broad rule would then open his home server. So each request, redirects included, is checked with
@@ -38,9 +39,6 @@ tools answer with plain text, which failed the step after the call had been made
   since 2026-12-27 a `tool` step reads the public sites its `url` writes in plain, shown among the
   rights of the proposal. Any other address of a `tool` step, and any that is not public, still needs a
   written rule. A written `ask` or `deny` rule refuses in both.)*
-  *(Amended 2026-12-31: a `tool` step reads any public address with no rule. The sites its `url`
-  writes are still shown and are those between which redirects are followed. An address that is not
-  public still needs a rule that writes its host.)*
 - **Outside text stays marked.** What a tool, a called workflow or an agent step holding tools hands
   over, and whatever a step computes from it, marks a task's title and data as outside text, as the
   event's does. It is read from the definition, so it is the same for every run; in doubt it is

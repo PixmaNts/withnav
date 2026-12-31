@@ -7457,12 +7457,12 @@ async fn a_workflow_reads_files_as_a_conversation_does() {
 }
 
 // Given Budget without `fetch`, then granted it by its definition, and a page on the network
-// When a workflow fetching the note's address is proposed, then run with no permission rule, under
-//   a written `ask` then `deny` rule, under an allow rule, and on a page that sends elsewhere
-// Then it is refused before any question without the grant; the page is read as in a conversation;
-//   under `ask` or `deny` nothing is requested; a page that moved to another site is not read as text
+// When a workflow fetching the note's address is proposed, then run with no permission rule, with
+//   a written allow rule for that page, and on a page that sends elsewhere
+// Then it is refused before any question without the grant; without the rule nothing is requested;
+//   with it the page's text is read once; a page that moved to another site is not read as text
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_fetches_unless_a_written_rule_stops_it() {
+async fn a_workflow_fetches_only_what_a_written_rule_allows() {
     use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
     let pages = MockServer::start().await;
     Mock::given(wiremock::matchers::path("/prix"))
@@ -7502,37 +7502,31 @@ async fn a_workflow_fetches_unless_a_written_rule_stops_it() {
     std::fs::write(&definition, granted).unwrap();
     let host = host.restart(&[Persona::Bosco, Persona::Budget]).await;
     assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
-    withnav_harness::tools::fetch::destination::stand_in("page.test", *pages.address());
-    let port = pages.address().port();
-    let page = |path: &str| format!("http://page.test:{port}{path}");
+    let page = |path: &str| format!("{}{path}", pages.uri());
     assert_eq!(
         host.note("prix", &page("/prix")).await,
+        Err(("revoked".into(), "refused/read".into()))
+    );
+    assert!(pages.received_requests().await.unwrap().is_empty());
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "fetch",
+            &page("/*"),
+            Effect::Allow,
+            RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf()),
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    assert_eq!(
+        host.note("prix", &page("/prix?jour=2")).await,
         Ok("12 euros".into())
     );
-    let rules = withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir);
-    let rules = rules.unwrap();
-    let write = |effect| {
-        let scope = RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf());
-        rules
-            .add("fetch", &page("/*"), effect, scope, RuleOrigin::Manual)
-            .unwrap()
-    };
-    for effect in [Effect::Ask, Effect::Deny] {
-        let rule = write(effect);
-        assert_eq!(
-            // The same note is not taken twice.
-            host.note("prix", &page(&format!("/prix?{effect:?}"))).await,
-            Err(("revoked".into(), "refused/read".into())),
-            "{effect:?}"
-        );
-        rules.revoke(rule.id).unwrap();
-    }
     assert_eq!(pages.received_requests().await.unwrap().len(), 1);
-    write(Effect::Allow);
     assert_eq!(
         host.rights().await["rules"][0]["affects"],
         json!(["prix"]),
-        "the rule reaches this workflow"
+        "withdrawing the rule stops this workflow: the screen says so"
     );
     let mut watching = native_workflow("veille", "fetch", "url");
     watching["outputs"] = json!({});
@@ -7563,8 +7557,7 @@ async fn a_workflow_fetches_unless_a_written_rule_stops_it() {
 // When it is proposed, accepted and run, the page then redirects to the site's `www.` and to
 //   another site, and a workflow whose whole address comes from its note asks for that one
 // Then the proposal shows the site as a right, the page is read and the next step writes it; the
-//   `www.` is followed and the other site is not; asked for by its own address it is read, as in
-//   a conversation
+//   `www.` is followed; the other site is never asked for
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_accepted_workflow_reads_the_sites_it_showed() {
     use withnav_harness::tools::fetch::destination::stand_in;
@@ -7609,9 +7602,9 @@ async fn an_accepted_workflow_reads_the_sites_it_showed() {
     assert_eq!(
         host.note("ailleurs", &format!("http://autre.test:{port}/prix"))
             .await,
-        Ok("12 euros".into())
+        Err(("revoked".into(), "refused/read".into()))
     );
-    assert_eq!(asked().await, 5);
+    assert_eq!(asked().await, 4);
     host.personas.close().await;
 }
 

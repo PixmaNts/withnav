@@ -72,6 +72,14 @@ pub struct AloneCall<'a> {
     pub target: Option<&'a Path>,
 }
 
+/// Why the decision withholds a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withheld {
+    pub refusal: UnattendedRefusal,
+    /// Nothing but the lack of a written `allow` rule stops it.
+    pub unruled: bool,
+}
+
 /// The permission flows of a call made outside a turn: none answers, so only the rules decide
 /// and whatever they do not allow goes to a question, which [`Service::may_call_alone`]
 /// refuses and [`Service::call_mcp_from_app`] sends to the client.
@@ -125,8 +133,11 @@ impl Service {
         &self,
         call: AloneCall<'_>,
         consent: Consent,
-    ) -> Result<Option<Rule>, UnattendedRefusal> {
-        let unreadable = || UnattendedRefusal::RulesUnavailable;
+    ) -> Result<Option<Rule>, Withheld> {
+        let unreadable = || Withheld {
+            refusal: UnattendedRefusal::RulesUnavailable,
+            unruled: false,
+        };
         let control = match consent {
             Consent::Written => Control::Normal,
             Consent::Listed | Consent::Read | Consent::File => Control::Listed,
@@ -187,8 +198,14 @@ impl Service {
         let decision = decide::decide_with(&input, Ok(lookup), &NoFlows).await;
         match decision.verdict {
             Verdict::Run { .. } => Ok(rule),
-            Verdict::Deny { message, .. } => Err(UnattendedRefusal::Denied(message)),
-            Verdict::AskCaptain { reason, .. } => Err(UnattendedRefusal::NotAllowed(reason)),
+            Verdict::Deny { message, .. } => Err(Withheld {
+                refusal: UnattendedRefusal::Denied(message),
+                unruled: false,
+            }),
+            Verdict::AskCaptain { reason, .. } => Err(Withheld {
+                unruled: rule.is_none() && decision.trace.floor.is_none(),
+                refusal: UnattendedRefusal::NotAllowed(reason),
+            }),
         }
     }
 
@@ -235,7 +252,9 @@ impl Service {
             crate::mcp::check_arguments
         };
         check(&arguments).map_err(UnattendedRefusal::InvalidArguments)?;
-        self.may_call_alone(call, consent).await?;
+        self.may_call_alone(call, consent)
+            .await
+            .map_err(|withheld| withheld.refusal)?;
         // Read again right before the request: a grant revoked during the decision stops it.
         held(GatePoint::Dispatch)?;
         Ok(admitted.call_direct(arguments, cancel).await)

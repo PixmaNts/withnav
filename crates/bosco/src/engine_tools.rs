@@ -29,6 +29,8 @@ use bosco_core::api::web::{
     DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, RunQuestionQuery, TaskQuery,
     WorkflowQuery,
 };
+use bosco_core::definitions::rights::fetched_sites;
+use bosco_core::definitions::workflow::Workflow;
 use bosco_engine::HandStart;
 use bosco_engine::{
     CancelReminder, Engine, EngineError, NewReminder, NewTask, Proposal, ReminderCreator,
@@ -693,6 +695,17 @@ impl EngineState {
                     .map(|change| change.withdrawn_rights.as_slice())
                     .unwrap_or_default();
                 let mut next = "the owner reviews and activates it, under this message or in Aujourd'hui; it is not active yet".to_owned();
+                let computed = offered.as_ref().is_some_and(|change| {
+                    serde_json::from_str::<Value>(&change.definition)
+                        .ok()
+                        .and_then(|definition| Workflow::read(&definition).ok())
+                        .is_some_and(|workflow| fetched_sites(&workflow.steps).contains(&None))
+                });
+                if computed {
+                    next.push_str(
+                        ". A fetch step takes its site from data: activating does not let it read, so it will fail. Write the scheme and host in its url ('https://example.org/' + …) and propose again",
+                    );
+                }
                 if !withdrawn.is_empty() {
                     next.push_str(
                         ". The owner withdrew the rights in withdrawn_rights from this workflow and activating this version would give them back: tell the owner, and do not ask for them again unless they want them",

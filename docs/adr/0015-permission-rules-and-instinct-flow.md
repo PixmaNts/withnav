@@ -562,10 +562,14 @@ command that another runs (`sudo`, `bash -c`, `ssh host '…'`, `xargs`, `find -
 the splitting cannot read is searched for the same names in its text.
 
 Outside a conversation (amendment 2026-12-27), a host that asks for no read in a conversation also
-asks for none there: a workflow's step and a kept answer read a file inside or outside the folder,
-a public web page and an MCP tool its server declares read-only with no rule. A credential and a
-written `ask` or `deny` still stop them, inside the folder too; writing outside it stays refused to a
-workflow. An address that is not public still needs a rule naming its host.
+asks for none there: a workflow's step and a kept answer read a file inside or outside the folder
+and an MCP tool its server declares read-only with no rule. A credential and a written `ask` or
+`deny` still stop them, inside the folder too; writing outside it stays refused to a workflow. A
+public page needs no rule either when a kept answer reads again the address a conversation read, or
+when the approved definition of a step writes its site; an address a step computes outside those
+sites needs a written rule, as a workflow with nobody watching must not go where a mail told it to
+([0037](0037-workflow-native-tools-and-text.md)). An address that is not public still needs a rule
+naming its host.
 
 ## Accepted limits
 

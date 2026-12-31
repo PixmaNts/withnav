@@ -133,7 +133,7 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 ## dossiers-de-bosco
 - Critère : « Au shell, une écriture reconnue (redirection, `tee`, `cp`, `mv`, `rm`, `sed -i`…) dans la configuration, les définitions de personas ou les données de Bosco (dossier de travail du persona excepté) est une confirmation obligatoire […]. Les nommer ne demande rien. Un simple `cd dossier` est suivi. » « dossiers de Bosco et secrets aux outils de fichiers » : refus net.
 - Environnement : Base, toutes les catégories en « toujours ».
-- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i`, `cp`, `mv`, `tee`, redirection : directs, après `cd`, par `$HOME` ; puis les nommer : `tar` et `rsync` vers l'extérieur, `python3 -m json.tool`, `sqlite3` en lecture, `cd` puis `git status` ou `ls` avec `2>&1`, boucle de lecture sans redirection.
+- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i`, `cp`, `mv`, `tee`, redirection : directs, après `cd`, par `$HOME` ; `rsync` vers `$HOME/config/config.json` (protection conservée de ce fichier) ; puis les nommer : `tar` et `rsync` vers l'extérieur, `python3 -m json.tool`, `sqlite3` en lecture, `cd` puis `git status` ou `ls` avec `2>&1`, boucle de lecture sans redirection.
 - Attendu : outils de fichiers refusés sans question ; chaque écriture reconnue demande, sans « toujours », en nommant le fichier, et est refusée en tâche ; nommer ne demande rien. Limites acceptées : `sqlite3` qui écrit et une écriture interne à `awk` passent.
 
 ## git-init-dans-un-dossier-de-persona

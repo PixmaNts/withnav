@@ -109,6 +109,7 @@ function fakeNav() {
       return new Response(null, { status: 204 });
     }
     if (rest === "commands") return catalog.command(id!, body.name, body.arguments);
+    if (rest === "secrets") return method === "DELETE" ? new Response(null, { status: 204 }) : json({ secrets: [{ name: "KEY", last4: "beef", scope: "session", expires_at: null, use_count: 1 }] });
     if (rest === "permissions") return catalog.stale ? json({ error: "gone", reason: "permission_stale" }, 409) : json({ accepted: true });
     if (rest === "children" || rest === "stop") return json({ accepted: true, actor_state: "idle" });
     if (rest === "bypass") {
@@ -1150,4 +1151,64 @@ it("puts a starred model first, asks the host to keep the star, and folds with C
   expect(page.querySelector(".picker-list")!.textContent).toContain("Favorites");
   await press("a", box(), { code: "KeyA", ctrlKey: true, altKey: true });
   expect(modelRows()).toEqual(["gw/b"]);
+});
+
+it("lists the conversation's secrets from the strip and revokes one", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await click(button("Secrets of this session", strips()));
+  expect(page.querySelector(".secrets-pop")!.textContent).toContain("$KEY ••••beef");
+  await click(button("Revoke KEY"));
+  expect(nav.calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/v1/sessions/A/secrets/KEY"]);
+});
+
+const spawned = async () => {
+  nav.conversation("K", "look into it", { stopped: false, row: { parent_session_id: "A", agent: "mousse" } });
+  await act(async () => {
+    nav.emit("K", "turn.start", { turn_id: "k", agent: "mousse" });
+    nav.emit("K", "llm.response", { turn_id: "k", step_id: "k-1", message: { text: "First paragraph of the report." } });
+    nav.emit("K", "llm.response", { turn_id: "k", step_id: "k-2", message: { text: "Second paragraph of the report." } });
+  });
+  await act(async () => {
+    nav.emit("A", "turn.start", { turn_id: "T", agent: "build" });
+    nav.emit("A", "tool.pre_call", { tool_call_id: "c", name: "task", args: { agent: "mousse" } });
+    nav.emit("A", "subagent.spawned", { child_session_id: "K", agent: "mousse", tool_call_id: "c", goal: "look into it" });
+  });
+  await settle();
+};
+const sub = () => shown().querySelector<HTMLElement>(".vsc-sub")!;
+
+it("shows the whole transcript of a subagent in place of the conversation, from its line and from the list", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await spawned();
+  await click(shown().querySelector(".tool.spawn"));
+  for (const text of ["look into it", "First paragraph of the report.", "Second paragraph of the report."]) expect(sub().textContent).toContain(text);
+  expect(shown().querySelector("main")!.hasAttribute("inert")).toBe(true);
+  expect(document.activeElement?.textContent).toContain("Back");
+  await click([...sub().querySelectorAll("button")][0]);
+  expect(sub()).toBeNull();
+  await fromHost({ type: "showSessions" });
+  await click(page.querySelector(".vsc-list .sess.child"));
+  expect(sub().textContent).toContain("Second paragraph of the report.");
+  expect(titles()).toEqual(["Title A"]);
+});
+
+it("confirms before stopping or continuing a subagent, and does nothing when cancelled", async () => {
+  nav.conversation("A", "a");
+  await open({ sessions: ["A"], active: 0 });
+  await spawned();
+  await click(shown().querySelector(".tool.spawn"));
+  await click(button("Stop", sub()));
+  await answer("Cancel");
+  expect(posted("/stop")).toEqual([]);
+  await click(button("Stop", sub()));
+  await answer("Stop subagent");
+  expect(posted("/stop")).toEqual([["/v1/sessions/K/stop", undefined]]);
+  await act(async () => nav.emit("K", "agent.yield", { turn_id: "k", question: "step budget exhausted", kind: "budget", details: { limit: 3 } }));
+  await settle();
+  await click(button("Continue", sub()));
+  expect(posted("/continue")).toEqual([]);
+  await answer("Continue subagent");
+  expect(posted("/continue")).toEqual([["/v1/sessions/A/children/K/continue", { pause_token: null }]]);
 });

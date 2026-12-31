@@ -17,7 +17,8 @@ export function Sessions({ rows, markOf, current, onOpen, onDelete }: {
   /** The mark of the tab that holds a conversation, if one does. */
   markOf: (id: string) => Status | null | undefined;
   current: string | null;
-  onOpen: (id: string) => void;
+  /** `child`: the subagent of that conversation to show. */
+  onOpen: (id: string, child?: string) => void;
   onDelete: (row: SessionListEntry) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -64,8 +65,7 @@ export function Sessions({ rows, markOf, current, onOpen, onDelete }: {
         childrenOf={(id) => subagentsOf(rows, id)}
         selected={current}
         onOpen={onOpen}
-        // A subagent has no screen of its own here: its conversation shows it.
-        onOpenChild={(parent) => onOpen(parent)}
+        onOpenChild={onOpen}
         onDelete={onDelete}
         marker={(s) => <Dot mark={mark(s)} />}
       />

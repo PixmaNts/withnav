@@ -15,6 +15,7 @@ import { ImageProvider, type ShownImage } from "../components/ImageScope";
 import { OpenFileContext } from "../components/Markdown";
 import { ModelPicker } from "../components/ModelPicker";
 import { PermissionBadges } from "../components/PermissionBadges";
+import { SecretsMenu } from "../components/SecretCard";
 import { CardActionsContext, PermissionFocusContext } from "../components/PermissionCard";
 import { EmptySession, Transcript } from "../components/Transcript";
 import { SessionClientContext } from "../session/client";
@@ -24,6 +25,7 @@ import { withLines } from "../session/useSessionChat";
 import { readEditorContext } from "../lib/compose";
 import { vscode } from "./bridge";
 import { statusOf, type Status } from "./status";
+import { Subagent } from "./Subagent";
 
 const openFile = (path: string, line?: number) => vscode.postMessage({ type: "openFile", path, ...(line ? { line } : {}) });
 
@@ -49,6 +51,9 @@ interface Props {
   /** To do once this conversation can be asked: a bypass toggle given to the closed panel. */
   bypassAsked: boolean;
   onBypassAsked: () => void;
+  /** The subagent shown over this conversation. */
+  child?: string;
+  onChild: (id?: string) => void;
   onSession: (id: string) => void;
   onNew: (agent?: string) => void;
   /** Nothing to mark on a tab whose conversation does not exist yet. */
@@ -57,7 +62,7 @@ interface Props {
   onAnswered: (restarts: number) => void;
 }
 
-export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, editor, attach, onAttach, bypassAsked, onBypassAsked, onSession, onNew, onStatus, onAnswered }: Props) {
+export function Conversation({ workspace, session, restarts, agent, shown, aside, confirmed, editor, attach, onAttach, bypassAsked, onBypassAsked, child, onChild, onSession, onNew, onStatus, onAnswered }: Props) {
   /** The conversation this page has just created: it is live already. */
   const born = useRef<string | null>(null);
   const created = useCallback((id: string) => {
@@ -159,6 +164,10 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
           <div className="vsc-chat">
             {shown && aside && createPortal(
               <>
+                {chat.secrets && (
+                  <SecretsMenu list={chat.secrets.list} error={chat.secretError} onOpen={chat.refreshSecrets}
+                    onRevoke={(name) => void chat.secrets?.revoke(name).catch((e) => chat.setError(e instanceof Error ? e.message : String(e)))} />
+                )}
                 <PermissionBadges yolo={chat.summary?.yolo} unavailable={chat.summary?.permissions_unavailable} />
                 <button type="button" className="icon-btn vsc-shield" aria-pressed={chat.bypass} aria-label={chat.bypass ? "Bypass active" : "Safe mode"} disabled={!!shieldOff}
                   title={shieldOff ?? (chat.bypass ? "Bypass active: ordinary permission prompts are answered for you; protected requests still ask." : "Safe mode: every gated call is reviewed and may ask you.")} onClick={() => void screen.setBypass(!chat.bypass)}>
@@ -168,13 +177,15 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
               aside,
             )}
             {connection && <div className="notice error" role="status">{connection}</div>}
-            <main className="main">
+            {/* Kept mounted under a subagent's transcript, out of reach. */}
+            <main className="main" inert={!!child}>
               <CardActionsContext.Provider value={chat.cardActions}>
                 <Transcript
                   view={chat.view}
                   agent={chat.summary?.agent}
                   onAnswer={chat.answerCard}
                   onAnswerQuestion={chat.answerQuestion}
+                  onOpenChild={onChild}
                   onOpenApp={(app) => vscode.postMessage({ type: "openApp", app })}
                   readOnly={chat.readOnly}
                   secrets={chat.secrets}
@@ -218,6 +229,7 @@ export function Conversation({ workspace, session, restarts, agent, shown, aside
               />
               {overlay === "models" && <ModelPicker chat={chat} onClose={close} onSwitchAgent={(id) => void chat.switchAgent(id)} />}
             </main>
+            {child && session && <Subagent key={child} id={child} parentId={session} parent={chat.view} onBack={() => { onChild(); requestAnimationFrame(() => composer.current?.focus()); }} />}
             {overlay && typeof overlay === "object" && <CommandPalette root={overlay} onClose={close} />}
             {asked && (
               <ConfirmDialog title={asked.title} icon={<ShieldSlash size={16} aria-hidden />} danger busy={false} error={null} confirmLabel={asked.label} onDismiss={asked.cancel} onConfirm={asked.confirm}>

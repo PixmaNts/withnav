@@ -23,6 +23,8 @@ interface Tab {
   id: string | null;
   /** The agent `/new <agent>` asked for. */
   agent?: string;
+  /** The subagent shown over the conversation; not saved. */
+  child?: string;
 }
 
 /** The tabs as the host keeps them: an empty one has no id. */
@@ -99,8 +101,8 @@ export function Panel() {
     toPrompt();
   };
   const change = (key: number, next: (tab: Tab) => Tab) => setPanel((p) => p && { ...p, tabs: p.tabs.map((t) => (t.key === key ? next(t) : t)) });
-  const add = (id: string | null) => {
-    setPanel((p) => p && { ...p, tabs: [...p.tabs, make(id)], active: p.tabs.length });
+  const add = (id: string | null, child?: string) => {
+    setPanel((p) => p && { ...p, tabs: [...p.tabs, { ...make(id), child }], active: p.tabs.length });
     toPrompt();
   };
   /** Closes the tabs `gone` picks; the last one leaves an empty tab. */
@@ -114,10 +116,12 @@ export function Panel() {
     });
   };
 
-  const openSession = (id: string) => {
+  /** Shows the conversation's tab, on the conversation itself or on its subagent `child`. */
+  const openSession = (id: string, child?: string) => {
     const tab = panel?.tabs.find((t) => t.id === id);
-    if (tab) activate(tab.key);
-    else add(id);
+    if (!tab) return add(id, child);
+    change(tab.key, (t) => ({ ...t, child }));
+    activate(tab.key);
   };
 
   // The page tells the host it is ready once; what the host then says is handled with the latest state.
@@ -233,6 +237,8 @@ export function Panel() {
                   keep({ attach: value });
                 }}
                 restarts={restarts}
+                child={tab.child}
+                onChild={(child) => change(tab.key, (t) => ({ ...t, child }))}
                 onSession={(id) => change(tab.key, (t) => ({ ...t, id }))}
                 onStatus={(status) => setMarks((m) => ({ ...m, [tab.key]: status }))}
                 onAnswered={askAgain}

@@ -19,6 +19,8 @@ requests land in `develop`.
 - **nav web and VS Code**: the agent chip and `/agent` open a menu of the agents, with search and
   descriptions. Models and agents can be starred (Ctrl+Alt+F) and come first; VS Code keeps the stars
   it had.
+- **nav, VS Code**: the strip lists the conversation's secrets and revokes them; a subagent opens over
+  its conversation with its whole transcript, and stopping or continuing it is confirmed.
 - **nav, VS Code**: a path written in a conversation opens the file at its line. A turn shows how long
   it took, a `diff` block is coloured, a `mermaid` block is named, and code blocks have « Copy »; nav
   web has the same three last ones. `withnav.chat.fontSize`, the palette commands on a closed panel,

@@ -6,8 +6,8 @@
 //! A grant never installs a tool nor answers a permission question: it only lets a call the
 //! harness would run anyway go on. A file tool (`read`, `grep`, `glob`, `write`, `edit`) is
 //! checked on the target the harness bound it to as well ([`Confinement`]): never a protected
-//! folder or a credential. Outside the persona's root a persona's turn goes on to the harness's
-//! decision; a workflow's step stops there.
+//! folder or a credential. Outside the persona's root every read goes on to the harness's
+//! decision, and so does a write in a persona's turn; a workflow's write stops there.
 //!
 //! A persona's turns are guarded ([`ToolGate::guards`]): the decision lets every call run but the
 //! dangerous ones ([`withnav_harness::permission::danger`]) and what a written rule stops.
@@ -279,9 +279,10 @@ impl Confinement {
         &self.canonical_root
     }
 
-    /// Why the file call in `query` may not go on, if it may not; `outside` says whether a file
-    /// outside the root may be reached: by a persona's turn, not by a workflow's step.
-    fn refusal(&self, query: &GateQuery<'_>, outside: bool) -> Option<String> {
+    /// Why the file call in `query` may not go on, if it may not. A file outside the root is
+    /// read by anyone; `writes_outside` says whether it may be changed too: by a persona's
+    /// turn, not by a workflow's.
+    fn refusal(&self, query: &GateQuery<'_>, writes_outside: bool) -> Option<String> {
         let writes = matches!(query.tool, "write" | "edit");
         let search = matches!(query.tool, "grep" | "glob");
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -369,7 +370,7 @@ impl Confinement {
         {
             return Some("skill and agent instruction folders are never written".into());
         }
-        if outside || confinement::within(&path_key(target), &self.root_key) {
+        if !writes || writes_outside || confinement::within(&path_key(target), &self.root_key) {
             return None;
         }
         Some(format!(
@@ -1241,9 +1242,10 @@ mod tests {
 
     // Given a target outside the root and outside every protected folder
     // When the owner's conversation, a task turn and a workflow's step call file tools on it
-    // Then a persona's turns go on to the harness's decision and the step is refused
+    // Then every read goes on to the harness's decision, and so does a persona's write; a
+    //   step's write is refused
     #[test]
-    fn outside_the_root_a_turn_goes_on_and_a_workflow_step_does_not() {
+    fn outside_the_root_a_workflow_step_reads_and_never_writes() {
         let p = place();
         let outside = p.base.join("out/x.txt");
         for task in [false, true] {
@@ -1263,16 +1265,17 @@ mod tests {
                 );
                 assert_eq!(verdict, GateVerdict::Run, "{task} {tool}");
                 let step = WorkflowGate(confined(&p).0.files);
-                assert!(refused(&step.check(&GateQuery {
+                let step = step.check(&GateQuery {
                     session: "s",
                     agent: None,
                     point: GatePoint::Dispatch,
                     call_id: None,
                     tool,
-                    only_reads: false,
+                    only_reads: tool == "read",
                     args: &json!({"path": outside}),
                     target: Some(&outside),
-                })));
+                });
+                assert_eq!(refused(&step), tool == "write", "{tool}");
             }
             let inside = file_check(
                 &gate,

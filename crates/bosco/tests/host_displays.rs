@@ -98,6 +98,16 @@ impl Host {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();
             std::fs::write(file, granted).unwrap();
         }
+        // A page is read with `fetch`, which the shipped Bosco does not hold.
+        let file = dirs.personas_dir.join("bosco.md");
+        let bosco = std::fs::read_to_string(&file)
+            .unwrap_or_else(|_| include_str!("../assets/personas/bosco.md").to_owned());
+        std::fs::create_dir_all(&dirs.personas_dir).unwrap();
+        std::fs::write(
+            file,
+            bosco.replacen("tools:\n", "tools:\n  fetch: true\n", 1),
+        )
+        .unwrap();
         let clock = Arc::new(clock::HandClock::new(
             UNIX_EPOCH + Duration::from_secs(1_798_020_000),
         ));
@@ -663,7 +673,7 @@ async fn a_changed_tool_is_not_called_again() {
     let offer = host.offer(&id, call).await;
     assert_eq!(offer["best"], "as_is", "{offer}");
     let why = offer["recomputed"]["why"].as_str().unwrap();
-    assert!(why.contains("toujours"), "{why}");
+    assert!(why.contains("une de vos règles"), "{why}");
 
     let rules = PermissionStore::open(&host.dirs.data_dir).unwrap();
     for rule in rules.rules_matching_action(support::SEARCH_WIRE).unwrap() {
@@ -705,6 +715,78 @@ async fn a_changed_tool_is_not_called_again() {
     assert!(why.contains("a changé"), "{why}");
     let offer = host.offer(&id, call).await;
     assert_eq!(offer["best"], "as_is", "{offer}");
+}
+
+/// Reads the page and the file the owner's message names, then draws from the page.
+fn gathered(said: &str, answered: usize) -> ResponseTemplate {
+    let word = |start: &str| {
+        said.split(['"', ' ', '\\'])
+            .find(|word| word.starts_with(start))
+            .unwrap_or_default()
+    };
+    let items = json!([{"title": "Prix"}]);
+    let from =
+        json!([{"type": "list", "items": items, "from": {"read": "fetch", "values": ["prix"]}}]);
+    match answered {
+        0 => support::call_tools(&[
+            ("p", "fetch", json!({"url": word("http")})),
+            ("f", "read", json!({"path": word("/")})),
+        ]),
+        2 => support::call_tools(&[("d", "display", list("Le prix.", from))]),
+        _ => support::text("Voilà."),
+    }
+}
+
+// Given a page and a file outside the persona's folder, read for an answer, with no rule
+// When the owner keeps it, presses « Actualiser », then writes a rule that asks for each
+// Then both can be read again without him and the page is read again; under his rule neither way
+//   that reads it is offered
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_and_a_file_outside_are_read_again_without_a_rule() {
+    let pages = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(r#"{"prix": "12 euros"}"#, "application/json"),
+        )
+        .mount(&pages)
+        .await;
+    let port = pages.address().port();
+    withnav_harness::tools::fetch::destination::stand_in("tarif.test", *pages.address());
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("bail.json");
+    std::fs::write(&file, r#"{"loyer": 900}"#).unwrap();
+    let host = Host::new(gathered, true, None).await;
+    let asked = format!("lis http://tarif.test:{port}/p et {} ", file.display());
+    let (id, calls) = host.says(&asked).await;
+    let call = calls.iter().find(|call| call["name"] == "display");
+    let call = call.unwrap_or_else(|| panic!("{calls:?}"));
+    let offer = host.offer(&id, call).await;
+    for way in ["recomputed", "asked"] {
+        assert_eq!(offer[way]["possible"], true, "{offer}");
+    }
+    let read: Vec<_> = offer["asked"]["reads"].as_array().unwrap().iter().collect();
+    assert_eq!(read.len(), 2, "{offer}");
+
+    let kept = host.keep(&id, call, json!({"mode": "recomputed"})).await;
+    let fresh = host.refreshed(&kept["id"]).await;
+    assert_eq!(fresh["failure"], Value::Null, "{fresh}");
+    assert_eq!(pages.received_requests().await.unwrap().len(), 2);
+
+    for (tool, way) in [("fetch", "recomputed"), ("read", "asked")] {
+        let rules = PermissionStore::open(&host.dirs.data_dir).unwrap();
+        let rule = rules
+            .add(
+                tool,
+                "*",
+                Effect::Ask,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+        let offer = host.offer(&id, call).await;
+        assert_eq!(offer[way]["possible"], false, "{tool}: {offer}");
+        rules.revoke(rule.id).unwrap();
+    }
 }
 
 /// Draws, then prepares the box when told to keep it.

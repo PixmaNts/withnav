@@ -114,12 +114,12 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 }
 
 /** What a native tool may do in a workflow run, where nobody can answer a question. */
-export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Tout ce qui vous aurait demandé votre accord est refusé."
+export const NATIVE_LIMITS = "Un outil natif ne fait que lire, dans le dossier de travail du persona comme en dehors. Le persona doit encore l’avoir à chaque exécution. Un fichier secret, et ce qu’une de vos règles refuse ou demande, n’est pas lu."
 
 /** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
 export const AGENT_FETCH = "Cette étape peut lire n’importe quelle page du web, redirections comprises, sans règle par site. Une règle écrite qui refuse ou qui demande l’en empêche. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte."
 
-export const FETCH_RULES = "Activer autorise à lire les sites publics écrits dans la définition, avec ou sans www. et en https, redirections comprises entre eux. Tout autre site, ou un site calculé à partir d’une donnée, demande une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte. Une règle qui refuse ou qui demande l’emporte."
+export const FETCH_RULES = "Une étape peut lire n’importe quelle page publique du web, même à une adresse calculée à partir d’une donnée. Les redirections vers un autre site ne sont suivies qu’entre les sites écrits dans la définition, avec ou sans www. et en https. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte. Une règle qui refuse ou qui demande l’emporte."
 
 /** What `fetch` hands over here for a page: Bosco's program holds no HTML converter. */
 export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."

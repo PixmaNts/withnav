@@ -288,7 +288,7 @@ fn refused(tool: &str, failure: &ToolFailure) -> String {
             format!("{} a refusé la demande.", named(tool))
         }
         ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => format!(
-            "{} demande votre accord à chaque fois : autorisez-le « toujours » pour que Bosco puisse le relire seul.",
+            "Bosco ne peut pas relire {} sans vous : une de vos règles le demande ou le refuse, ou il vise un fichier secret ou une adresse de votre réseau.",
             named(tool)
         ),
     }

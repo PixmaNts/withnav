@@ -360,9 +360,9 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
     };
     let free_read = input.store.is_some() && floor == Floor::None && reads_inside_roots(input);
     let temp_write = input.store.is_some() && floor == Floor::None && writes_inside_temp(input);
-    // A guarded host reads the written rules for a read inside the roots too.
-    let guarded = matches!(input.control, Control::Guarded { .. });
-    let rules = if free_read && !guarded {
+    // A guarded host and an accepted list read the written rules for a read inside the roots too.
+    let ruled = matches!(input.control, Control::Guarded { .. } | Control::Listed);
+    let rules = if free_read && !ruled {
         Evaluation::default()
     } else {
         evaluate(input)?
@@ -705,7 +705,7 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
     // yet — and a native write inside a temporary directory (`temp_write`) runs the
     // same way unless a written `ask` rule covers it. Both still went through the
     // loop check above, so a model re-reading the same file forever is stopped.
-    if free_read || (temp_write && rules.result != RuleResult::Ask) {
+    if (free_read || temp_write) && rules.result != RuleResult::Ask {
         // A read inside the roots is never looked at by a rule at all
         // (`lookup` does not read them for it), so no rule, floor, bypass, flow
         // or Captain decided the call: it runs, and the table gets no row. A

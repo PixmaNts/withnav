@@ -47,8 +47,8 @@ function abilities(reading: Reading): Ability[] {
   for (const step of steps) {
     const { id, tool, task, ask, seen } = step
     if (tool?.native) {
-      if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, sur les seuls sites écrits dans sa définition.")
-      else add("files", BookOpenIcon, `Lit des fichiers du dossier de travail de ${persona}.`)
+      if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, y compris à une adresse calculée à partir d’une donnée.")
+      else add("files", BookOpenIcon, `Lit des fichiers au nom de ${persona}, dans son dossier de travail ou en dehors.`)
     } else if (tool && appInServer(String(tool.server))) {
       const writes = tool.access !== "read"
       add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>{writes ? "Écrit dans" : "Lit dans"} l’app <B>{appInServer(String(tool.server))}</B> (action <B>{tool.name}</B>).</>)

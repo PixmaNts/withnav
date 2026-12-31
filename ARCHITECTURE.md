@@ -509,8 +509,8 @@ same 409. With `shadow` nothing is published. Each review writes one line to
 are decided by the same `permission::decide`, with nobody to ask (`session/alone.rs`:
 `Service::may_call_alone` decides, `Service::call_alone` sends one MCP call). `Consent` says what
 the caller's frame holds: a written rule alone, or a list the Captain accepted (`Control::Listed`,
-also how a bounded turn's calls go through `authorize`, and, for a tool its server declares
-read-only, a workflow's `tool` step and a kept answer of Bosco).
+also how a bounded turn's calls go through `authorize`). Bosco's steps and kept answers take that
+list for everything that only reads.
 
 **Secret request to answer.** `request_secret` (`tools/secret.rs`, never in a child or read-only
 registry) is a human call like `ask`: a valid call makes `classify_with` yield
@@ -1171,9 +1171,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `web/rights.rs` shows both.
 
 - A workflow's `tool` step reaches MCP servers and the granted native tools through
-  `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer; a `fetch` of a site the accepted
-  definition writes needs none. A `fetch`
-  listed in an `agent` step needs no rule for a public address: the approved version is the consent. A `fetch`
+  `persona_tools.rs`. A read needs no rule (a file anywhere but a credential, a public page, an MCP
+  tool declared read-only); an MCP call that may act runs on a written `allow` rule only, since nobody
+  is there to answer. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
   host. Text that came from outside keeps its mark through `bosco-core`'s

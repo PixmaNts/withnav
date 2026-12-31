@@ -6,12 +6,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 /// What a host says of one address a call is about to request, redirects included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchVerdict {
-    /// A written rule allows it. `names_host`: that rule writes this exact host, without a
+    /// It may be requested. `names_host`: a written rule writes this exact host, without a
     /// wildcard, which alone lets the call reach a destination that is not public.
     Allowed { names_host: bool },
-    /// No written rule allows it.
-    NeedsRule,
-    /// Refused whatever rule is added; why.
+    /// Refused; why.
     Refused(String),
     /// The rules or the caller's rights cannot be read now; why.
     Unavailable(String),

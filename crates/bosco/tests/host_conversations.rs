@@ -7315,15 +7315,18 @@ impl Host {
     }
 }
 
-// Given Budget holding `read`, `grep` and `glob`, a file in its folder, a file outside it, a link
-//   from the folder to that file, a credential and a picture inside
-// When approved workflows read, search and list, then the grant of `read` is withdrawn
-// Then what is inside is read; a path outside, by any spelling, and a credential are refused with
-//   nothing read, although the owner's own conversation could ask; a missing file, a folder and a
-//   picture give no text; the withdrawn tool is refused to the approved version and to a new one
+// Given Budget holding `read`, `grep` and `glob`, a file and a credential in its folder and
+//   outside it, a link from the folder to the outside file, a picture inside, and no rule
+// When approved workflows read, search and list, then under written `deny` and `ask` rules, then
+//   once the grant of `read` is withdrawn
+// Then files are read inside and outside, as in a conversation; a credential and what a rule
+//   denies or asks for are refused with nothing read; a missing file and a picture give no text;
+//   the withdrawn tool is refused to the approved version and to a new one
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
+async fn a_workflow_reads_files_as_a_conversation_does() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    use withnav_harness::permission::store::PermissionStore;
     let model = support::scripted_model().await;
     let base = model.uri();
     let grants = Arc::new(Revocable::default());
@@ -7342,6 +7345,7 @@ async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
     let outside = tempfile::tempdir().unwrap();
     let secret = outside.path().join("other.md");
     std::fs::write(&secret, "ailleurs").unwrap();
+    std::fs::write(outside.path().join(".env"), "KEY=2").unwrap();
     std::fs::write(root.join("notes.md"), "loyer 900\ncourses 80").unwrap();
     std::fs::write(root.join(".env"), "KEY=1").unwrap();
     std::fs::write(
@@ -7360,7 +7364,15 @@ async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
         Ok("loyer 900\ncourses 80".into())
     );
     let refused = || Err(("revoked".to_owned(), "refused/read".to_owned()));
-    for path in [secret.to_str().unwrap(), "link.md", ".env", "../../x"] {
+    for path in [secret.to_str().unwrap(), "link.md"] {
+        assert_eq!(
+            host.note("lire", path).await,
+            Ok("ailleurs".into()),
+            "{path}"
+        );
+    }
+    let other = outside.path().join(".env");
+    for path in [other.to_str().unwrap(), ".env"] {
         assert_eq!(host.note("lire", path).await, refused(), "{path}");
     }
     assert_eq!(
@@ -7393,6 +7405,34 @@ async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
         host.note("lire", "shot.png").await.unwrap_err().1,
         "sent/read"
     );
+    let mut far = native_workflow("fouiller", "grep", "pattern");
+    far["steps"][0]["tool"]["arguments"]["path"] = json!(format!("'{}'", outside.path().display()));
+    assert_eq!(host.activate(&far).await, Vec::<String>::new());
+    let found = host.note("fouiller", "ailleurs|KEY").await.unwrap();
+    assert!(
+        found.contains("ailleurs") && !found.contains("KEY=2"),
+        "{found}"
+    );
+    let inside = root.canonicalize().unwrap().join("notes.md");
+    for (id, path, effect) in [
+        ("loin-refus", &secret, Effect::Deny),
+        ("loin-demande", &secret, Effect::Ask),
+        ("pres-refus", &inside, Effect::Deny),
+        ("pres-demande", &inside, Effect::Ask),
+    ] {
+        let path = path.display().to_string();
+        // A workflow of its own: the same note is not taken twice.
+        assert_eq!(
+            host.activate(&native_workflow(id, "read", "path")).await,
+            Vec::<String>::new()
+        );
+        let rules = PermissionStore::open(&host.dirs.data_dir).unwrap();
+        let rule = rules
+            .add("read", &path, effect, RuleScope::Global, RuleOrigin::Manual)
+            .unwrap();
+        assert_eq!(host.note(id, &path).await, refused(), "{effect:?} {path}");
+        rules.revoke(rule.id).unwrap();
+    }
 
     grants.0.lock().unwrap().insert("read".into());
     assert_eq!(host.note("lire", "./notes.md").await, refused());
@@ -7417,12 +7457,12 @@ async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
 }
 
 // Given Budget without `fetch`, then granted it by its definition, and a page on the network
-// When a workflow fetching the note's address is proposed, then run with no permission rule, with
-//   a written allow rule for that page, and on a page that sends elsewhere
-// Then it is refused before any question without the grant; without the rule nothing is requested;
-//   with it the page's text is read once; a page that moved to another site is not read as text
+// When a workflow fetching the note's address is proposed, then run with no permission rule, under
+//   a written `ask` then `deny` rule, under an allow rule, and on a page that sends elsewhere
+// Then it is refused before any question without the grant; the page is read as in a conversation;
+//   under `ask` or `deny` nothing is requested; a page that moved to another site is not read as text
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_fetches_only_what_a_written_rule_allows() {
+async fn a_workflow_fetches_unless_a_written_rule_stops_it() {
     use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
     let pages = MockServer::start().await;
     Mock::given(wiremock::matchers::path("/prix"))
@@ -7462,31 +7502,37 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
     std::fs::write(&definition, granted).unwrap();
     let host = host.restart(&[Persona::Bosco, Persona::Budget]).await;
     assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
-    let page = |path: &str| format!("{}{path}", pages.uri());
+    withnav_harness::tools::fetch::destination::stand_in("page.test", *pages.address());
+    let port = pages.address().port();
+    let page = |path: &str| format!("http://page.test:{port}{path}");
     assert_eq!(
         host.note("prix", &page("/prix")).await,
-        Err(("revoked".into(), "refused/read".into()))
-    );
-    assert!(pages.received_requests().await.unwrap().is_empty());
-    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
-        .unwrap()
-        .add(
-            "fetch",
-            &page("/*"),
-            Effect::Allow,
-            RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf()),
-            RuleOrigin::Manual,
-        )
-        .unwrap();
-    assert_eq!(
-        host.note("prix", &page("/prix?jour=2")).await,
         Ok("12 euros".into())
     );
+    let rules = withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir);
+    let rules = rules.unwrap();
+    let write = |effect| {
+        let scope = RuleScope::Project(host.personas.workspace(Persona::Budget).to_path_buf());
+        rules
+            .add("fetch", &page("/*"), effect, scope, RuleOrigin::Manual)
+            .unwrap()
+    };
+    for effect in [Effect::Ask, Effect::Deny] {
+        let rule = write(effect);
+        assert_eq!(
+            // The same note is not taken twice.
+            host.note("prix", &page(&format!("/prix?{effect:?}"))).await,
+            Err(("revoked".into(), "refused/read".into())),
+            "{effect:?}"
+        );
+        rules.revoke(rule.id).unwrap();
+    }
     assert_eq!(pages.received_requests().await.unwrap().len(), 1);
+    write(Effect::Allow);
     assert_eq!(
         host.rights().await["rules"][0]["affects"],
         json!(["prix"]),
-        "withdrawing the rule stops this workflow: the screen says so"
+        "the rule reaches this workflow"
     );
     let mut watching = native_workflow("veille", "fetch", "url");
     watching["outputs"] = json!({});
@@ -7517,7 +7563,8 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
 // When it is proposed, accepted and run, the page then redirects to the site's `www.` and to
 //   another site, and a workflow whose whole address comes from its note asks for that one
 // Then the proposal shows the site as a right, the page is read and the next step writes it; the
-//   `www.` is followed; the other site is never asked for
+//   `www.` is followed and the other site is not; asked for by its own address it is read, as in
+//   a conversation
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_accepted_workflow_reads_the_sites_it_showed() {
     use withnav_harness::tools::fetch::destination::stand_in;
@@ -7562,9 +7609,9 @@ async fn an_accepted_workflow_reads_the_sites_it_showed() {
     assert_eq!(
         host.note("ailleurs", &format!("http://autre.test:{port}/prix"))
             .await,
-        Err(("revoked".into(), "refused/read".into()))
+        Ok("12 euros".into())
     );
-    assert_eq!(asked().await, 4);
+    assert_eq!(asked().await, 5);
     host.personas.close().await;
 }
 

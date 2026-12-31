@@ -55,7 +55,7 @@ A **« Avertissement du modèle »** (warning from the model) is not a warning f
 
 3. Give a name, choose « Aujourd’hui » or a page of its own, then click **« Garder »** (keep).
 
-- A way that is closed says why. An MCP tool declared read-only is run again without a rule; a web page or a file outside the folder still needs a rule that allows it, and a conversation makes none.
+- A way that is closed says why. A web page, a file or an MCP tool declared read-only is read again without a rule. A secret file, what one of your rules refuses or asks for, and an address of your network are not read again.
 - **« Lue le »** (read on) is the date of the figures. If a new read fails, the old answer stays, with the reason.
 - **« Renommer »** (rename), **« Donner une page »** (give it a page) and **« Retirer »** (remove) are under each kept answer.
 

@@ -21,7 +21,6 @@ use tower::ServiceExt;
 mod clock;
 use clock::HandClock;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PATH: &str = "/api/v1/admin/backups";
 
@@ -57,7 +56,7 @@ impl Home {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_bosco_dirs(&dirs);
         let app = router(state.clone());

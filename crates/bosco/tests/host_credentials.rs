@@ -1,5 +1,5 @@
-//! Service credentials delivered by systemd: the vault key, the host bearer token, the Telegram
-//! bot token and the provider keys, read from fake `CREDENTIALS_DIRECTORY` folders in temporary
+//! Service credentials delivered by systemd: the vault key, the Telegram bot token and the
+//! provider keys, read from fake `CREDENTIALS_DIRECTORY` folders in temporary
 //! homes by spawning the real binary. This process never sets credentials in its own environment.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,8 +17,6 @@ use serde_json::{Value, json};
 mod vault_support;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-const TOKEN_CREDENTIAL: &str = "credential-host-token-0123456789abcdef";
-const TOKEN_ENV: &str = "environment-host-token-0123456789abcdef";
 const PROVIDER_KEY_CREDENTIAL: &str = "sk-credential-provider-key-0123456789";
 const PROVIDER_KEY_ENV: &str = "sk-environment-provider-key-0123456789";
 
@@ -44,7 +42,6 @@ fn bosco(home: &Path, scratch: &Path) -> Command {
         .arg("--home")
         .arg(home)
         .env_remove("BOSCO_HOME")
-        .env_remove("BOSCO_TOKEN")
         .env_remove("BOSCO_TELEGRAM_BOT_TOKEN")
         .env_remove(bosco::vault::KEY_FILE_ENV)
         .env_remove(bosco::vault::CREDENTIALS_ENV)
@@ -117,15 +114,6 @@ fn http(address: SocketAddr, request: &str) -> String {
     response
 }
 
-fn health_detail(address: SocketAddr, bearer: &str) -> String {
-    http(
-        address,
-        &format!(
-            "GET /api/v1/health/detail HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\n\r\n"
-        ),
-    )
-}
-
 // Given a vault initialized with a key file, copied to a 0400 credential and the key file removed
 // When `vault status` runs with the credentials directory, then with a group-readable credential
 // Then the 0400 owner-only key unlocks the vault and the group-readable one is refused naming
@@ -178,59 +166,6 @@ fn a_0400_vault_key_credential_unlocks_the_vault() {
     assert!(!refused.status.success(), "a group-readable key is refused");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("vault-key"), "{stderr}");
-}
-
-// Given a host-token credential (with one trailing newline), once with BOSCO_TOKEN unset and
-//   once with BOSCO_TOKEN set to another token
-// When `serve` starts and the owner API is read with each bearer
-// Then the credential token authenticates the host, wins over the environment, and never appears
-//   in the server's output
-#[test]
-fn host_token_credential_serves_the_bearer_and_wins_over_the_env() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let scratch = root.path().join("scratch");
-    let credentials = root.path().join("credentials");
-    write_credential(
-        &credentials,
-        "host-token",
-        format!("{TOKEN_CREDENTIAL}\n").as_bytes(),
-    );
-
-    let mut command = bosco(&home, &scratch);
-    command.env(bosco::vault::CREDENTIALS_ENV, &credentials);
-    let (mut child, address, received, pre) = start_serve(command);
-    let response = health_detail(address, TOKEN_CREDENTIAL);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    let lines = stop(&mut child, received, pre);
-    assert!(
-        lines.iter().all(|line| !line.contains(TOKEN_CREDENTIAL)),
-        "{lines:?}"
-    );
-
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let scratch = root.path().join("scratch");
-    let mut command = bosco(&home, &scratch);
-    command
-        .env(bosco::vault::CREDENTIALS_ENV, &credentials)
-        .env("BOSCO_TOKEN", TOKEN_ENV);
-    let (mut child, address, received, pre) = start_serve(command);
-    let with_credential = health_detail(address, TOKEN_CREDENTIAL);
-    assert!(
-        with_credential.starts_with("HTTP/1.1 200"),
-        "{with_credential}"
-    );
-    let with_env = health_detail(address, TOKEN_ENV);
-    assert!(
-        with_env.starts_with("HTTP/1.1 401"),
-        "the credential overrides the environment token: {with_env}"
-    );
-    let lines = stop(&mut child, received, pre);
-    assert!(
-        lines.iter().all(|line| !line.contains(TOKEN_CREDENTIAL)),
-        "{lines:?}"
-    );
 }
 
 // Given an opted-in Telegram config, a fake loopback Bot API, a telegram-bot-token credential and
@@ -296,7 +231,6 @@ fn telegram_bot_token_credential_wins_over_the_env() {
     let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
-        .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
         .env("BOSCO_TELEGRAM_BOT_TOKEN", ENV_TOKEN)
         .env("BOSCO_TELEGRAM_API", format!("http://{bot}"));
     let (mut child, _address, received, pre) = start_serve(command);
@@ -398,7 +332,6 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
-        .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
         .env(API_KEY_ENV, PROVIDER_KEY_ENV);
     let (mut child, address, received, pre) = start_serve(command);
 
@@ -460,7 +393,6 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
-        .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
         .env(API_KEY_ENV, PROVIDER_KEY_ENV);
     let (mut child, address, received, pre) = start_serve(command);
 
@@ -495,32 +427,9 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     );
 }
 
-// Given no CREDENTIALS_DIRECTORY and no BOSCO_TOKEN
-// When the host is asked to serve
-// Then it exits 1 and names both places the bearer can come from
-#[test]
-fn serving_without_a_token_names_both_sources() {
-    let root = tempfile::tempdir().unwrap();
-    let output = Command::new(BIN)
-        .arg("--home")
-        .arg(root.path().join("bosco-home"))
-        .args(["serve", "--listen", "127.0.0.1:0"])
-        .env_remove("CREDENTIALS_DIRECTORY")
-        .env_remove("BOSCO_TOKEN")
-        .env("HOME", root.path().join("home"))
-        .env("XDG_CONFIG_HOME", root.path().join("xdg-config"))
-        .env("TMPDIR", root.path())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "error: the host-token credential or BOSCO_TOKEN must be set before serving\n"
-    );
-}
-
-/// Pairs a browser with the served home and reads the Telegram setup it is shown.
-fn telegram_setup(home: &Path, scratch: &Path, address: SocketAddr) -> Value {
+/// Pairs a browser with the served home and reads the Telegram setup it is shown, and the health
+/// detail.
+fn telegram_setup(home: &Path, scratch: &Path, address: SocketAddr) -> (Value, String) {
     let paired = bosco(home, scratch)
         .args(["pair", "--url", &format!("http://{address}")])
         .output()
@@ -540,13 +449,17 @@ fn telegram_setup(home: &Path, scratch: &Path, address: SocketAddr) -> Value {
         .find_map(|line| line.strip_prefix("set-cookie: "))
         .and_then(|line| line.split(';').next())
         .expect("a session cookie");
-    let response = http(
-        address,
-        &format!(
-            "GET /api/v1/admin/telegram HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
-        ),
-    );
-    serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    let get = |path: &str| {
+        http(
+            address,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+    };
+    let setup = get("/api/v1/admin/telegram");
+    let setup = serde_json::from_str(setup.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    (setup, get("/api/v1/health/detail"))
 }
 
 // Given an opted-in config, a stored token and blank values where the service gives the token
@@ -572,7 +485,6 @@ fn blank_token_values_leave_the_stored_one_and_serve_reports_the_channel_running
 
         let mut command = bosco(&home, &scratch);
         command
-            .env("BOSCO_TOKEN", TOKEN_ENV)
             .env(bosco::vault::KEY_FILE_ENV, &key)
             // Nothing answers there: the channel runs and retries.
             .env("BOSCO_TELEGRAM_API", "http://127.0.0.1:1");
@@ -586,11 +498,10 @@ fn blank_token_values_leave_the_stored_one_and_serve_reports_the_channel_running
             command.env("BOSCO_TELEGRAM_BOT_TOKEN", "   ");
         }
         let (mut child, address, received, pre) = start_serve(command);
-        let state = telegram_setup(&home, &scratch, address);
+        let (state, health) = telegram_setup(&home, &scratch, address);
         assert_eq!(state["token"]["source"], "secret", "{state} {pre:?}");
         assert_eq!(state["channel_running"], true, "{state} {pre:?}");
         assert_eq!(state["start_problem"], Value::Null);
-        let health = health_detail(address, TOKEN_ENV);
         assert!(health.contains("\"running\":true"), "{health}");
         stop(&mut child, received, pre);
         let detail =

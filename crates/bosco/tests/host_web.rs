@@ -22,7 +22,6 @@ use tower::ServiceExt;
 #[path = "support/vault.rs"]
 mod vault_support;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PROBLEM: &str = "application/problem+json";
 
@@ -52,6 +51,15 @@ fn config(public_origin: Option<&str>) -> HostConfig {
     }
 }
 
+/// The headers of the owner's own page, paired as `cookie`, on a route that acts.
+fn page(cookie: &str) -> [(&str, &str); 3] {
+    [
+        ("cookie", cookie),
+        ("origin", ORIGIN),
+        ("x-bosco-request", "1"),
+    ]
+}
+
 impl Host {
     async fn new() -> Self {
         Self::with(config(None), |state| state).await
@@ -76,14 +84,9 @@ impl Host {
         sample::seed(&path, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&path).unwrap();
         engine.set_personas(["bosco", "budget", "ops", "shopper"]);
-        let state = HostState::new(
-            engine.clone(),
-            dir.path().join("browser.db"),
-            TOKEN.into(),
-            &config,
-        )
-        .unwrap()
-        .with_bosco_dirs(&host_dirs(dir.path()));
+        let state = HostState::new(engine.clone(), dir.path().join("browser.db"), &config)
+            .unwrap()
+            .with_bosco_dirs(&host_dirs(dir.path()));
         let mut state = state;
         let personas = proposing.then(|| {
             // Their own directories: a persona's folder may not sit in Bosco's data.
@@ -231,11 +234,7 @@ async fn mcp_http_redacts_and_preserves_references_and_refuses_invalid_files() {
     })
     .await;
     let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(&cookie);
     let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let references = json!({"Authorization": "Bearer {env:ONE}"});
     let draft = json!({"revision": revision, "id": "remote",
@@ -320,11 +319,7 @@ async fn mcp_command_confirmation_and_exact_argv() {
     })
     .await;
     let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(&cookie);
     let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let argv = json!(["/bin/echo", "with spaces", "$NOT_EXPANDED"]);
     let mut command = json!({"revision": revision, "id": "local",
@@ -347,15 +342,6 @@ async fn mcp_command_confirmation_and_exact_argv() {
         serde_json::from_slice::<Value>(&saved).unwrap()["local"]["withnav"]["command"],
         argv
     );
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert!(
-        !json_body(refused)
-            .await
-            .to_string()
-            .contains("NOT_EXPANDED")
-    );
     let path = format!("{MCP_ADMIN}/local");
     let mut enable = json!({"revision": created["revision"],
         "server": program(json!({"command": argv}))});
@@ -377,16 +363,8 @@ async fn mcp_admin_owner_and_revision() {
         state.with_config_dir(config_dir.path().to_owned())
     })
     .await;
-    let bearer = format!("Bearer {TOKEN}");
-    let response = host.get(MCP_ADMIN, &[("authorization", &bearer)]).await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert!(!file.exists());
     let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(&cookie);
     let response = host.get(MCP_ADMIN, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
     let first = json_body(response).await;
@@ -432,11 +410,7 @@ async fn mcp_write(
     path: &str,
     mut body: Value,
 ) -> (StatusCode, Value) {
-    let headers = [
-        ("cookie", cookie),
-        ("origin", ORIGIN),
-        ("x-bosco-request", "1"),
-    ];
+    let headers = page(cookie);
     body["revision"] = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let response = host.send(method, path, &body.to_string(), &headers).await;
     (response.status(), json_body(response).await)
@@ -953,18 +927,18 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/", Class::Public),
         ("GET", "/assets/{*path}", Class::Public),
         ("GET", "/api/v1/health", Class::Public),
-        ("GET", "/api/v1/health/detail", Class::Read),
+        ("GET", "/api/v1/health/detail", Class::Owner),
         ("POST", "/api/v1/pair/exchange", Class::Public),
         ("GET", "/api/v1/sign-in", Class::Public),
         ("POST", "/api/v1/sign-in/password", Class::Public),
         ("POST", "/api/v1/sign-in/oidc", Class::Public),
         ("GET", "/api/v1/sign-in/oidc/callback", Class::Public),
-        ("GET", "/api/v1/session", Class::Read),
+        ("GET", "/api/v1/session", Class::Owner),
         ("POST", "/api/v1/logout", Class::Owner),
-        ("GET", "/api/v1/tasks", Class::Read),
+        ("GET", "/api/v1/tasks", Class::Owner),
         ("POST", "/api/v1/tasks", Class::Owner),
-        ("GET", "/api/v1/tasks/{id}", Class::Read),
-        ("GET", "/api/v1/auto-tasks", Class::Read),
+        ("GET", "/api/v1/tasks/{id}", Class::Owner),
+        ("GET", "/api/v1/auto-tasks", Class::Owner),
         ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/start", Class::Owner),
@@ -972,15 +946,15 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
         ("GET", "/api/v1/questions", Class::Owner),
         ("POST", "/api/v1/questions/{id}", Class::Owner),
-        ("GET", "/api/v1/reminders", Class::Read),
+        ("GET", "/api/v1/reminders", Class::Owner),
         ("POST", "/api/v1/reminders", Class::Owner),
         ("POST", "/api/v1/reminders/{id}/cancel", Class::Owner),
-        ("GET", "/api/v1/reminder-firings", Class::Read),
+        ("GET", "/api/v1/reminder-firings", Class::Owner),
         ("POST", "/api/v1/reminder-firings/{id}/ack", Class::Owner),
-        ("GET", "/api/v1/scheduled-tasks", Class::Read),
+        ("GET", "/api/v1/scheduled-tasks", Class::Owner),
         ("POST", "/api/v1/scheduled-tasks", Class::Owner),
         ("POST", "/api/v1/scheduled-tasks/{id}/stop", Class::Owner),
-        ("GET", "/api/v1/displays", Class::Read),
+        ("GET", "/api/v1/displays", Class::Owner),
         ("POST", "/api/v1/displays", Class::Owner),
         ("GET", "/api/v1/displays/offer", Class::Owner),
         ("PATCH", "/api/v1/displays/{id}", Class::Owner),
@@ -990,8 +964,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/proposals/{id}", Class::Owner),
         ("POST", "/api/v1/proposals/{id}/answer", Class::Owner),
         ("PUT", "/api/v1/proposals/{id}/secret", Class::Owner),
-        ("GET", "/api/v1/workflows", Class::Read),
-        ("GET", "/api/v1/workflows/{id}", Class::Read),
+        ("GET", "/api/v1/workflows", Class::Owner),
+        ("GET", "/api/v1/workflows/{id}", Class::Owner),
         ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
         ("GET", "/api/v1/workflows/{id}/pause", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/pause", Class::Owner),
@@ -1000,8 +974,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/workflows/{id}/retire", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/restore", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/run", Class::Owner),
-        ("GET", "/api/v1/workflows/{id}/versions", Class::Read),
-        ("GET", "/api/v1/admin", Class::Read),
+        ("GET", "/api/v1/workflows/{id}/versions", Class::Owner),
+        ("GET", "/api/v1/admin", Class::Owner),
         ("POST", "/api/v1/admin/catalogue", Class::Owner),
         ("POST", "/api/v1/admin/assignments", Class::Owner),
         ("POST", "/api/v1/admin/providers/{id}/key", Class::Owner),
@@ -1091,7 +1065,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             Class::Owner,
         ),
         ("POST", "/api/v1/admin/providers/{id}/test", Class::Owner),
-        ("GET", "/api/v1/admin/models/usage", Class::Read),
+        ("GET", "/api/v1/admin/models/usage", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),
         ("GET", "/api/v1/admin/rights", Class::Owner),
         ("DELETE", "/api/v1/admin/rights/rules/{id}", Class::Owner),
@@ -1101,13 +1075,11 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
             "/api/v1/admin/rights/workflows/{id}/withdraw",
             Class::Owner,
         ),
-        ("GET", "/api/v1/runs", Class::Read),
-        ("GET", "/api/v1/runs/{id}", Class::Read),
+        ("GET", "/api/v1/runs", Class::Owner),
+        ("GET", "/api/v1/runs/{id}", Class::Owner),
         ("GET", "/api/v1/runs/{id}/cancellation", Class::Owner),
         ("POST", "/api/v1/runs/{id}/cancel", Class::Owner),
-        ("GET", "/api/v1/outages", Class::Read),
-        ("GET", "/api/v1/sources", Class::Read),
-        ("POST", "/api/v1/sources/{id}/stop", Class::Owner),
+        ("GET", "/api/v1/outages", Class::Owner),
         ("GET", "/api/v1/bar", Class::Owner),
         ("PUT", "/api/v1/bar", Class::Owner),
         ("GET", "/api/v1/bar/badges", Class::Owner),
@@ -1136,14 +1108,14 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/app-media/{key}", Class::Owner),
         ("POST", "/api/v1/apps/{id}/page", Class::Owner),
         ("GET", "/api/v1/app-page/{token}", Class::Owner),
-        ("GET", "/api/v1/personas", Class::Read),
-        ("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+        ("GET", "/api/v1/personas", Class::Owner),
+        ("GET", "/api/v1/personas/{persona}/tools", Class::Owner),
         (
             "GET",
             "/api/v1/personas/{persona}/workflow-tools",
             Class::Owner,
         ),
-        ("GET", "/api/v1/personas/{persona}/models", Class::Read),
+        ("GET", "/api/v1/personas/{persona}/models", Class::Owner),
         (
             "GET",
             "/api/v1/personas/{persona}/definition",
@@ -1163,7 +1135,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         (
             "GET",
             "/api/v1/personas/{persona}/conversations",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "POST",
@@ -1173,7 +1145,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "DELETE",
@@ -1223,17 +1195,17 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}/events",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}/skills",
-            Class::Read,
+            Class::Owner,
         ),
         (
             "GET",
             "/api/v1/personas/{persona}/conversations/{id}/context",
-            Class::Read,
+            Class::Owner,
         ),
     ]
     .map(|(method, path, class)| Route {
@@ -1304,14 +1276,13 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
     }
     // GET routes declare GET only: HEAD is an unclassified method on a known path, before any
-    // credential check, for Public and Read routes alike, with or without a credential.
-    let bearer = format!("Bearer {TOKEN}");
+    // credential check, for Public and Owner routes alike, with or without a credential.
     for (path, credential) in [
         ("/", None),
         ("/api/v1/health", None),
         ("/api/v1/tasks", None),
         ("/api/v1/tasks", Some(("cookie", cookie.as_str()))),
-        ("/api/v1/session", Some(("authorization", bearer.as_str()))),
+        ("/api/v1/session", Some(("cookie", cookie.as_str()))),
         ("/api/v1/questions", Some(("cookie", cookie.as_str()))),
     ] {
         let headers: Vec<(&str, &str)> = credential.into_iter().collect();
@@ -1334,14 +1305,12 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
 }
 
 // Given every route of the table that asks for a credential
-// When it is asked with none, with the bearer, then by the owner's browser from a page that is not
-// this one
+// When it is asked with none, then by the owner's browser from a page that is not this one
 // Then each class refuses what it must
 #[tokio::test]
 async fn every_route_refuses_what_its_class_refuses() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let bearer = format!("Bearer {TOKEN}");
     let guarded = routes()
         .into_iter()
         .filter(|route| route.class != Class::Public);
@@ -1352,11 +1321,6 @@ async fn every_route_refuses_what_its_class_refuses() {
             assert_eq!(json_body(response).await["code"], code, "{route:?}");
         };
         ask(&[], StatusCode::UNAUTHORIZED, "unauthenticated").await;
-        if route.class == Class::Read {
-            continue;
-        }
-        let authorization = [("authorization", bearer.as_str())];
-        ask(&authorization, StatusCode::FORBIDDEN, "owner_only").await;
         if route.method != "GET" || route.class == Class::OwnerAct {
             let no_header = [("cookie", cookie.as_str()), ("origin", ORIGIN)];
             ask(&no_header, StatusCode::FORBIDDEN, "csrf").await;
@@ -1534,38 +1498,6 @@ async fn a_paired_browser_reads_tasks_and_proposals() {
 }
 
 #[tokio::test]
-async fn the_bearer_reads_but_never_acts_as_the_owner() {
-    let host = Host::new().await;
-    let bearer = format!("Bearer {TOKEN}");
-    let with = [("authorization", bearer.as_str())];
-    let tasks = host.get("/api/v1/tasks", &with).await;
-    assert_eq!(tasks.status(), StatusCode::OK);
-    assert_eq!(json_body(tasks).await["items"].as_array().unwrap().len(), 3);
-    let session = json_body(host.get("/api/v1/session", &with).await).await;
-    assert_eq!(session, json!({"via": "bearer"}));
-    let logout = host
-        .send(
-            "POST",
-            "/api/v1/logout",
-            "",
-            &[
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_problem(logout, StatusCode::FORBIDDEN, "owner_only").await;
-    let wrong = host
-        .get(
-            "/api/v1/tasks",
-            &[("authorization", "Bearer 0123456789abcdef0123456789abcdeX")],
-        )
-        .await;
-    assert_problem(wrong, StatusCode::UNAUTHORIZED, "unauthenticated").await;
-}
-
-#[tokio::test]
 async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_session() {
     let host = Host::new().await;
     let cookie = host.pair().await;
@@ -1627,6 +1559,11 @@ async fn public_routes_are_rate_limited() {
         state.with_public_budget(2, Duration::from_secs(60))
     })
     .await;
+    // Paired beside the routes: an exchange would spend the links' budget.
+    let mut pairing = PairingStore::open(&host.dir.path().join("browser.db")).unwrap();
+    let code = pairing.mint_code(now_ms()).unwrap();
+    let (secret, _) = pairing.exchange(&code, now_ms()).unwrap().unwrap();
+    let cookie = format!("bosco_session={secret}");
     assert_eq!(
         host.get("/api/v1/health", &[]).await.status(),
         StatusCode::OK
@@ -1648,10 +1585,7 @@ async fn public_routes_are_rate_limited() {
         assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
     }
     // Authenticated reads have no public budget.
-    let bearer = format!("Bearer {TOKEN}");
-    let tasks = host
-        .get("/api/v1/tasks", &[("authorization", &bearer)])
-        .await;
+    let tasks = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
     assert_eq!(tasks.status(), StatusCode::OK);
 }
 
@@ -1692,18 +1626,15 @@ const WORKFLOW_ROUTES: [&str; 4] = [
 ];
 
 #[tokio::test]
-async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer() {
+async fn workflows_and_runs_are_read_by_a_paired_browser() {
     let host = Host::new().await;
     for path in WORKFLOW_ROUTES {
         let unpaired = host.get(path, &[]).await;
         assert_problem(unpaired, StatusCode::UNAUTHORIZED, "unauthenticated").await;
     }
-    let bearer = format!("Bearer {TOKEN}");
     let cookie = host.pair().await;
-    for credential in [
-        ("authorization", bearer.as_str()),
-        ("cookie", cookie.as_str()),
-    ] {
+    {
+        let credential = ("cookie", cookie.as_str());
         let mut bodies = Vec::new();
         for path in WORKFLOW_ROUTES {
             let response = host.get(path, &[credential]).await;
@@ -1783,20 +1714,16 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
 }
 
 // Given the seeded demo workflows and one the owner approved from its question
-// When the owner, the bearer and an unpaired caller read a workflow's stored definition, and
+// When the owner and an unpaired caller read a workflow's stored definition, and
 //   the list and detail are read
 // Then the owner gets the stored JSON object, its persona and active version for both; the
-//   bearer gets 403 owner_only and the unpaired caller 401; an unknown workflow is 404; the list
+//   unpaired caller 401; an unknown workflow is 404; the list
 //   and detail carry the persona but never the definition
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_a_workflows_stored_definition() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
     approve(&host, &owner, &proposed).await;
     let with = [("cookie", cookie.as_str())];
@@ -1816,13 +1743,6 @@ async fn the_owner_reads_a_workflows_stored_definition() {
             (&read["persona"], &read["version"]),
             (&json!("budget"), &json!(1))
         );
-        let bearer = format!("Bearer {TOKEN}");
-        assert_problem(
-            host.get(&path, &[("authorization", bearer.as_str())]).await,
-            StatusCode::FORBIDDEN,
-            "owner_only",
-        )
-        .await;
         assert_problem(
             host.get(&path, &[]).await,
             StatusCode::UNAUTHORIZED,
@@ -1856,11 +1776,7 @@ async fn the_owner_reads_a_workflows_stored_definition() {
 async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let definition = json!({
         "lang": 1, "kind": "workflow", "id": "classeur", "persona": "budget", "mode": "parallel",
         "sensitivity": "private", "inputs": [], "subscribe": [],
@@ -1934,11 +1850,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
 async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let definition = json!({
         "lang": 1, "kind": "workflow", "id": "memoire-factures", "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
@@ -1966,28 +1878,21 @@ async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
 }
 
 // Given a workflow approved at version 1 and modified to version 2
-// When the history is read with the cookie, the bearer and no credential
-// Then the owner and the bearer get the versions newest first with the active one, hash, base and
+// When the history is read with the cookie and with no credential
+// Then the owner gets the versions newest first with the active one, hash, base and
 //   proposal state and never a definition; an unpaired caller gets 401 and an unknown workflow 404
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
     }
     let path = "/api/v1/workflows/matin/versions";
-    let bearer = format!("Bearer {TOKEN}");
-    for headers in [
-        vec![("cookie", cookie.as_str())],
-        vec![("authorization", bearer.as_str())],
-    ] {
+    {
+        let headers = [("cookie", cookie.as_str())];
         let response = host.get(path, &headers).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -2055,17 +1960,13 @@ async fn approve(host: &Host, owner: &[(&str, &str)], id: &str) {
 // When the owner asks to return to versions that do not exist, to the active one, with malformed
 //   bodies, without the owner's credentials, and then to version 1
 // Then 404 (workflow or version), 409 already_active and 400 malformed change nothing, the
-//   bearer, a missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
+//   missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
 //   the proposal of version 3 based on 2, which activates nothing until accepted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_proposes_a_return_to_an_earlier_version() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
@@ -2116,15 +2017,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version() {
         )
         .await;
     }
-    let bearer = format!("Bearer {TOKEN}");
     let body = r#"{"version":1}"#;
-    assert_problem(
-        host.send("POST", path, body, &[("authorization", bearer.as_str())])
-            .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     assert_problem(
         host.send("POST", path, body, &[]).await,
         StatusCode::UNAUTHORIZED,
@@ -2205,11 +2098,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version() {
 async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
         let proposed = host.propose("matin", expression).await;
         approve(&host, &owner, &proposed).await;
@@ -2266,13 +2155,8 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
     let host = Host::new().await;
     let cookie = host.pair().await;
     let path = "/api/v1/tasks/demo-task-edf/done";
-    let bearer = format!("Bearer {TOKEN}");
     let owner = |extra: &'static [(&'static str, &'static str)]| {
-        let mut headers = vec![
-            ("cookie", cookie.as_str()),
-            ("x-bosco-request", "1"),
-            ("origin", ORIGIN),
-        ];
+        let mut headers = page(&cookie).to_vec();
         headers.extend_from_slice(extra);
         headers
     };
@@ -2285,17 +2169,6 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
             "",
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
-        ),
-        (
-            vec![
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-                ("if-match", "\"0\""),
-            ],
-            "",
-            StatusCode::FORBIDDEN,
-            "owner_only",
         ),
         (
             vec![
@@ -2394,11 +2267,7 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
 async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_preconditions() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,result,ever_terminal,revision,last_lock_generation) VALUES
@@ -2415,24 +2284,12 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
     .unwrap();
     drop(db);
     let path = "/api/v1/tasks/relaunch-failed/relaunch";
-    let bearer = format!("Bearer {TOKEN}");
     for (headers, body, status, code) in [
         (
             vec![("if-match", "\"2\"")],
             "",
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
-        ),
-        (
-            vec![
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-                ("if-match", "\"2\""),
-            ],
-            "",
-            StatusCode::FORBIDDEN,
-            "owner_only",
         ),
         (
             vec![
@@ -2584,11 +2441,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
 async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let created = host
         .send(
             "POST",
@@ -2603,19 +2456,6 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     let path = format!("/api/v1/tasks/{id}");
     let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
     let enter = r#"{"state":"waiting","waiting_for":"  Delivery confirmation  "}"#;
-    let bearer = format!("Bearer {TOKEN}");
-    assert_problem(
-        host.send(
-            "PATCH",
-            &path,
-            enter,
-            &[("authorization", &bearer), ("if-match", "\"0\"")],
-        )
-        .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     for body in [
         r#"{"state":"waiting","waiting_for":"   "}"#,
         r#"{"state":"waiting"}"#,
@@ -2675,14 +2515,9 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     drop(app);
     engine.close();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-    let state = HostState::new(
-        engine.clone(),
-        dir.path().join("browser.db"),
-        TOKEN.into(),
-        &config(None),
-    )
-    .unwrap()
-    .with_bosco_dirs(&host_dirs(dir.path()));
+    let state = HostState::new(engine.clone(), dir.path().join("browser.db"), &config(None))
+        .unwrap()
+        .with_bosco_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state),
         dir,
@@ -2757,11 +2592,7 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
 async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for)
@@ -2792,11 +2623,7 @@ async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
 async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
@@ -2870,11 +2697,7 @@ async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
 async fn the_owner_finishes_a_workflow_wait_by_post_done() {
     let host = Host::new().await;
     let cookie = host.pair().await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
         r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
@@ -2913,8 +2736,7 @@ async fn the_owner_finishes_a_workflow_wait_by_post_done() {
 }
 
 // Given a paired browser
-// When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
-//   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old
+// When the owner creates a task (with a creator, a state or an unknown persona, without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old
 //   revision, to running, and a demo task that is not ordinary-editable
 // Then only the paired owner creates, a task to do with the owner as creator; a forged creator
 //   or state is malformed; each edit bumps the ETag once; a stale edit is 412, running is 422,
@@ -2944,23 +2766,6 @@ async fn the_owner_creates_and_edits_a_task() {
         };
     let new = json!({"title": "Acheter du lait", "category": "courses",
                      "assignee": "persona:shopper", "due_at": "2099-01-02"});
-    let bearer = format!("Bearer {TOKEN}");
-    assert_problem(
-        send(
-            "POST",
-            "/api/v1/tasks".into(),
-            new.clone(),
-            vec![
-                ("authorization", bearer.clone()),
-                ("x-bosco-request", "1".into()),
-                ("origin", ORIGIN.into()),
-            ],
-        )
-        .await,
-        StatusCode::FORBIDDEN,
-        "owner_only",
-    )
-    .await;
     assert_problem(
         send(
             "POST",
@@ -3022,7 +2827,7 @@ async fn the_owner_creates_and_edits_a_task() {
             "GET",
             &format!("/api/v1/tasks/{id}"),
             "",
-            &[("authorization", &bearer)],
+            &[("cookie", cookie.as_str())],
         )
         .await;
     assert_eq!(read.status(), StatusCode::OK);
@@ -3157,8 +2962,7 @@ fn pending() -> (String, Option<String>, Option<String>) {
 }
 
 // Given an open proposal and a paired browser
-// When the owner answers without the owner's credentials (a bearer beside a valid cookie
-//   included), the CSRF header or one allowed Origin, with a malformed, unknown-field or
+// When the owner answers without the owner's credentials, the CSRF header or one allowed Origin, with a malformed, unknown-field or
 //   duplicate-field body, a choice the proposal does not offer, or another version than the one
 //   shown, then accepts, then accepts again
 // Then only the paired owner's answer on the shown version accepts it, once, with the workflow
@@ -3170,23 +2974,12 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     let cookie = host.pair().await;
     let id = host.propose("matin", "dates.hour(now) < 12").await;
     let path = format!("/api/v1/proposals/{id}/answer");
-    let bearer = format!("Bearer {TOKEN}");
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
     let shown = host.proposal(&owner, &id).await["shown"]
         .as_str()
         .unwrap()
         .to_owned();
     let accept = json!({"shown": shown, "choice": "accept"}).to_string();
-    let with_bearer = vec![
-        ("authorization", bearer.as_str()),
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-bosco-request", "1")];
     let unknown_field =
@@ -3197,7 +2990,6 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
     let refusals: Vec<Refusal> = vec![
         (vec![], &accept, StatusCode::UNAUTHORIZED, "unauthenticated"),
-        (with_bearer, &accept, StatusCode::FORBIDDEN, "owner_only"),
         (no_csrf, &accept, StatusCode::FORBIDDEN, "csrf"),
         (no_origin, &accept, StatusCode::FORBIDDEN, "origin"),
         (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),
@@ -3260,11 +3052,7 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
 async fn a_refusal_a_replaced_proposal_and_a_moved_base_apply_nothing() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let owner = vec![
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie).to_vec();
 
     let soir = host.propose("soir", "dates.hour(now) >= 18").await;
     let refused = host.answer(&owner, &soir, "refuse").await;
@@ -3314,11 +3102,7 @@ async fn an_activation_survives_a_restart() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     approve(&host, &owner, &proposed).await;
     let Host {
         dir,
@@ -3365,11 +3149,7 @@ async fn a_step_question_answer_is_recorded_only() {
         rusqlite::params![run, binding],
     )
     .unwrap();
-    let owner = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
+    let owner = page(&cookie);
     let path = "/api/v1/questions/run:step";
     let approve = json!({"reply": "option", "option": "approve"}).to_string();
     assert_problem(
@@ -3389,33 +3169,15 @@ async fn a_step_question_answer_is_recorded_only() {
     assert_eq!(state(&db), before);
 }
 
-/// An approved source or workflow, as the owner does it.
+/// An approved workflow, as the owner does it.
 async fn approve_document(engine: &Engine, document: &Value) {
     let bytes = serde_json::to_vec(document).unwrap();
-    let proposal = if document["kind"] == "source" {
-        engine.propose_source(bytes).await.unwrap()
-    } else {
-        engine.propose_workflow(bytes).await.unwrap()
-    };
+    let proposal = engine.propose_workflow(bytes).await.unwrap();
     let bosco_engine::Proposal::Proposed { proposal, .. } = proposal else {
         panic!("refused: {proposal:?}");
     };
     let accepted = engine.accept_definition(&proposal, Vec::new()).await;
     accepted.unwrap().unwrap();
-}
-
-fn price_source(description: &str) -> Value {
-    json!({
-        "lang": 1, "kind": "source", "id": "prices", "description": description,
-        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
-        "fetch": {"url": "https://example.test/feed"},
-        "program": "source['body']",
-        "event": {
-            "payload": {"type": "object", "properties": {"id": {"type": "string"}},
-                "required": ["id"]},
-            "id_field": "id"
-        }
-    })
 }
 
 /// A workflow of Budget's on `event`, with these steps after which it writes `ok`.
@@ -3444,23 +3206,18 @@ impl bosco_engine::ports::agents::PersonaAgents for Unreachable {
     }
 }
 
-// Given a workflow asking a persona whose model cannot be reached, and a source
-// When the workflow meets that outage three times, as its source fails three checks, then the
-//   workflow is retired and brought back, its last run ends otherwise, and a new version of the
-//   source is approved
-// Then GET /api/v1/outages names the workflow from its first run, since that run, and the source
-//   from its third check; not the retired workflow, nor one whose last run ended otherwise, nor
-//   the source until its new version has failed three times itself
+// Given a workflow asking a persona whose model cannot be reached
+// When the workflow meets that outage three times, then is retired and brought back, and its last
+//   run ends otherwise
+// Then GET /api/v1/outages names the workflow from its first run, since that run; not the retired
+//   workflow, nor one whose last run ended otherwise
 #[tokio::test]
 async fn the_outages_are_read_through_the_web_api() {
     let host = Host::new().await;
     let cookie = host.pair().await;
     let headers = [("cookie", cookie.as_str())];
     let read = async || json_body(host.get("/api/v1/outages", &headers).await).await;
-    assert_eq!(
-        read().await,
-        json!({"workflows": [], "sources": [], "capped": []})
-    );
+    assert_eq!(read().await, json!({"workflows": [], "capped": []}));
     host.engine.set_agents(std::sync::Arc::new(Unreachable));
     let agent = json!({"id": "demander", "agent": {"goal": "Classer.", "arguments": {},
         "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}});
@@ -3469,13 +3226,6 @@ async fn the_outages_are_read_through_the_web_api() {
         &budget_workflow("tri", "owner.note@1", vec![agent]),
     )
     .await;
-    approve_document(&host.engine, &price_source("Lit les prix")).await;
-    let fail = async |generation| {
-        host.engine
-            .record_source_unhealthy("source.prices", generation, "fetch:timeout")
-            .await
-            .unwrap();
-    };
     for n in 0..3 {
         let shown = read().await;
         assert_eq!(
@@ -3483,12 +3233,10 @@ async fn the_outages_are_read_through_the_web_api() {
             n.min(1),
             "{n}"
         );
-        assert_eq!(shown["sources"], json!([]), "{n}");
         host.engine
             .run_owner_note("tri", &format!("N-{n}"), "note", None)
             .await
             .unwrap();
-        fail(1).await;
     }
     let outages = read().await;
     let first = &host
@@ -3503,9 +3251,6 @@ async fn the_outages_are_read_through_the_web_api() {
         outages["workflows"],
         json!([{"workflow_id": "tri", "step": "demander", "since": first.finished_at}])
     );
-    assert_eq!(outages["sources"][0]["source_id"], "source.prices");
-    assert_eq!(outages["sources"][0]["reason"], "fetch:timeout");
-    assert!(outages["sources"][0]["since"].is_string());
 
     for (path, state) in [("retire", "enabled"), ("restore", "disabled")] {
         let body = json!({"state": state, "active_version": 1}).to_string();
@@ -3536,19 +3281,11 @@ async fn the_outages_are_read_through_the_web_api() {
         )
         .unwrap();
     assert_eq!(read().await["workflows"], json!([]));
-    approve_document(&host.engine, &price_source("Lit les prix du jour")).await;
-    for _ in 0..2 {
-        assert_eq!(read().await["sources"], json!([]));
-        fail(2).await;
-    }
-    assert_eq!(read().await["sources"], json!([]));
-    fail(2).await;
-    assert_eq!(read().await["sources"].as_array().unwrap().len(), 1);
 }
 
 // Given a callable workflow, one calling it inside a branch, one giving it to a persona step as a
-//   tool, one that is retired and calls it, and one started by a source's event
-// When a new version of the callable, of a workflow nobody calls, and of the source are proposed,
+//   tool, one that is retired and calls it, and one nobody calls
+// When a new version of the callable and of the workflow nobody calls are proposed,
 //   then the callers change while they wait, then a stored definition is damaged or missing
 // Then each names, when it is read, the other workflows in service its change affects, an
 //   empty list when there are none, and no list at all when it could not be read
@@ -3587,10 +3324,9 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
         &budget_workflow("retire", "owner.note@1", vec![call.clone()]),
     )
     .await;
-    approve_document(&host.engine, &price_source("Lit les prix")).await;
     approve_document(
         &host.engine,
-        &budget_workflow("abonne", "source.prices@1", vec![]),
+        &budget_workflow("libre", "owner.note@1", vec![]),
     )
     .await;
     let retire = json!({"state": "enabled", "active_version": 1}).to_string();
@@ -3609,16 +3345,12 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
         .await;
     assert_eq!(retired.status(), StatusCode::OK);
 
-    let mut unread = budget_workflow("abonne", "source.prices@1", vec![]);
+    let mut unread = budget_workflow("libre", "owner.note@1", vec![]);
     unread["limits"]["allowance_s"] = json!(30);
     let mut waiting = Vec::new();
-    for document in [callee("Un autre total"), unread, price_source("Autrement")] {
+    for document in [callee("Un autre total"), unread] {
         let bytes = serde_json::to_vec(&document).unwrap();
-        let proposal = if document["kind"] == "source" {
-            host.engine.propose_source(bytes).await.unwrap()
-        } else {
-            host.engine.propose_workflow(bytes).await.unwrap()
-        };
+        let proposal = host.engine.propose_workflow(bytes).await.unwrap();
         let bosco_engine::Proposal::Proposed { proposal, .. } = proposal else {
             panic!("refused: {proposal:?}");
         };
@@ -3629,7 +3361,6 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
     };
     assert_eq!(affected(&waiting[0]).await, json!(["appelant", "delegue"]));
     assert_eq!(affected(&waiting[1]).await, json!([]));
-    assert_eq!(affected(&waiting[2]).await, json!(["abonne"]));
 
     approve_document(
         &host.engine,
@@ -3674,151 +3405,6 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
     for id in &waiting {
         assert_eq!(affected(id).await, Value::Null, "the version is missing");
     }
-}
-
-// Given an approved HTTP input source
-// When its health is checked and then fails through the engine
-// Then GET /api/v1/sources shows its active version, generation, state and health with the time
-//   of the last success and the short failure reason
-#[tokio::test]
-async fn the_sources_list_shows_http_input_health_through_the_web_api() {
-    let host = Host::new().await;
-    let cookie = host.pair().await;
-    let headers = [("cookie", cookie.as_str())];
-    let document = json!({
-        "lang": 1, "kind": "source", "id": "prices",
-        "description": "Lit le flux des prix",
-        "schedule": {"expression": "0 8 * * *", "timezone": "Europe/Paris"},
-        "fetch": {"url": "https://example.test/feed"},
-        "program": "source['body']",
-        "event": {
-            "payload": {
-                "type": "object",
-                "properties": {"id": {"type": "string"}, "amount": {"type": "integer"}},
-                "required": ["id", "amount"]
-            },
-            "id_field": "id"
-        }
-    });
-    approve_document(&host.engine, &document).await;
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["id"], "source.prices");
-    assert_eq!(listed["sources"][0]["active_version"], 1);
-    assert_eq!(listed["sources"][0]["generation"], 1);
-    assert_eq!(listed["sources"][0]["state"], "active");
-    assert_eq!(listed["sources"][0]["health"], "unknown");
-
-    host.engine
-        .admit_source_event("source.prices", 1, json!({"id": "i1", "amount": 2}), "i1")
-        .await
-        .unwrap();
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["health"], "checked");
-    assert!(
-        listed["sources"][0]["last_success"]
-            .as_str()
-            .unwrap()
-            .ends_with('Z')
-    );
-    assert!(listed["sources"][0].get("last_error").is_none());
-
-    host.engine
-        .record_source_unhealthy("source.prices", 1, "program_failed")
-        .await
-        .unwrap();
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["id"], "source.prices");
-    assert_eq!(listed["sources"][0]["health"], "could_not_check");
-    assert_eq!(listed["sources"][0]["last_error"], "program_failed");
-    assert!(
-        listed["sources"][0]["last_error_at"]
-            .as_str()
-            .unwrap()
-            .ends_with('Z')
-    );
-    host.engine
-        .admit_source_event("source.prices", 1, json!({"id": "i2", "amount": 3}), "i2")
-        .await
-        .unwrap();
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["health"], "checked");
-    assert!(listed["sources"][0].get("last_error").is_none());
-    assert!(listed["sources"][0].get("last_error_at").is_none());
-}
-
-// Given an approved HTTP input source
-// When the owner stops it at its generation, then with a stale generation, a malformed body or an
-// unknown source
-// Then the source is stopped at that generation, the stale stop is a conflict, the malformed body
-// is refused and the unknown source is not found
-#[tokio::test]
-async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_conflicts() {
-    let host = Host::new().await;
-    let cookie = host.pair().await;
-    let headers = [
-        ("cookie", cookie.as_str()),
-        ("x-bosco-request", "1"),
-        ("origin", ORIGIN),
-    ];
-    let document = json!({
-        "lang": 1, "kind": "source", "id": "prices",
-        "description": "Lit le flux des prix",
-        "schedule": {"expression": "*/5 * * * *", "timezone": "UTC"},
-        "fetch": {"url": "https://example.test/feed"},
-        "program": "source['body']",
-        "event": {
-            "payload": {
-                "type": "object",
-                "properties": {"id": {"type": "string"}},
-                "required": ["id"]
-            },
-            "id_field": "id"
-        }
-    });
-    approve_document(&host.engine, &document).await;
-    let stopped = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.prices/stop",
-            r#"{"generation":1}"#,
-            &headers,
-        )
-        .await;
-    assert_eq!(stopped.status(), StatusCode::OK);
-    let body = json_body(stopped).await;
-    assert_eq!(body["id"], "source.prices");
-    assert_eq!(body["state"], "stopped");
-    assert_eq!(body["generation"], 1);
-    let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
-    assert_eq!(listed["sources"][0]["state"], "stopped");
-
-    let stale = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.prices/stop",
-            r#"{"generation":0}"#,
-            &headers,
-        )
-        .await;
-    assert_problem(stale, StatusCode::CONFLICT, "generation_changed").await;
-    let extra = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.prices/stop",
-            r#"{"generation":1,"extra":true}"#,
-            &headers,
-        )
-        .await;
-    assert_problem(extra, StatusCode::BAD_REQUEST, "malformed").await;
-    let missing = host
-        .send(
-            "POST",
-            "/api/v1/sources/source.unknown/stop",
-            r#"{"generation":1}"#,
-            &headers,
-        )
-        .await;
-    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
 }
 
 /// Propose `definition` through the engine: its proposal's id.

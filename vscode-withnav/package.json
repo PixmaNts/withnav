@@ -2,7 +2,7 @@
   "name": "withnav",
   "displayName": "WithNav",
   "description": "WithNav pair-programming companion: a language server watches your edits and offers short end-of-line remarks.",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "publisher": "pixmants",
   "repository": {
     "type": "git",
@@ -68,11 +68,6 @@
         "category": "WithNav"
       },
       {
-        "command": "withnav.deleteSession",
-        "title": "Delete Conversation…",
-        "category": "WithNav"
-      },
-      {
         "command": "withnav.toggleBypassPermissions",
         "title": "WithNav: Toggle Bypass Permissions"
       },
@@ -109,19 +104,6 @@
       }
     ],
     "menus": {
-      "commandPalette": [
-        {
-          "command": "withnav.deleteSession",
-          "when": "false"
-        }
-      ],
-      "webview/context": [
-        {
-          "command": "withnav.deleteSession",
-          "when": "webviewId == 'withnav.chat' && webviewSection == 'session'",
-          "group": "navigation"
-        }
-      ],
       "view/title": [
         {
           "command": "withnav.showSessions",
@@ -214,9 +196,6 @@
     "package:dry-run": "vsce ls"
   },
   "dependencies": {
-    "mdast-util-from-markdown": "^2.1.0",
-    "mdast-util-gfm": "^3.1.0",
-    "micromark-extension-gfm": "^3.0.0",
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {

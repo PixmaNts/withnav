@@ -11,7 +11,7 @@ Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.
 
 A workflow containing any `task` step was accepted only when it subscribed to exactly one
 server-built event kind, because the engine treated "may create a task" and "may read an event
-payload" as one capability (`engine_checks`). Cron, one-shot clock and owner-done
+payload" as one capability (`engine_checks`). Cron and one-shot clock
 triggers carry no payload, so none of them could create, find or update a task — not even a task
 with a literal title or a lookup by category.
 
@@ -52,7 +52,7 @@ too broadly.
 
 ## Consequences
 
-- A cron, clock or owner-done workflow can create a task with a literal title/data (or
+- A cron or clock workflow can create a task with a literal title/data (or
   values computed by a transform, tool, decision or agent step) and assign it to a served persona;
   a lookup or update by literal criteria works on those triggers as well.
 - An update that forgets the revision is refused at proposal, and a stale revision is refused at

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use bosco_core::definitions::workflow::Workflow;
 use rusqlite::{OptionalExtension, params};
 
-use super::{Host, TARGET, acceptable, offered};
+use super::{Host, acceptable, offered};
 use crate::store::test_cases::{KindDefinition, ProposalSnapshot, Untestable};
 use crate::store::{Store, StoreError};
 
@@ -22,9 +22,6 @@ impl Store {
             let Some(offered) = offered(tx, &proposal)?.filter(|offered| offered.open) else {
                 return Ok(Err(Untestable::Missing));
             };
-            if offered.kind != TARGET {
-                return Ok(Err(Untestable::NotWorkflow));
-            }
             let checked = match acceptable(tx, &offered, &host, now_ms, false)? {
                 Ok(checked) => checked,
                 Err(why) => return Ok(Err(Untestable::Blocked(why))),

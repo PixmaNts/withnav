@@ -521,13 +521,15 @@ pub(super) async fn authorize_bound(
     let control = control(actor, &call.name);
     // The rules, the floor and the paths are read on the blocking pool: a
     // locked database waits there, never on a runtime thread.
+    let caller = actor.caller.as_ref().map(|caller| caller.agent.clone());
     let lookup = {
-        let (store, call, commands, cx, agent, bound) = (
+        let (store, call, commands, cx, agent, caller, bound) = (
             actor.permission_store.clone(),
             call.clone(),
             commands.clone(),
             cx.clone(),
             agent.clone(),
+            caller.clone(),
             target.map(std::path::Path::to_path_buf),
         );
         let read = tokio::task::spawn_blocking(move || {
@@ -538,6 +540,7 @@ pub(super) async fn authorize_bound(
                 cx: &cx,
                 store: store.as_deref(),
                 agent: &agent,
+                caller: caller.as_deref(),
                 repeats,
                 validated,
                 bound: bound.as_deref(),
@@ -558,6 +561,7 @@ pub(super) async fn authorize_bound(
         cx: &cx,
         store: actor.permission_store.as_deref(),
         agent: &agent,
+        caller: caller.as_deref(),
         repeats,
         validated,
         bound: target,
@@ -581,6 +585,23 @@ pub(super) async fn authorize_bound(
             Verdict::AskCaptain { reason, .. } => *reason = note,
             Verdict::Run { .. } => {}
         }
+    }
+    // A call that may already have been made is the Captain's to allow, whatever allows it: no
+    // saved rule nor review answers for him.
+    let doubt = match decision.verdict {
+        Verdict::Deny { .. } => None,
+        _ => actor.host.gate.as_ref().and_then(|gate| {
+            let only_reads = actor.only_reads(&call.name);
+            let doubt = |session| gate.doubt(session, &call.name, only_reads, &call.args);
+            doubt(&actor.permission_session)
+                .or_else(|| actor.caller.as_ref().and_then(|c| doubt(&c.session)))
+        }),
+    };
+    if let Some(reason) = &doubt {
+        decision.verdict = Verdict::AskCaptain {
+            reason: reason.clone(),
+            always: Vec::new(),
+        };
     }
     match decision.verdict.clone() {
         Verdict::Run { approved_by } => {
@@ -667,6 +688,10 @@ pub(super) async fn authorize_bound(
                 None => reason,
             };
             request.requires_captain = actor.permission_store.is_none() || !bypassable(&decision);
+            if let Some(doubt) = doubt {
+                request.reason = doubt;
+                request.requires_captain = true;
+            }
             // A host whose gate would refuse to save this call's rules offers no "Always": the
             // card allows the one call.
             let always = if !always.is_empty()
@@ -742,6 +767,7 @@ async fn lookup_again(
     } else {
         Vec::new()
     };
+    let caller = actor.caller.as_ref().map(|caller| caller.agent.clone());
     let (store, call, cx, agent, control) = (
         actor.permission_store.clone(),
         call.clone(),
@@ -757,6 +783,7 @@ async fn lookup_again(
             cx: &cx,
             store: store.as_deref(),
             agent: &agent,
+            caller: caller.as_deref(),
             repeats,
             validated: false,
             bound: bound.as_deref(),

@@ -82,7 +82,6 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "workflow_propose" => "proposer un workflow",
         "workflow_test" => "essayer un workflow proposé",
         "workflow_start" => "lancer un workflow à la demande",
-        "source_propose" => "proposer une source de données",
         "scheduled_task_propose" => "proposer une tâche programmée",
         "settings_read" => "lire les réglages de Bosco",
         "settings_propose" => "proposer un changement de réglage",

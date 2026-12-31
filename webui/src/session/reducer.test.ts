@@ -297,6 +297,12 @@ describe("transcript projection", () => {
     expect(view.items).toEqual([{ kind: "notice", key: "n:0", text: "/agent · the agent is working", tone: "error" }]);
   });
 
+  it("says that a turn could not be saved, as no command", () => {
+    seq = 0;
+    const view = reduceAll(emptyView(), [env("command.result", { operation_id: "o", name: "save", ok: false, error: "this turn could not be saved" })]);
+    expect(view.items).toEqual([{ kind: "notice", key: "n:0", text: "this turn could not be saved", tone: "error" }]);
+  });
+
   it("shows a watchdog notice, and the limit of steps that paused a turn", () => {
     seq = 0;
     const view = reduceAll(emptyView(), [
@@ -362,10 +368,24 @@ describe("transcript projection", () => {
 
 describe("bypass notices", () => {
   const reopened = () => env("session.bypass", { enabled: false, by: "system:resume" });
+  const enabled = () => env("session.bypass", { enabled: true, by: "user:http" });
+  const notices = (view: ReturnType<typeof emptyView>) => view.items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
 
-  it("says a reopened session's bypass is off where the server has a bypass", () => {
-    const view = reduce(emptyView(), reopened());
-    expect(view.items.map((i) => (i.kind === "notice" ? i.text : i.kind))).toEqual(["Bypass off: the session was reopened"]);
+  it("says once that reopening turned an active bypass off", () => {
+    const view = [enabled(), reopened(), reopened()].reduce(reduce, emptyView());
+    expect(notices(view)).toEqual(["Bypass off: the session was reopened"]);
+  });
+
+  it("says nothing of a reopened session whose bypass was off", () => {
+    const view = [enabled(), env("session.bypass", { enabled: false, by: "user:http" }), reopened(), reopened()].reduce(reduce, emptyView());
+    expect(notices(view)).toEqual([]);
+  });
+
+  // The stream is seeded with the summary's state, newer than the history it then reads.
+  it("says it for a history read again after the resume", () => {
+    const history = [enabled(), reopened()];
+    const view = history.reduce(reduce, { ...emptyView(), bypassSeq: history[1]!.seq });
+    expect(notices(view)).toEqual(["Bypass off: the session was reopened"]);
   });
 
   it("says nothing of bypass where the server has none, and still tracks the mode", () => {
@@ -374,4 +394,62 @@ describe("bypass notices", () => {
     expect(view.bypass).toBe(false);
     expect(view.bypassSeq).toBeGreaterThanOrEqual(0);
   });
+});
+
+it("says who allowed a call, as told before the call or after it", () => {
+  const gate = (source: string) => ({ policy_version: 3, source, truncated: false });
+  const events = [
+    { kind: "turn.start", payload: { turn_id: "T" } },
+    { kind: "tool.pre_call", payload: { tool_call_id: "c1", name: "write", args: { path: "a.py" }, permission_gate: gate("captain") } },
+    { kind: "tool.post_call", payload: { tool_call_id: "c1", name: "write", status: "ok" } },
+    { kind: "tool.pre_call", payload: { tool_call_id: "c2", name: "bash", args: { command: "ls" } } },
+    { kind: "tool.post_call", payload: { tool_call_id: "c2", name: "bash", status: "ok", metadata: { exit_code: 0, permission_gate: gate("instinct") } } },
+  ];
+  const view = reduceAll(emptyView(), events.map((e, seq) => ({ ...e, seq }) as Envelope));
+  expect(toolLine(view.tools.c1!).meta).toContain("approved · Captain");
+  expect(toolLine(view.tools.c2!).meta).toContain("auto · instinct");
+});
+
+it("says the flow allowed a call, from the note the server writes for it", () => {
+  // As `approval` in agent/authorize.rs writes it: the source is `flow`, never `instinct`.
+  const permission_gate = { policy_version: 3, source: "flow", reason: null, rule_id: null, effect: null, flow_verdict: "allow", floor: null, truncated: false, approved_by: "flow" };
+  const view = reduceAll(emptyView(), [
+    { seq: 1, kind: "turn.start", payload: { turn_id: "T" } },
+    { seq: 2, kind: "tool.pre_call", payload: { tool_call_id: "c", name: "bash", args: { command: "ls" }, permission_gate } },
+    { seq: 3, kind: "tool.post_call", payload: { tool_call_id: "c", name: "bash", status: "ok", metadata: { exit_code: 0, approved_by: "flow", permission_gate } } },
+  ] as Envelope[]);
+  expect(toolLine(view.tools.c!).meta).toContain("auto · instinct");
+});
+
+/** What the server keeps of arguments too long to review: a head, a marker, a tail. */
+const shortened = (args: object) => {
+  const text = JSON.stringify(args);
+  return `${text.slice(0, 2000)}\n...[output elided]...\n${text.slice(-2000)}`;
+};
+const asked = (calls: object[], request: object) =>
+  reduceAll(emptyView(), [
+    { seq: 1, kind: "turn.start", payload: { turn_id: "T" } },
+    { seq: 2, kind: "llm.response", payload: { turn_id: "T", step_id: "s", message: { text: "", tool_calls: calls } } },
+    { seq: 3, kind: "permission.requested", payload: { request_id: "R", tool_call_id: "c", tool: "bash", agent: "build", ...request } },
+  ] as Envelope[]).permissions.R!.arguments;
+
+it("gives a request the whole of a command the server shortened", () => {
+  const args = { command: `echo ${"a".repeat(8000)} && rm -rf build`, timeout: 5 };
+  expect(asked([{ id: "c", name: "bash", args: { timeout: 5, command: args.command } }], { arguments: shortened(args) })).toBe(JSON.stringify(args));
+});
+
+it("keeps the shortened text when no call of the latest response is the one asked about", () => {
+  const args = { command: "b".repeat(8000) };
+  const cut = shortened(args);
+  expect(asked([{ id: "c", name: "bash", args: { command: "c".repeat(8000) } }], { arguments: cut })).toBe(cut);
+  expect(asked([{ id: "c", name: "write", args }], { arguments: cut })).toBe(cut);
+  expect(asked([{ id: "c", name: "bash", args }, { id: "c", name: "bash", args }], { arguments: cut })).toBe(cut);
+  // A subagent's call ids are its own: this conversation's responses say nothing of them.
+  expect(asked([{ id: "c", name: "bash", args }], { arguments: cut, child_session_id: "kid" })).toBe(cut);
+});
+
+// nav does not restore a pause when it reopens a session: Continue would be refused (measured 2026-12-31).
+it("offers no way out of a pause once the session has been reopened", () => {
+  const view = [env("agent.yield", { kind: "budget", details: { limit: 8 } }), env("session.bypass", { enabled: false, by: "system:resume" })].reduce(reduce, emptyView());
+  expect(view.pause).toBeNull();
 });

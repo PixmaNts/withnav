@@ -18,6 +18,7 @@ export interface AttachmentLabels {
   imageTooLarge: (names: string) => string;
   fileTooLarge: (names: string) => string;
   emptyFile: (names: string) => string;
+  notImage: (names: string) => string;
   tooMany: (max: number) => string;
   textOnly: string;
   notWithCommand: string;
@@ -70,6 +71,7 @@ export const NAV_ATTACHMENTS: AttachmentLabels = {
   imageTooLarge: (names) => `${names}: larger than 3.75 MiB, not attached.`,
   fileTooLarge: (names) => `${names}: larger than 20 MB, not attached.`,
   emptyFile: (names) => `${names}: empty, not attached.`,
+  notImage: (names) => `${names} is not an image: attach a PNG, JPEG, GIF, WebP or SVG file.`,
   tooMany: (max) => `A message carries at most ${max} images.`,
   textOnly: "This conversation takes text only: images are not sent.",
   notWithCommand: "Images go with a message, not with a command.",

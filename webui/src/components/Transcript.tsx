@@ -1,10 +1,10 @@
 import { Crew } from "./Crew";
-import { ArrowUp, CaretRight, Compass, TreeStructure } from "@phosphor-icons/react";
+import { ArrowUp, CaretRight, Compass, Paperclip, TreeStructure } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { McpAppDescriptor } from "../api/types";
-import { readDelegation } from "../lib/compose";
+import { readDelegation, readEditorContext } from "../lib/compose";
 import type { Item, Permission, SessionView, Turn } from "../session/reducer";
-import { Markdown } from "./Markdown";
+import { DiffLines, FileLink, Markdown } from "./Markdown";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { SecretCard, type SecretActions } from "./SecretCard";
@@ -27,6 +27,8 @@ interface Props {
   readOnly?: boolean;
   empty?: React.ReactNode;
   secrets?: SecretActions;
+  /** What takes a paused turn up again or ends it; without it, the pause is only told. */
+  pause?: { onContinue: () => Promise<void>; onStop: () => Promise<void> };
   /**
    * The item to open at, by its key (`m:<seq>`, `turn:<id>`): brought into view and marked once it
    * has arrived. Absent or never found, the transcript opens at its end.
@@ -68,7 +70,22 @@ function Who({ id }: { id: string }) {
   return name === null ? <Crew id={id} /> : <span className="crew">{name}</span>;
 }
 
-export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets, focus }: Props) {
+/** The two ways out of a turn parked for the Captain. A guard's pause goes on only with its token. */
+function PauseActions({ pause, onContinue, onStop }: { pause: NonNullable<SessionView["pause"]> } & NonNullable<Props["pause"]>) {
+  const [busy, setBusy] = useState(false);
+  const act = (work: () => Promise<void>) => () => {
+    setBusy(true);
+    void work().finally(() => setBusy(false));
+  };
+  return (
+    <div className="actions pause-actions" role="group" aria-label="Paused turn">
+      {(pause.kind === "budget" || pause.token) && <button type="button" className="btn" disabled={busy} onClick={act(onContinue)}>Continue</button>}
+      <button type="button" className="btn ghost" disabled={busy} onClick={act(onStop)}>Stop</button>
+    </div>
+  );
+}
+
+export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChild, onOpenApp, readOnly, empty, secrets, focus, pause }: Props) {
   // A turn resumed after a permission keeps its key and takes the new turn's id.
   const found = focus ? view.items.find((item) => item.key === focus || (item.kind === "turn" && `turn:${item.turnId}` === focus))?.key : undefined;
   const ref = useStickToBottom(view, found);
@@ -78,6 +95,7 @@ export function Transcript({ view, agent, onAnswer, onAnswerQuestion, onOpenChil
       {view.items.map((item) => (
         <ItemView key={item.key} item={item} found={item.key === found || undefined} view={view} agent={agent} onAnswer={onAnswer} onAnswerQuestion={onAnswerQuestion} onOpenChild={onOpenChild} onOpenApp={onOpenApp} readOnly={readOnly} secrets={secrets} />
       ))}
+      {view.pause && pause && !readOnly && <PauseActions pause={view.pause} {...pause} />}
     </div>
   );
 }
@@ -86,7 +104,8 @@ function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpen
   const words = useChatWords();
   switch (item.kind) {
     case "captain": {
-      const { delegated, text } = readDelegation(item.text);
+      const { delegated, text: said } = readDelegation(item.text);
+      const { text, context } = readEditorContext(said);
       return (
         <div className="msg-captain" data-found={found}>
           <div className="byline">
@@ -94,6 +113,7 @@ function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpen
             {item.skill ? ` · ${words.transcript.skill(item.skill)}` : ""}
           </div>
           {text && <Markdown text={text} />}
+          {context && <div className="msg-context"><Paperclip size={11} aria-hidden /> {context}</div>}
           {item.images && <Thumbnails images={item.images} />}
         </div>
       );
@@ -103,6 +123,18 @@ function ItemView({ item, found, view, agent, onAnswer, onAnswerQuestion, onOpen
     case "beacon":
       return <div className="wake"><div className="byline">Beacon · Remark · <Crew id="nav" /></div><Markdown text={item.text} /></div>;
     case "subagent-result":
+      // In a subagent's own transcript, what its parent wrote is its task, not a result.
+      if (item.source.startsWith("parent:")) {
+        return (
+          <div className="sub-result">
+            <div className="head">
+              <TreeStructure size={13} aria-hidden />
+              Task from the parent conversation
+            </div>
+            <Markdown text={item.text} />
+          </div>
+        );
+      }
       return (
         <div className="sub-result">
           <div className="head">
@@ -142,9 +174,10 @@ function TurnView({ turn, found, view, fallbackAgent, onAnswer, onAnswerQuestion
   const words = useChatWords();
   const agent = turn.agent ?? view.agent ?? fallbackAgent;
   const childCalls: Record<string, number> = {};
+  const took = turn.status !== "running" && turn.status !== "yielded" && turn.durationMs !== undefined ? words.transcript.duration?.(turn.durationMs) : undefined;
   return (
     <div className={`msg-cog${agent === "plan" ? " plan" : ""}`} data-found={found}>
-      <div className="byline"><Who id={agent ?? "nav"} /></div>
+      <div className="byline"><Who id={agent ?? "nav"} />{took && <span className="took">· {took}</span>}</div>
       {turn.parts.map((part, i) => {
         switch (part.type) {
           case "reasoning": {
@@ -208,7 +241,10 @@ function Wake({ item }: { item: Extract<Item, { kind: "wake" }> }) {
       <div className="wake-head">
         <ArrowUp size={13} aria-hidden />
         Wake · metacognition → nav
-        <span className="right">{[where, note.score ? `score ${note.score}` : ""].filter(Boolean).join(" · ")}</span>
+        <span className="right">
+          {note.path && <FileLink path={note.path} line={note.line}>{where}</FileLink>}
+          {note.score ? `${where ? " · " : ""}score ${note.score}` : ""}
+        </span>
       </div>
       <div>{note.reason ? capitalize(note.reason) : "Nav raised something for your attention."}</div>
       {hasDetails && (
@@ -220,11 +256,7 @@ function Wake({ item }: { item: Extract<Item, { kind: "wake" }> }) {
         <div style={{ marginTop: 6 }}>
           {note.diff && (
             <div className="preview">
-              {note.diff.split("\n").map((line, i) => (
-                <div key={i} className={line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : "ctx"}>
-                  {line || " "}
-                </div>
-              ))}
+              <DiffLines diff={note.diff} />
             </div>
           )}
           {note.intent && (

@@ -24,8 +24,9 @@ then goes to Nav as the answer, and no secret is stored. A declined request can 
 **Provide anyway**; a saved one shows `$NAME ••••` and its last four characters, when it expires,
 **Replace** and **Revoke**.
 
-The key icon in the conversation header (VS Code, browser) lists the conversation's secrets with
-their scope, expiry and how many commands received them, and revokes them. In `nav tui`, `alt+k`
+The key icon (in the conversation header in the browser, in the tab strip in VS Code) lists the
+conversation's secrets with their scope, expiry and how many commands received them, and revokes
+them. In `nav tui`, `alt+k`
 opens the prompt again, `/secrets` lists and `/secrets revoke NAME` revokes.
 
 ## Where a secret lives

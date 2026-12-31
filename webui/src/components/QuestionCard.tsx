@@ -8,7 +8,7 @@ import { CardActionsContext } from "./PermissionCard";
 export function QuestionCard({ question, onAnswer, readOnly }: {
   question: Question; onAnswer: (answer: AskAnswer) => Promise<void>; readOnly?: boolean;
 }) {
-  const words = useChatWords().question;
+  const { question: words, permission } = useChatWords();
   const ignore = useContext(CardActionsContext)?.ignore;
   const [selected, setSelected] = useState<number[]>([]);
   const [custom, setCustom] = useState("");
@@ -16,7 +16,8 @@ export function QuestionCard({ question, onAnswer, readOnly }: {
   const [error, setError] = useState<string | null>(null);
   const choices = question.choices!;
   const answered = !!question.answer;
-  const closed = answered || !!question.ignored;
+  // The turn that asked was cancelled: nav takes no answer any more.
+  const closed = answered || !!question.ignored || !!question.withdrawn;
   const disabled = sending || closed || !!readOnly;
   const picked = question.answer?.selected ?? selected;
   const send = async (request: () => Promise<void>) => {
@@ -56,6 +57,7 @@ export function QuestionCard({ question, onAnswer, readOnly }: {
     </div>}
     {question.answer?.custom && <div className="outcome">{question.answer.custom}</div>}
     {question.ignored && <div className="outcome">{words.ignored}</div>}
+    {question.withdrawn && !question.ignored && <div className="outcome">{permission.cancelled}</div>}
     {readOnly && !closed && <div className="outcome">{words.inParent}</div>}
     {error && <div className="composer-error" role="alert">{error}</div>}
   </div>;

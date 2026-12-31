@@ -28,7 +28,6 @@ mod clock;
 use clock::HandClock;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BOT_TOKEN: &str = "123456:fake-bot-token-never-shown";
 const OWNER_ID: i64 = 4242;
@@ -443,7 +442,6 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("BOSCO_TOKEN"), "{stdout}");
     assert!(stdout.contains("provider"), "{stdout}");
     assert!(stdout.contains("auth.json"), "{stdout}");
     assert!(stdout.contains("BOSCO_TELEGRAM_BOT_TOKEN"), "{stdout}");
@@ -937,13 +935,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
         listen: "127.0.0.1:8711".parse().unwrap(),
         public_origin: None,
     };
-    let state = HostState::new(
-        engine.clone(),
-        restored_dirs.browser_db(),
-        TOKEN.into(),
-        &config,
-    )
-    .unwrap();
+    let state = HostState::new(engine.clone(), restored_dirs.browser_db(), &config).unwrap();
     let app = router(state);
     let code = PairingStore::open(&restored_dirs.browser_db())
         .unwrap()

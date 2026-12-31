@@ -4,10 +4,9 @@
 //! ([`routes`]), so a path outside it answers `404 not_found`:
 //!
 //! - **Public**: no credential, a request budget per client address.
-//! - **Read**: the paired browser cookie or the service's bearer token; `GET` only.
-//! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
-//!   also needs `X-Bosco-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
-//!   (`403 origin`), a missing `Origin` included.
+//! - **Owner**: the paired browser cookie only; every non-`GET` also needs `X-Bosco-Request: 1`
+//!   (`403 csrf`) and an `Origin` equal to an allowed origin (`403 origin`), a missing `Origin`
+//!   included.
 //! - **OwnerAct**: a `GET` that does more than read (it calls something outside, starts a program or
 //!   stores what it found). As Owner, and it needs `X-Bosco-Request: 1` too (`403 csrf`): another
 //!   website can make a browser send a plain `GET`, never one with that header.
@@ -54,7 +53,6 @@ mod serve;
 mod session;
 mod settings;
 mod sign_in;
-mod sources;
 mod tasks;
 mod telegram;
 mod workflows;
@@ -75,7 +73,6 @@ use std::time::Duration;
 
 use bosco_engine::Engine;
 
-use crate::auth;
 use crate::public_access::{Network, PublicAccess};
 
 /// Where the host listens and the origin browsers reach it at.
@@ -142,7 +139,6 @@ pub struct HostState {
     auto_backups: Option<Arc<crate::auto_backup::AutoBackups>>,
     /// One backup is written or deleted at a time.
     backups_busy: Arc<tokio::sync::Semaphore>,
-    token: Arc<str>,
     origins: Arc<[String]>,
     secure_cookies: bool,
     access: Arc<Access>,
@@ -175,14 +171,11 @@ pub struct HostState {
 }
 
 impl HostState {
-    /// `token` is the read-only bearer; it must hold at least 32 visible ASCII characters.
     pub fn new(
         engine: Engine,
         browser_db: PathBuf,
-        token: String,
         config: &HostConfig,
     ) -> Result<Self, &'static str> {
-        auth::validate_token(&token)?;
         if let Some(origin) = &config.public_origin
             && !(origin.starts_with("https://") || origin.starts_with("http://"))
         {
@@ -198,7 +191,6 @@ impl HostState {
             dirs: None,
             auto_backups: None,
             backups_busy: Arc::new(tokio::sync::Semaphore::new(1)),
-            token: token.into(),
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
             access: Arc::new(Access {

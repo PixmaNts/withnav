@@ -33,12 +33,11 @@ saved yet is asked again.
 
 One database transaction:
 
-1. checks that the workflow, or the HTTP source, is in service;
+1. checks that the workflow is in service;
 2. looks up the event's identity, (source, id): an event already stored starts nothing again. A note
    with the same reference and another content is refused as a conflict;
 3. stores a new event with an **admission sequence number**, which fixes the order;
-4. creates one run, pinned to the active version, of the workflow the trigger names. An HTTP source's
-   event names none: every workflow subscribed to it gets one, as below.
+4. creates one run, pinned to the active version, of the workflow the trigger names.
 
 | The workflow | What its run becomes |
 | --- | --- |
@@ -48,7 +47,7 @@ One database transaction:
 | retired | no run; the event is not kept for it |
 
 The comparison covers the payload alone, in canonical JSON, so a note sent again later is the same note.
-For an HTTP source, the first content seen for an id wins. A trigger learns the outcome only after the
+A trigger learns the outcome only after the
 commit.
 
 The promise is **one run per (event, workflow)**. It is not "a tool is called exactly once": section 6
@@ -57,7 +56,7 @@ covers calls.
 ## 4. Workers, claims and order
 
 - One loop drives the runs of every trigger, each source in its own task and several runs at once, so
-  a slow run holds back neither another source nor another workflow. A note, a source's reading and a
+  a slow run holds back neither another source nor another workflow. A note and a
   start of Bosco also drive their own runs.
 - A worker **claims** the oldest eligible run for 60 seconds, and can renew the claim while a step runs. A
   worker whose claim expired cannot write any more; the run is queued again.

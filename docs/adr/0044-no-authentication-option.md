@@ -32,7 +32,6 @@ because a browser never sends it under another name.
 - **Only the host's own names are served** while it is off: the listen address, `localhost` on a
   loopback listener, and the public address. Every route is concerned, the page, the streams, the
   downloads and unknown paths included. Another `Host`, none, or two, get `403 host`.
-- **The bearer keeps its rules.** A bearer that is presented is still checked and still only reads.
 - **What exists is frozen for the page.** Sessions, links, the password and the identity
   provider ([ADR 0045](0045-oidc-login.md)) are neither used nor changed by it: their routes answer
   `409 authentication_off`. All of it works again once authentication is back.

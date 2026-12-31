@@ -10,8 +10,6 @@ To create one, tell Bosco what to do and when, then [accept the proposal](first-
 |---|---|---|
 | A repeated schedule | « every Monday at 9:00 » | nothing |
 | A date | « on January 12 at 8:00 » | nothing |
-| A finished task | « when I finish the task Pay the tax » | the task must exist |
-| A source | « when this weather feed publishes an alert » | a source to accept |
 | A note from you | « when I send you a note for this workflow » | a right to tick |
 
 ### A repeated schedule
@@ -25,20 +23,6 @@ At most one run per minute. Say what to do with the starts missed while Bosco wa
 ### A date
 
 Within 366 days, and the proposal must be accepted before the planned time. If Bosco is stopped at that moment, the workflow starts once when it is back.
-
-### A finished task
-
-A single run, when you finish that task. If you change the task in the meantime, ask for a new version.
-
-### A source
-
-A **source** is a public web address, read again at regular intervals; an address of your local network is refused. Each new item starts the workflow.
-
-1. Give Bosco the address and the frequency.
-2. Accept the source: **« Ce qu’elle peut faire »** (what it can do) shows the exact address.
-3. Ask for the workflow that reacts to this source, then accept it.
-
-The address starts with `https://`, answers in JSON and asks for no key. **« Sources HTTP »** (HTTP sources), in « Workflows », says whether the last read succeeded and stops the source.
 
 ### A note from you
 

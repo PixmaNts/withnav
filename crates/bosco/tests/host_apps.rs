@@ -102,8 +102,7 @@ impl Home {
             .env_remove("BOSCO_LOG")
             .env_remove(bosco::vault::KEY_FILE_ENV)
             .env_remove(bosco::vault::CREDENTIALS_ENV)
-            .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
-            .env("BOSCO_TOKEN", "0123456789abcdef0123456789abcdef");
+            .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"));
         // The key of this home's own vault, never a real one.
         command.env(
             bosco::vault::KEY_FILE_ENV,

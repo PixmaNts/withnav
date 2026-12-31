@@ -205,7 +205,9 @@ describe("an MCP tool step on the canvas and in a run", () => {
     expect(status(runOf("failed", [], "sent"))).toBe("Appel envoyé, réponse inutilisable : l’étape a échoué")
     expect(status(runOf("failed", [], "refused"))).toBe("Appel refusé avant l’envoi : rien n’est parti")
     expect(status(runOf("failed", [], "failed"))).toBe("Appel échoué : le serveur l’a rejeté ou a répondu en erreur")
-    expect(status({ ...runOf("failed", [], "failed"), failure_cause: "outside_service_unavailable" })).toBe("Service extérieur indisponible : l’étape n’a pas eu de réponse")
+    const silent = runOf("failed", [], "failed")
+    silent.effects[0].unanswered = true
+    expect(status(silent)).toBe("Appel échoué : aucune réponse n’est venue")
     expect(status(runOf("stopped", [], "unknown"))).toContain("Issue inconnue : l’appel a pu agir")
     expect(status(runOf("failed", []))).toBe("Échec à cette étape")
   })
@@ -218,6 +220,30 @@ describe("an MCP tool step on the canvas and in a run", () => {
     expect([proposal.dataset.effect, proposal.dataset.trace]).toEqual(["refused", "stopped"])
     expect(proposal.getAttribute("aria-label")).toBe("Outil MCP : lookup. Appel refusé avant l’envoi : rien n’est parti")
     expect(["match", "yes", "no", "reference"].map((id) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!.dataset.trace)).toEqual(["off", "off", "off", "off"])
+  })
+})
+
+describe("a read that got no answer, in the history of runs", () => {
+  it("says no answer came, not that the server rejected the call", async () => {
+    Element.prototype.getAnimations ??= () => []
+    window.location.hash = "#workflows/fixture-note"
+    const run: RunDetail = { ...runOf("failed", [], "failed"), failure_cause: "outside_service_unavailable" }
+    run.effects = [{ ...run.effects[0], class: "read", attempt: 2, unanswered: true }]
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.startsWith("/api/v1/workflows?")) return jsonReply({ items: [workflow], watermark: 0 })
+      if (path === "/api/v1/workflows/fixture-note") return jsonReply(workflow)
+      if (path === "/api/v1/workflows/fixture-note/definition") return jsonReply({ definition, persona: "bosco", version: 1 })
+      if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [run], watermark: 0 })
+      if (path === "/api/v1/runs/run") return jsonReply(run)
+      return new Response(null, { status: 404 })
+    }))
+    render(<EngineWorkflows proposals={[]} />)
+    await settle()
+    fireEvent.click(screen.getByRole("tab", { name: "Exécutions" }))
+    await settle()
+    fireEvent.click(document.querySelector('[data-action="run-open"]')!)
+    await waitFor(() => expect(document.querySelector("li[data-effect-state]")?.textContent).toBe("lookup · appel échoué : aucune réponse n’est venue (tentative 2)"))
   })
 })
 

@@ -871,6 +871,7 @@ mod tests {
                 cx: &cx,
                 store: Some(&store),
                 agent: "build",
+                caller: None,
                 repeats: 1,
                 validated: false,
                 bound: None,

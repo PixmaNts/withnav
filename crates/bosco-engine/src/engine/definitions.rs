@@ -5,7 +5,7 @@
 use crate::ids::fresh_id;
 use bosco_core::api::web::{
     CallableWorkflowItem, DefinitionChange, Diagnostic, KindRef, Page, RunQuestion,
-    RunQuestionQuery, SourceItem, WithdrawnRight, WorkflowVersionItem,
+    RunQuestionQuery, WithdrawnRight, WorkflowVersionItem,
 };
 use bosco_core::definitions::workflow::Workflow;
 use bosco_core::{definitions, display};
@@ -143,20 +143,17 @@ impl Engine {
     }
 
     /// Propose `bytes`, the JSON text of a lang 1 definition, by `persona` in `conversation`: a
-    /// workflow, new or a new version of the one its id names, or when `source` one fixed https
-    /// fetch on a cron schedule, whose acceptance installs the event kind `source.<id>@1`. The
-    /// bytes go to the strict parser as they are: duplicate keys and fractional numbers are
-    /// refused there, never folded by an earlier decoding.
+    /// workflow, new or a new version of the one its id names. The bytes go to the strict parser
+    /// as they are: duplicate keys and fractional numbers are refused there, never folded by an
+    /// earlier decoding.
     pub async fn propose_in(
         &self,
-        source: bool,
         bytes: Vec<u8>,
         persona: &str,
         conversation: &str,
     ) -> Result<Proposal, EngineError> {
         let author = (persona.to_owned(), conversation.to_owned());
-        self.propose_definition(source, bytes, Some(author), None)
-            .await
+        self.propose_definition(bytes, Some(author), None).await
     }
 
     pub(super) async fn propose_workflow_replacement(
@@ -165,13 +162,12 @@ impl Engine {
         id: String,
         version: u64,
     ) -> Result<Proposal, EngineError> {
-        self.propose_definition(false, bytes, None, Some((id, version)))
+        self.propose_definition(bytes, None, Some((id, version)))
             .await
     }
 
     pub(crate) async fn propose_definition(
         &self,
-        source: bool,
         bytes: Vec<u8>,
         author: Option<Author>,
         base: Option<(String, u64)>,
@@ -185,15 +181,10 @@ impl Engine {
         }
         let id = fresh_id("proposal", self.clock.now());
         let (clock, host) = (self.clock.clone(), self.host());
-        let proposed = if source {
-            self.store
-                .propose_source(bytes, id, author, clock, host)
-                .await?
-        } else {
-            self.store
-                .propose_workflow(bytes, id, author, clock, host, base)
-                .await?
-        };
+        let proposed = self
+            .store
+            .propose_workflow(bytes, id, author, clock, host, base)
+            .await?;
         proposal(proposed)
     }
 
@@ -238,12 +229,7 @@ impl Engine {
         };
         let value = parse(&offered.definition)?;
         let base = offered.base_definition.as_deref().map(parse).transpose()?;
-        let source = offered.target_kind == crate::source::TARGET_KIND;
         let read = |value: &Value| {
-            if source {
-                let (starts, does) = crate::source::reading(value);
-                return Ok((crate::source::sentence(value), starts, does));
-            }
             let workflow = Workflow::read(value)
                 .map_err(|_| EngineError::Store("a proposed definition no longer reads".into()))?;
             let subscriptions = subscriptions(&workflow);
@@ -274,18 +260,15 @@ impl Engine {
             .map(|readers| {
                 readers
                     .iter()
-                    .filter(|reader| reader.reads(offered.target_kind, &offered.target_id))
+                    .filter(|reader| reader.reads(&offered.target_id))
                     .map(|reader| reader.id.clone())
                     .collect()
             });
-        let withdrawn_rights = if source {
-            Vec::new()
-        } else {
-            self.store
-                .withdrawn_workflow_rights(offered.target_id.clone(), value.clone())?
-        };
+        let withdrawn_rights = self
+            .store
+            .withdrawn_workflow_rights(offered.target_id.clone(), value.clone())?;
         Ok(DefinitionChange {
-            target_kind: offered.target_kind.to_owned(),
+            target_kind: "workflow".to_owned(),
             target_id: offered.target_id,
             version: u64::try_from(offered.version)
                 .map_err(|_| EngineError::Store("a negative version".into()))?,
@@ -305,20 +288,12 @@ impl Engine {
                 .map(|base| read(base).map(|(sentence, ..)| sentence))
                 .transpose()?,
             retired: offered.retired,
-            schedule: source
-                .then(|| crate::source::schedule_sentence(&value))
-                .flatten(),
             definition: pretty(&value)?,
             withdrawn_rights,
             reading_tools: self.reading_tools(&value),
             base_definition: base.as_ref().map(pretty).transpose()?,
             test_report: None,
         })
-    }
-
-    /// The home's approved HTTP input sources, ordered by id.
-    pub fn sources(&self) -> Result<Vec<SourceItem>, EngineError> {
-        Ok(self.store.http_sources()?)
     }
 
     /// Propose version `version` of workflow `id` again, as a new version based on the active

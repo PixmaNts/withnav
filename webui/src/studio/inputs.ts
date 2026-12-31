@@ -158,7 +158,3 @@ export function badUpstreamReads(def: Definition, nodeId: string): string[] {
     return (ns === "answer" || ns === "result" || ns === "variable") && !!id && !up.has(id);
   });
 }
-
-export function decisionCount(def: Definition): number {
-  return def.node.filter(isDecision).length;
-}

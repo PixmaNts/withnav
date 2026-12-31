@@ -73,7 +73,7 @@ aborts must not take the engine down.
 
 A limit reached ends the run at the step, without retry. The confinement is the language's and these limits,
 **not a system sandbox**. Confined CPython is not a fallback: it has full access to the host unless the
-operating system removes it, so it would need the launcher of N2 first ([the engine specification](../bosco-engine.md#8-n2-extensions)).
+operating system removes it, so it would need a sandboxed launcher first, which does not exist.
 
 ## 3. What a program sees and does
 

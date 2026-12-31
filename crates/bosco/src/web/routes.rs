@@ -21,9 +21,8 @@ use crate::persona_files::MAX_FILE_BYTES;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Class {
     Public,
-    Read,
     Owner,
-    /// A `GET` that acts: declare it so, never as [`Class::Read`] or [`Class::Owner`].
+    /// A `GET` that acts: declare it so, never as [`Class::Owner`].
     OwnerAct,
 }
 
@@ -88,7 +87,7 @@ impl Declared {
     }
 }
 
-use Class::{Owner, OwnerAct, Public, Read};
+use Class::{Owner, OwnerAct, Public};
 
 /// The paths the request budgets and the identity provider's callback name too.
 pub(super) const PAIR_EXCHANGE: &str = "/api/v1/pair/exchange";
@@ -112,7 +111,7 @@ fn table() -> impl Iterator<Item = Declared> {
         administration(),
         sign_in_settings(),
         outside_services(),
-        rights_and_sources(),
+        rights_and_outages(),
         bar_and_apps(),
         personas(),
         conversations(),
@@ -127,7 +126,7 @@ fn entry() -> Vec<Declared> {
         Public.get("/", page::page),
         Public.get("/assets/{*path}", page::asset),
         Public.get("/api/v1/health", session::health),
-        Read.get("/api/v1/health/detail", session::health_detail),
+        Owner.get("/api/v1/health/detail", session::health_detail),
         Public.post(PAIR_EXCHANGE, session::exchange),
         Public.get("/api/v1/sign-in", sign_in::ways),
         Public
@@ -135,17 +134,17 @@ fn entry() -> Vec<Declared> {
             .limit(sign_in::MAX_BODY),
         Public.post(SIGN_IN_OIDC, sign_in::oidc::start),
         Public.get(SIGN_IN_OIDC_CALLBACK, sign_in::oidc::callback),
-        Read.get("/api/v1/session", session::session),
+        Owner.get("/api/v1/session", session::session),
         Owner.post("/api/v1/logout", session::logout),
     ]
 }
 
 fn tasks() -> Vec<Declared> {
     vec![
-        Read.get("/api/v1/tasks", tasks::list),
+        Owner.get("/api/v1/tasks", tasks::list),
         Owner.post("/api/v1/tasks", tasks::create),
-        Read.get("/api/v1/tasks/{id}", tasks::detail),
-        Read.get("/api/v1/auto-tasks", auto_tasks::status),
+        Owner.get("/api/v1/tasks/{id}", tasks::detail),
+        Owner.get("/api/v1/auto-tasks", auto_tasks::status),
         Owner.patch("/api/v1/tasks/{id}", tasks::edit),
         Owner.post("/api/v1/tasks/{id}/done", tasks::finish),
         Owner.post("/api/v1/tasks/{id}/start", tasks::start),
@@ -158,12 +157,12 @@ fn tasks() -> Vec<Declared> {
 
 fn schedules() -> Vec<Declared> {
     vec![
-        Read.get("/api/v1/reminders", reminders::list),
+        Owner.get("/api/v1/reminders", reminders::list),
         Owner.post("/api/v1/reminders", reminders::create),
         Owner.post("/api/v1/reminders/{id}/cancel", reminders::cancel),
-        Read.get("/api/v1/reminder-firings", reminders::firings),
+        Owner.get("/api/v1/reminder-firings", reminders::firings),
         Owner.post("/api/v1/reminder-firings/{id}/ack", reminders::acknowledge),
-        Read.get("/api/v1/scheduled-tasks", scheduled_tasks::list),
+        Owner.get("/api/v1/scheduled-tasks", scheduled_tasks::list),
         Owner.post("/api/v1/scheduled-tasks", scheduled_tasks::create),
         Owner.post("/api/v1/scheduled-tasks/{id}/stop", scheduled_tasks::stop),
     ]
@@ -171,7 +170,7 @@ fn schedules() -> Vec<Declared> {
 
 fn displays_and_proposals() -> Vec<Declared> {
     vec![
-        Read.get("/api/v1/displays", displays::list),
+        Owner.get("/api/v1/displays", displays::list),
         Owner.post("/api/v1/displays", displays::create),
         Owner.get("/api/v1/displays/offer", displays::offered),
         Owner.patch("/api/v1/displays/{id}", displays::change),
@@ -186,8 +185,8 @@ fn displays_and_proposals() -> Vec<Declared> {
 
 fn workflows() -> Vec<Declared> {
     vec![
-        Read.get("/api/v1/workflows", workflows::list),
-        Read.get("/api/v1/workflows/{id}", workflows::detail),
+        Owner.get("/api/v1/workflows", workflows::list),
+        Owner.get("/api/v1/workflows/{id}", workflows::detail),
         Owner.get("/api/v1/workflows/{id}/definition", workflows::definition),
         Owner.get("/api/v1/workflows/{id}/pause", workflows::read_pause),
         Owner.post("/api/v1/workflows/{id}/pause", workflows::pause),
@@ -199,10 +198,10 @@ fn workflows() -> Vec<Declared> {
         Owner.post("/api/v1/workflows/{id}/retire", workflows::retire),
         Owner.post("/api/v1/workflows/{id}/restore", workflows::restore),
         Owner.post("/api/v1/workflows/{id}/run", workflows::run_now),
-        Read.get("/api/v1/workflows/{id}/versions", workflows::versions),
+        Owner.get("/api/v1/workflows/{id}/versions", workflows::versions),
         Owner.post("/api/v1/workflows/{id}/rollback", workflows::rollback),
-        Read.get("/api/v1/runs", workflows::runs),
-        Read.get("/api/v1/runs/{id}", workflows::run),
+        Owner.get("/api/v1/runs", workflows::runs),
+        Owner.get("/api/v1/runs/{id}", workflows::run),
         Owner.get(
             "/api/v1/runs/{id}/cancellation",
             workflows::read_cancellation,
@@ -213,7 +212,7 @@ fn workflows() -> Vec<Declared> {
 
 fn models_and_secrets() -> Vec<Declared> {
     vec![
-        Read.get("/api/v1/admin", admin::state),
+        Owner.get("/api/v1/admin", admin::state),
         Owner.post("/api/v1/admin/catalogue", admin::write_catalogue),
         Owner.post("/api/v1/admin/assignments", admin::write_assignments),
         Owner.post("/api/v1/admin/providers/{id}/key", admin::store_key),
@@ -241,7 +240,7 @@ fn models_and_secrets() -> Vec<Declared> {
             admin::replace_undo,
         ),
         Owner.post("/api/v1/admin/providers/{id}/test", admin::test),
-        Read.get("/api/v1/admin/models/usage", admin::usage),
+        Owner.get("/api/v1/admin/models/usage", admin::usage),
     ]
 }
 
@@ -322,7 +321,7 @@ fn outside_services() -> Vec<Declared> {
     ]
 }
 
-fn rights_and_sources() -> Vec<Declared> {
+fn rights_and_outages() -> Vec<Declared> {
     vec![
         Owner.get("/api/v1/admin/rights", rights::view),
         Owner.delete("/api/v1/admin/rights/rules/{id}", rights::withdraw_rule),
@@ -331,9 +330,7 @@ fn rights_and_sources() -> Vec<Declared> {
             "/api/v1/admin/rights/workflows/{id}/withdraw",
             rights::withdraw_right,
         ),
-        Read.get("/api/v1/outages", sources::outages),
-        Read.get("/api/v1/sources", sources::list),
-        Owner.post("/api/v1/sources/{id}/stop", sources::stop_source),
+        Owner.get("/api/v1/outages", workflows::outages),
     ]
 }
 
@@ -374,13 +371,13 @@ fn bar_and_apps() -> Vec<Declared> {
 
 fn personas() -> Vec<Declared> {
     vec![
-        Read.get("/api/v1/personas", conversations::personas),
-        Read.get("/api/v1/personas/{persona}/tools", conversations::tools),
+        Owner.get("/api/v1/personas", conversations::personas),
+        Owner.get("/api/v1/personas/{persona}/tools", conversations::tools),
         Owner.get(
             "/api/v1/personas/{persona}/workflow-tools",
             conversations::workflow_tools,
         ),
-        Read.get("/api/v1/personas/{persona}/models", conversations::models),
+        Owner.get("/api/v1/personas/{persona}/models", conversations::models),
         OwnerAct.get(
             "/api/v1/personas/{persona}/definition",
             persona_definition::get,
@@ -422,7 +419,7 @@ fn personas() -> Vec<Declared> {
 fn conversations() -> Vec<Declared> {
     vec![
         Owner.get("/api/v1/conversations/search", conversation_search::search),
-        Read.get(
+        Owner.get(
             "/api/v1/personas/{persona}/conversations",
             conversations::list,
         ),
@@ -430,7 +427,7 @@ fn conversations() -> Vec<Declared> {
             "/api/v1/personas/{persona}/conversations",
             conversations::create,
         ),
-        Read.get(
+        Owner.get(
             "/api/v1/personas/{persona}/conversations/{id}",
             conversations::get,
         ),
@@ -454,15 +451,15 @@ fn conversations() -> Vec<Declared> {
             "/api/v1/personas/{persona}/conversations/{id}/questions/{question_id}",
             conversations::answer_question,
         ),
-        Read.get(
+        Owner.get(
             "/api/v1/personas/{persona}/conversations/{id}/events",
             conversations::events,
         ),
-        Read.get(
+        Owner.get(
             "/api/v1/personas/{persona}/conversations/{id}/skills",
             conversations::skills,
         ),
-        Read.get(
+        Owner.get(
             "/api/v1/personas/{persona}/conversations/{id}/context",
             conversations::context,
         ),

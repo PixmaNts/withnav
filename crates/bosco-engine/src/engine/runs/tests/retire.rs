@@ -7,9 +7,7 @@ use super::branch::fresh;
 use super::callable::callable_definition;
 use super::*;
 use crate::WorkflowCall;
-use crate::engine::{
-    Finish, NewTask, WorkflowRetirementAction as Action, WorkflowRetirementOutcome as Outcome,
-};
+use crate::engine::{WorkflowRetirementAction as Action, WorkflowRetirementOutcome as Outcome};
 
 fn flow(id: &str, subscribe: Value) -> Value {
     json!({
@@ -169,44 +167,6 @@ async fn a_retired_recurring_workflow_waits_for_nothing_and_resumes_at_the_next_
     assert!(states(&engine, "cinq").is_empty());
     clock.advance(Duration::from_secs(5 * 60));
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_the_owner_finishes_while_its_workflow_is_retired_wakes_nothing() {
-    let (_dir, clock, engine) = fresh();
-    let task = engine
-        .create_owner_task(
-            NewTask {
-                title: "t".into(),
-                description: String::new(),
-                category: "c".into(),
-                due_at: None,
-                assignee: "owner".into(),
-                result_request: false,
-            },
-            crate::ports::clock::Clock::now(&clock),
-        )
-        .await
-        .unwrap()
-        .item;
-    propose(
-        &engine,
-        &flow(
-            "suite",
-            json!([{"event": "kanban.owner_done@1", "task_id": task.id, "revision": task.revision}]),
-        ),
-        true,
-    )
-    .await;
-    retire(&engine, "suite").await;
-    let finished = engine
-        .finish_task_as_owner(&task.id, task.revision)
-        .await
-        .unwrap();
-    assert!(matches!(finished, Finish::Done(_)), "{finished:?}");
-    restore(&engine, "suite").await;
-    engine.drain_runs().await.unwrap();
-    assert!(states(&engine, "suite").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

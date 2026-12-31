@@ -124,12 +124,12 @@ fn refused_edit(task: &TaskItem, fields: &TaskFields) -> Option<String> {
     if task.agent.is_some() {
         return Some(ASK_AGAIN.into());
     }
-    // To do, automatic tasks would start a failed persona task again without a word.
+    // To do, automatic tasks would start a failed or stopped persona task again without a word.
     let to_persona = match &fields.assignee {
         Some(assignee) => matches!(assignee, Assignee::Persona(_)),
         None => task.assignee.kind == "persona",
     };
-    if target == TaskState::Todo && task.state == "failure" && to_persona {
+    if target == TaskState::Todo && task.relaunches() && to_persona {
         return Some(RELAUNCH_NOT_REOPEN.into());
     }
     if target == TaskState::Waiting && task.state != "todo" {
@@ -170,9 +170,9 @@ pub enum OwnerOutcome {
     Dependency(DependencyRefusal),
 }
 
-/// What the owner reads when a failed persona task is put back to todo instead of being
-/// relaunched: it may already have called an outside tool.
-const RELAUNCH_NOT_REOPEN: &str = "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
+/// What the owner reads when a persona task that [`TaskItem::relaunches`] is put back to todo
+/// instead: it may already have called an outside tool.
+const RELAUNCH_NOT_REOPEN: &str = "une tâche d’un persona échouée, ou arrêtée alors qu’elle a peut-être déjà envoyé quelque chose, se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
 const BUSY: &str = "a running or waiting task belongs to its session or to the event it waits on";
 
 /// What the owner reads when he tries to start again work given to an outside agent.

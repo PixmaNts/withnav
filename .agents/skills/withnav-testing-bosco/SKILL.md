@@ -35,7 +35,7 @@ Below, `A` stands for `bosco` or `bosco --home <dir>`. A service installed with
 ## Safety on a real instance
 
 - Never read or print a secret: not `config/auth.json`, the env file, the credentials folder, the
-  vault key, the Telegram token or `BOSCO_TOKEN`. Keys are typed by the owner, in the page.
+  vault key or the Telegram token. Keys are typed by the owner, in the page.
 - Never run `pair --revoke-all`, never press « Déconnecter tous les autres », and never revoke or
   replace a right, a rule, a secret, a source or a key the run did not create.
 - Restore only into a new, empty folder, and never `serve` it: it holds the real keys and the real
@@ -121,7 +121,7 @@ Run the short pass first, then these in order. F2 to F11 share one conversation 
 throwaway home, except what needs Telegram.
 
 - **F1 First start ($).** On a throwaway home, without printing the token:
-  `BOSCO_TOKEN=$(openssl rand -hex 32) bosco --home <new-tmp>/home serve --listen
+  `bosco --home <new-tmp>/home serve --listen
   127.0.0.1:<free port>` in its own terminal, then `bosco --home <new-tmp>/home pair --url
   http://127.0.0.1:<port>`, opened in a private window. PASS when « Connectez un fournisseur »
   shows; the owner types a key, « Tester la connexion » gives « Connexion réussie », « Continuer »,

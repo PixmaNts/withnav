@@ -13,7 +13,7 @@ import type { SecretView } from "../api/types";
 vi.mock("../api/queries", () => ({
   keys: { session: (id: string) => ["session", id], sessions: (ws: string) => ["sessions", ws] },
   useSessionSummary: (id: string | null) => ({ data: id ? { session_id: id, actor_state: "idle", workspace: "/work", bypass: false, bypass_seq: 0, read_only: false } : undefined }),
-  useAgents: () => ({}), useModels: () => ({}), useContextSnapshot: () => ({}),
+  useAgents: () => ({}), useModels: () => ({}),
 }));
 vi.mock("./chatQueries", () => ({
   useSummaryQuery: (_client: unknown, id: string | null) => ({ data: id ? { session_id: id, actor_state: "idle", workspace: "/work", bypass: false, bypass_seq: 0, read_only: false } : undefined }),

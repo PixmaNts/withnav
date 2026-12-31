@@ -14,7 +14,6 @@ use bosco::web::{Class, routes};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const OFF: &str = "off-anyone-can-take-control";
 const FLAG: &str = "--dangerously-disable-authentication";
 /// A website whose name was made to lead to this machine.
@@ -66,7 +65,6 @@ impl Home {
             .env_remove(bosco::vault::CREDENTIALS_ENV)
             // Keep key resolution away from the user's real configuration directory.
             .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
-            .env("BOSCO_TOKEN", TOKEN)
             .env("BOSCO_TEST_MODEL_KEY", "test-key");
         command
     }
@@ -295,9 +293,9 @@ fn anyone_who_reaches_the_address_is_the_owner() {
 
 // Given authentication off
 // When a change comes without the page's header, or from another website, or from no origin
-// Then it is refused as before, and nothing is written; the bearer stays read-only
+// Then it is refused as before, and nothing is written
 #[test]
-fn the_checks_of_a_change_and_the_bearers_limits_stay() {
+fn the_checks_of_a_change_stay() {
     let home = Home::with(json!(OFF));
     let server = home.serve();
     let (host, origin) = (server.host(), server.origin());
@@ -315,19 +313,7 @@ fn the_checks_of_a_change_and_the_bearers_limits_stay() {
         forbidden("origin")
     );
     assert_eq!(create(&[header]), forbidden("origin"));
-    let bearer = format!("Bearer {TOKEN}");
-    let bearer = ("authorization", bearer.as_str());
-    assert_eq!(
-        create(&[header, ("origin", &origin), bearer]),
-        forbidden("owner_only")
-    );
     assert_eq!(server.get("/api/v1/tasks").json()["items"], json!([]));
-    assert_eq!(
-        server.get_as("/api/v1/session", bearer).json(),
-        json!({"via": "bearer"})
-    );
-    let wrong = server.get_as("/api/v1/session", ("authorization", "Bearer wrong"));
-    assert_eq!(wrong.code(), (401, "unauthenticated".to_owned()));
 }
 
 /// A home whose Bosco has a model, so that a conversation can be opened.
@@ -659,17 +645,18 @@ fn health_says_it_and_does_not_fail() {
         let said = String::from_utf8(health.stderr).unwrap();
         (report["authentication"].clone(), said)
     };
-    let detail = |server: &Server| {
-        let bearer = format!("Bearer {TOKEN}");
-        let detail = server.get_as("/api/v1/health/detail", ("authorization", &bearer));
+    // A browser paired before anything turns authentication off.
+    let detail = |server: &Server, browser: &str| {
+        let detail = server.get_as("/api/v1/health/detail", ("cookie", browser));
         detail.json()["authentication"].clone()
     };
     let server = home.serve();
-    assert_eq!(detail(&server), "on");
+    let browser = cookie_of(&server.exchange(&code_of(&home)));
+    assert_eq!(detail(&server, &browser), "on");
     assert_eq!(read(&home), (json!("on"), String::new()));
     // Written while a server runs with it on: that server still asks.
     home.write(&json!({ "authentication": OFF }));
-    assert_eq!(detail(&server), "on");
+    assert_eq!(detail(&server, &browser), "on");
     drop(server);
     let (state, said) = read(&home);
     assert_eq!(state, "off");
@@ -683,7 +670,7 @@ fn health_says_it_and_does_not_fail() {
 
     home.write(&json!({}));
     let server = home.serve_with("127.0.0.1:0", &[FLAG]);
-    assert_eq!(detail(&server), "off");
+    assert_eq!(detail(&server, ""), "off");
     let (state, said) = read(&home);
     assert_eq!(state, "off");
     warning(&said);

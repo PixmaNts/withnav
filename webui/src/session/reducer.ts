@@ -9,6 +9,9 @@
 import { NAV_WORDS, type ChatWords } from "./words";
 import type { ContextSnapshot, Envelope, ImageRef } from "../api/types";
 import { goalNote, outcomeText, remembered } from "./outcome";
+import { tokens } from "../lib/format";
+
+export { tokens };
 import { parseWake, type WakeNote } from "./wake";
 
 export type ToolStatus = "running" | "ok" | "error" | "denied" | "interrupted";
@@ -31,6 +34,8 @@ export type Question = {
   type: "question"; text: string; questionCallId?: string; choices?: AskChoices; answer?: AskAnswer; ignored?: boolean;
   /** Set for a `request_secret`: the card asks for a value instead of an answer. */
   secret?: SecretRequest; secretNote?: SecretNote; agent?: string | null;
+  /** The turn that waited on it was cancelled: nav no longer takes an answer. */
+  withdrawn?: true;
 };
 
 const TTLS: SecretTtl[] = ["1h", "24h", "session"];
@@ -165,13 +170,23 @@ export interface Child {
 
 export type Activity = "idle" | "running" | "stopped";
 
+export interface CallRequest {
+  id: string;
+  name: string;
+  args: unknown;
+}
+
 export interface SessionView {
   bypass: boolean;
   bypassSeq: number;
   /** Whether bypass changes are told in the transcript: only where the server has nav's bypass. */
   bypassNotices: boolean;
+  /** The mode as the events read so far left it; `bypass` may already hold a newer one, from the summary. */
+  bypassRead: boolean;
   items: Item[];
   tools: Record<string, ToolCall>;
+  /** The calls the latest model response asked for, with their whole arguments. */
+  lastCalls: CallRequest[];
   permissions: Record<string, Permission>;
   children: Record<string, Child>;
   activity: Activity;
@@ -183,6 +198,10 @@ export interface SessionView {
   currentTurn: string | null;
   /** A turn parked for the owner: out of steps, or held by the watchdog. */
   pause: { kind: "budget" | "watchdog"; token?: { incarnation: string; hold_id: string } } | null;
+  /** A compaction under way, or asked for when the running turn ends. */
+  compaction: "running" | "deferred" | null;
+  /** The event that last refused a skill the server had accepted: its text is given back. */
+  skillRefused: number | null;
   /** The workspace from `session.start`. */
   workspace: string | null;
   startedAt: string | null;
@@ -197,8 +216,10 @@ export const emptyView = (): SessionView => ({
   bypass: false,
   bypassSeq: -1,
   bypassNotices: true,
+  bypassRead: false,
   items: [],
   tools: {},
+  lastCalls: [],
   permissions: {},
   children: {},
   activity: "idle",
@@ -209,6 +230,8 @@ export const emptyView = (): SessionView => ({
   lastSeq: null,
   currentTurn: null,
   pause: null,
+  compaction: null,
+  skillRefused: null,
   workspace: null,
   startedAt: null,
   endedAt: null,
@@ -223,6 +246,44 @@ export function authorOf(source: string): "captain" | "navigator" | "subagent" {
   if (source === "captain" || source === "driver" || source.startsWith("captain:") || source.startsWith("user:") && source !== "user:subagent") return "captain";
   if (source === "nav" || source.startsWith("nav:") || source === "navigator" || source.startsWith("navigator:")) return "navigator";
   return "subagent";
+}
+
+/** What the server puts where it cut arguments too long to review, keeping their head and their tail. */
+export const ELIDED = "\n...[output elided]...\n";
+
+const sortedKeys = (_: string, value: unknown) =>
+  value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
+
+/**
+ * The arguments of the call asked about, whole when the request shows them cut: the same call of the
+ * latest response, whose text has the head and the tail that were kept. Provider call ids are reused,
+ * and a subagent's are its own: its own stream holds its responses.
+ */
+function wholeArguments(shown: string, request: { tool_call_id?: unknown; tool?: unknown; child_session_id?: unknown }, calls: CallRequest[]): string {
+  const [head, tail] = shown.split(ELIDED);
+  if (tail === undefined || request.child_session_id) return shown;
+  const [call, another] = calls.filter((c) => c.id === request.tool_call_id && c.name === request.tool);
+  if (!call || another) return shown;
+  // The server writes object keys in order.
+  const text = JSON.stringify(call.args, sortedKeys);
+  return text.startsWith(head!) && text.endsWith(tail) ? text : shown;
+}
+
+/** `view` with a context snapshot, from its live event or read back; an older one is ignored. */
+export function withContext(view: SessionView, p: Envelope["payload"] | ContextSnapshot): SessionView {
+  const read = p as Partial<ContextSnapshot>;
+  if (typeof read?.window !== "number" || typeof read.percent !== "number") return view;
+  // Revisions only order snapshots of one incarnation; a new one replaces.
+  const current = view.context;
+  if (current && current.incarnation === read.incarnation && current.revision > read.revision!) return view;
+  return { ...view, context: read as ContextSnapshot };
+}
+
+/** `view` with an authorisation the server says is settled, though no event has said how. */
+export function withExpired(view: SessionView, requestId: string): SessionView {
+  const perm = view.permissions[requestId];
+  if (!perm || perm.resolution) return view;
+  return { ...view, permissions: { ...view.permissions, [requestId]: { ...perm, resolution: "expired" } } };
 }
 
 /** Applies one envelope. Returns the same object when nothing changed. */
@@ -246,6 +307,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       next.endedAt = envelope.occurred_at;
       next.currentTurn = null;
       next.pause = null;
+      next.compaction = null;
       next.items = next.items.map((item) => (item.kind === "turn" && item.status === "running" ? { ...item, status: "interrupted" } : item));
       next.permissions = mapRecord(next.permissions, (perm) => (perm.resolution || perm.kept ? perm : { ...perm, resolution: "cancelled" }));
       next.tools = mapRecord(next.tools, (call) => (call.status === "running" ? { ...call, status: "interrupted" } : call));
@@ -275,7 +337,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         // A written message settles what waits: the agent reads it in place of a secret, or as the
         // answer to a choice.
         next.items = next.items.map((item) => item.kind === "turn" ? { ...item, parts: item.parts.map((part) => {
-          if (part.type !== "question") return part;
+          if (part.type !== "question" || part.withdrawn) return part;
           if (part.secret && !part.secretNote) return { ...part, secretNote: { name: part.secret.name, outcome: "declined" as const, requestId: part.questionCallId } };
           if (part.choices && !part.answer && !part.ignored && !p.answer) return { ...part, answer: { question_call_id: part.questionCallId!, selected: [] } };
           return part;
@@ -323,6 +385,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
     }
     case "llm.response": {
       const message = p.message ?? {};
+      next.lastCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
       const stepId = str(p.step_id);
       return updateTurn(next, str(p.turn_id), (turn) => {
         const out = setText(turn, stepId, str(message.text));
@@ -332,7 +395,9 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
     }
     case "tool.pre_call": {
       const id = str(p.tool_call_id, `c:${envelope.seq}`);
-      next.tools = { ...next.tools, [id]: { id, name: str(p.name, "tool"), args: p.args, status: "running" } };
+      // Who allowed the call is told here, or with its result.
+      const gate = p.permission_gate ? { metadata: { permission_gate: p.permission_gate } } : {};
+      next.tools = { ...next.tools, [id]: { id, name: str(p.name, "tool"), args: p.args, status: "running", ...gate } };
       return updateTurn(next, next.currentTurn ?? "", (turn) => {
         const last = turn.parts[turn.parts.length - 1];
         if (last?.type === "tools") {
@@ -346,10 +411,11 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       const id = str(p.tool_call_id, `c:${envelope.seq}`);
       const existing = next.tools[id] ?? { id, name: str(p.name, "tool"), args: undefined, status: "running" as ToolStatus };
       const status: ToolStatus = p.status === "ok" ? "ok" : p.status === "denied" ? "denied" : p.status === "interrupted" ? "interrupted" : "error";
-      next.tools = { ...next.tools, [id]: { ...existing, status, output: str(p.output), metadata: p.metadata } };
+      next.tools = { ...next.tools, [id]: { ...existing, status, output: str(p.output), metadata: existing.metadata ? { ...existing.metadata, ...p.metadata } : p.metadata } };
       return next;
     }
     case "turn.end": {
+      if (next.compaction === "running") next.compaction = null;
       const turnId = str(p.turn_id, next.currentTurn ?? "");
       const outcome = str(p.outcome);
       const status: Turn["status"] =
@@ -360,7 +426,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       // A turn yielded to a waiting permission is not over for the Captain.
       const waiting = status === "yielded" && Object.values(next.permissions).some((perm) => !perm.resolution);
       next.activity = next.activity === "stopped" ? "stopped" : waiting ? "running" : "idle";
-      const updated = updateTurn(next, turnId, (turn) => ({ ...turn, status, error, durationMs: typeof p.duration_ms === "number" ? p.duration_ms : undefined }));
+      const updated = updateTurn(next, turnId, (turn) => ({ ...turn, status, error, durationMs: typeof p.duration_ms === "number" ? (turn.durationMs ?? 0) + p.duration_ms : turn.durationMs }));
       updated.tools = mapRecord(updated.tools, (call) => (call.status === "running" && status !== "done" && status !== "yielded" ? { ...call, status: "interrupted" } : call));
       return updated;
     }
@@ -369,6 +435,10 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       // `yielded` (waiting on the Captain) leaves the activity turn.end set.
       if (p.to === "running") next.activity = "running";
       else if (p.to === "idle") next.activity = next.activity === "stopped" ? "stopped" : "idle";
+      // Cancelling a turn that waited on a question says nothing else of the question.
+      if (p.reason === "cancelled") {
+        next.items = next.items.map((item) => (item.kind === "turn" ? { ...item, parts: item.parts.map((part) => (part.type === "question" && !part.answer ? { ...part, withdrawn: true as const } : part)) } : item));
+      }
       return next;
     case "agent.yield": {
       if (p.kind === "budget" || p.kind === "watchdog") {
@@ -402,7 +472,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           agent: str(p.agent, "build"),
           reason: str(p.reason),
           scope: { kind: str(p.scope?.kind), value: str(p.scope?.value) },
-          arguments: str(p.arguments),
+          arguments: wholeArguments(str(p.arguments), p, next.lastCalls),
           alwaysLabel: typeof p.always_label === "string" ? p.always_label : undefined,
           summary: typeof p.summary === "string" ? p.summary : undefined,
           skillName: typeof p.skill_script?.skill === "string" ? p.skill_script.skill : undefined,
@@ -458,11 +528,16 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
     }
     case "session.bypass": {
       if (typeof p.enabled !== "boolean") return next;
+      const wasOn = next.bypassRead;
+      next.bypassRead = p.enabled;
       if (envelope.seq > next.bypassSeq) {
         next.bypass = p.enabled;
         next.bypassSeq = envelope.seq;
       }
-      return str(p.by) === "system:resume" && next.bypassNotices ? notice(next, envelope.seq, bypassNotice(p.enabled, str(p.by)), "info") : next;
+      // A reopened session is parked on nothing: nav does not restore a pause.
+      if (str(p.by) === "system:resume") next.pause = null;
+      // A reopened session always starts without bypass: worth a line only when it had it.
+      return str(p.by) === "system:resume" && wasOn && next.bypassNotices ? notice(next, envelope.seq, bypassNotice(p.enabled, str(p.by)), "info") : next;
     }
     case "session.agent_changed": {
       // Turns before the first change ran as `previous`: label them now.
@@ -472,14 +547,13 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     }
     case "context.updated":
-      if (typeof p.window === "number" && typeof p.percent === "number") {
-        const current = next.context;
-        // Revisions only order snapshots of one incarnation; a new one replaces.
-        if (current && current.incarnation === p.incarnation && current.revision > p.revision) return next;
-        next.context = p as ContextSnapshot;
-      }
+      return withContext(next, p);
+    // Live only: said at each pass, ended by its result, `context.compacted` or the end of the turn.
+    case "context.compacting":
+      next.compaction = next.compaction ?? "running";
       return next;
     case "context.compacted":
+      if (next.compaction === "running") next.compaction = null;
       return notice(next, envelope.seq, wordsOf(next).compacted(tokens(p.estimate_before), tokens(p.estimate_after)), "info");
     case "goal.updated":
     case "goal.cleared":
@@ -487,6 +561,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       return next;
     case "command.result": {
       const name = str(p.name);
+      if (name === "compact") next.compaction = p.ok !== false && p.data?.applies === "after_turn" ? "deferred" : null;
+      if (name === "skill" && p.ok === false) next.skillRefused = envelope.seq;
       // Not commands: a question ignored, and what the watchdog says, as the terminal client shows it.
       if (name === "question") {
         next.items = next.items.map((item) => item.kind === "turn" ? {
@@ -494,6 +570,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
         } : item);
         return next;
       }
+      // Not a command either: the runtime could not save the turn that just ended.
+      if (name === "save") return notice(next, envelope.seq, str(p.error), "error");
       if (name === "watchdog") return p.data?.captain_committed || !str(p.data?.message) ? next : notice(next, envelope.seq, str(p.data.message), "info");
       if (p.ok !== false && ["goal_check", "remember", "forget", "memory"].includes(name)) next.sessionEpoch += 1;
       if (p.ok !== false && name === "goal_check") {
@@ -653,13 +731,6 @@ function setText(turn: Turn, stepId: string, text: string): Turn {
   return { ...turn, parts };
 }
 
-export function tokens(n: unknown): string {
-  if (typeof n !== "number" || !Number.isFinite(n)) return "?";
-  if (n >= 999_500) return `${Math.round(n / 100_000) / 10}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(n);
-}
-
 /** The permissions still waiting for an answer. */
 export function openPermissions(view: SessionView): Permission[] {
   return Object.values(view.permissions).filter((perm) => !perm.resolution);
@@ -669,7 +740,7 @@ export function openPermissions(view: SessionView): Permission[] {
 export function waitingSecret(view: SessionView): Question | undefined {
   for (const item of view.items) {
     if (item.kind !== "turn") continue;
-    for (const part of item.parts) if (part.type === "question" && part.secret && !part.secretNote) return part;
+    for (const part of item.parts) if (part.type === "question" && part.secret && !part.secretNote && !part.withdrawn) return part;
   }
   return undefined;
 }

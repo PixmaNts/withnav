@@ -27,6 +27,9 @@ the link is lost it cannot know what it did.
   the run: a run that dies stops renewing and the board's sweep fails its task. A run whose
   renewal is refused stops its agent. The sweep leaves the tasks whose run is alive in the
   process, whatever their lock says: a machine that slept past a lease loses nothing.
+- **Bypass by default.** Bosco sets an agent that offers a mode without questions to that mode,
+  because its normal mode asks too often (owner, 2026-12-25). The owner chooses another mode on the
+  agent's sheet.
 - **Never again.** The agent may have acted. No claim, relaunch, reopening or automatic start
   takes a task that has a `task_agent` row; a restart or a lost worker fails it as « résultat
   inconnu ». To ask again, the owner asks in conversation, which makes a new task.
@@ -34,6 +37,8 @@ the link is lost it cannot know what it did.
 
 ## Consequences
 
+- The owner talking to an outside agent directly, in a conversation, is not built: it waits for real
+  use (owner, 2026-12-25).
 - A stop or a deadline the agent did not confirm only killed the process here: over SSH the work
   may go on, and the task says so.
 - The call follows the ordinary permission flow, exactly as `persona_delegate`: the owner's

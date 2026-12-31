@@ -39,7 +39,7 @@ and sent its external call a second time (2026-12-22).
   date, before any other file. The first `serve` settles the home before it starts anything and only
   then removes it. Backups leave it out.
 - **One transaction** (`store/restored.rs`) stops every unfinished run through the code that ends a
-  cancelled one, skips the schedules, HTTP sources and scheduled tasks due since, blocks the tasks an
+  cancelled one, skips the schedules and scheduled tasks due since, blocks the tasks an
   automatic persona would take, and writes the summary incident. The incident's id is the
   restore's: a start cut off between the commit and the removal finds it and changes nothing.
 - **Schedules** are skipped with the cursors a workflow brought back from retirement already uses,
@@ -64,6 +64,6 @@ and sent its external call a second time (2026-12-22).
 - Each backup is a whole copy: seven of them take seven times the home, and the page shows how much.
 - A stop while a backup is being copied waits for the copy, as for one made from the page, and may be
   cut off by systemd; the next start makes it again.
-- A restored home knows nothing of what arrived after its backup. A workflow or an HTTP source that
+- A restored home knows nothing of what arrived after its backup. A workflow that
   reads a mailbox or a feed again treats it as new at its next occurrence, even if the source home
   handled it. No local rule can tell; the incident and the README say so.

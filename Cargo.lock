@@ -6497,32 +6497,23 @@ dependencies = [
 
 [[package]]
 name = "withnav"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "bytes",
  "clap",
  "crossterm",
- "directories",
- "encoding_rs",
- "evalexpr",
  "flate2",
  "futures",
  "futures-util",
  "getrandom 0.2.17",
- "gif",
- "globset",
  "hex",
- "htmd",
  "html2text",
  "http-body-util",
  "hyper",
  "hyper-util",
  "ignore",
- "image",
- "imagesize",
  "include_dir",
  "insta",
  "instinct-flow",
@@ -6531,11 +6522,9 @@ dependencies = [
  "ratatui",
  "regex",
  "reqwest",
- "resvg",
  "rmcp",
  "rusqlite",
  "serde",
- "serde-saphyr",
  "serde_json",
  "sha2 0.11.3",
  "similar 3.2.1",
@@ -6544,7 +6533,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
- "toml",
  "tower",
  "tower-lsp-server",
  "tracing",
@@ -6602,7 +6590,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-harness"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6681,7 +6669,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-session-http"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "axum",
  "futures",

@@ -439,12 +439,6 @@ async fn the_page_is_told_which_value_is_wrong() {
         ["/public_origin", "/trusted_proxies/1", "/trusted_proxies/2"]
     );
     assert!(!home.join("config/bosco.json").exists());
-    // The bearer reads nothing of it.
-    let bearer = format!("Bearer {TOKEN}");
-    let bearer = server
-        .send(Method::GET, ACCESS, &[("authorization", &bearer)], None)
-        .await;
-    assert_eq!(bearer.status(), StatusCode::FORBIDDEN);
 }
 
 // Given a wrong value in the file and the options that repair it on the command line

@@ -9,8 +9,7 @@ use serde_json::{Value, json};
 use time::format_description::well_known::{Rfc2822, Rfc3339};
 
 use bosco_core::app::{origin, within};
-
-use crate::source_fetch::is_public;
+use withnav_harness::tools::fetch::destination::is_public;
 
 const BODY: usize = 5 << 20;
 const PATIENCE: Duration = Duration::from_secs(25);
@@ -363,6 +362,17 @@ fn instant(written: &str) -> String {
         .unwrap_or_else(|| written.to_owned())
 }
 
+/// Spawns `router` on a loopback port the OS picks and returns its address.
+#[cfg(test)]
+pub(super) async fn serve_loopback(router: axum::Router) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    addr
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;
@@ -371,7 +381,6 @@ mod tests {
     use axum::routing::get as route;
 
     use super::*;
-    use crate::source_fetch::serve_loopback;
 
     // Given an RSS feed and an Atom one, as sites write them
     // When each is decoded

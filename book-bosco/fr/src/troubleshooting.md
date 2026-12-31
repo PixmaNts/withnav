@@ -16,11 +16,10 @@ journalctl --user -u bosco -n 50
 
 | Message | Que faire |
 |---|---|
-| `BOSCO_TOKEN must be set before serving` | Créez le jeton : [étape 5](install.md#5-créer-le-jeton-du-serveur) |
 | `must contain at least 32 visible ASCII characters` | Jeton trop court : refaites la même étape et effacez l’ancienne ligne |
 | `run serve first` | Ajoutez `--home ~/bosco-home`, ou démarrez Bosco une première fois |
 | `is in use by another process` | Bosco tourne déjà sur ce dossier : arrêtez-le |
-| `secrets vault: locked:key_missing` | [Créez le coffre](install.md#6-créer-le-coffre-des-secrets) ou remettez sa clé |
+| `secrets vault: locked:key_missing` | [Créez le coffre](install.md#5-créer-le-coffre-des-secrets) ou remettez sa clé |
 | `already exists; pass --force` | Le service est déjà écrit : ajoutez `--force` |
 
 ## Dans la page
@@ -74,7 +73,7 @@ Ce qui était prévu continue, et les [questions attendent toujours](answering.m
 | Un workflow ne donne pas d’échéance à une tâche | Ajoutez-la avec « Modifier » |
 | Seul un workflow programmé a « Lancer maintenant » | Donnez-lui un horaire, ou lancez-le par une [note](workflows.md#une-note-de-vous) |
 | Une étape de décision demande un modèle « Décision » | Sans lui, demandez une condition simple |
-| Une app ne surveille rien au fil de l’eau | Utilisez un workflow avec une [source](workflows.md#une-source) |
+| Une app ne surveille rien au fil de l’eau | Utilisez un [workflow programmé](workflows.md#un-horaire-répété) |
 | Une app ne lit pas seule un PDF | Accordez un outil MCP qui le lit, ou donnez le CSV |
 | Bosco n’additionne pas à votre place | Demandez un outil qui donne les totaux |
 | Un rappel ne s’affiche que dans la page | Voir [les rappels](tasks.md#poser-un-rappel) |

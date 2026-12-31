@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 #[path = "support/host.rs"]
 mod host;
 
-use host::{DEVICES, HERE, Home, ORIGIN, TOKEN, assert_code, json_of, loopback, now_ms};
+use host::{DEVICES, HERE, Home, ORIGIN, assert_code, json_of, loopback, now_ms};
 
 const LINKS: &str = "/api/v1/admin/devices/links";
 const OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
@@ -343,8 +343,7 @@ async fn disconnecting_the_others_cancels_every_pending_link() {
     assert_eq!(listed["pending_links"], json!([]));
 }
 
-// Given the read-only bearer, a browser without the request header, one at another origin, and
-//   no credential
+// Given a browser without the request header, one at another origin, and no credential
 // When they call any route of the devices, the list included
 // Then each is refused, and nothing is minted, cancelled or disconnected
 #[tokio::test]
@@ -356,7 +355,6 @@ async fn only_the_owners_page_reaches_the_devices() {
     let before = home.list(&owner).await;
     let one = format!("{DEVICES}/{}", text(&other(&before)["id"]));
     let cancel = format!("{LINKS}/{}", text(&link["id"]));
-    let bearer = format!("Bearer {TOKEN}");
     for (method, path) in [
         ("GET", DEVICES),
         ("POST", LINKS),
@@ -364,20 +362,6 @@ async fn only_the_owners_page_reaches_the_devices() {
         ("DELETE", one.as_str()),
         ("POST", OTHERS),
     ] {
-        let as_bearer = home
-            .send(
-                HERE,
-                method,
-                path,
-                "",
-                &[
-                    ("authorization", bearer.as_str()),
-                    ("origin", ORIGIN),
-                    ("x-bosco-request", "1"),
-                ],
-            )
-            .await;
-        assert_code(as_bearer, StatusCode::FORBIDDEN, "owner_only").await;
         let nobody = home.send(HERE, method, path, "", &[]).await;
         assert_code(nobody, StatusCode::UNAUTHORIZED, "unauthenticated").await;
         if method == "GET" {

@@ -63,17 +63,20 @@ pub struct DelegatedTask {
 pub enum OwnerClaim {
     /// A task to do.
     Start,
-    /// A failed task, confirmed by the owner. It goes straight to running: back to do, the board
-    /// could take it before he confirms or after he cancels.
+    /// A task that [`TaskItem::relaunches`], confirmed by the owner. It goes straight to running:
+    /// back to do, the board could take it before he confirms or after he cancels.
     Relaunch,
 }
 
 impl OwnerClaim {
-    /// The state a task is in to be taken this way.
-    pub fn from_state(self) -> TaskState {
+    /// The state `task` is taken from this way; `None` when it cannot be.
+    pub fn takes(self, task: &TaskItem) -> Option<TaskState> {
         match self {
-            Self::Start => TaskState::Todo,
-            Self::Relaunch => TaskState::Failure,
+            Self::Start => (task.state == "todo").then_some(TaskState::Todo),
+            Self::Relaunch => task
+                .relaunches()
+                .then(|| TaskState::from_name(&task.state))
+                .flatten(),
         }
     }
 }
@@ -345,13 +348,17 @@ impl Engine {
         lease: Duration,
     ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
         let lock = format!("{OWNER_TASK_LOCK}{attempt}");
+        // The claim is refused if the task moved since `revision`, so its state is this one.
+        let Some(from) = self.task(id)?.and_then(|task| claim.takes(&task.item)) else {
+            return Ok(None);
+        };
         let Some(generation) = self
             .store
             .claim_owner_task(
                 id.into(),
                 revision,
                 persona.into(),
-                claim.from_state(),
+                from,
                 lock.clone(),
                 i64::try_from(lease.as_millis()).unwrap_or(i64::MAX),
                 self.clock.clone(),

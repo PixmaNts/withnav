@@ -334,6 +334,16 @@ impl Sequencer {
         ingress_send(&self.ingress_tx, Ingress::AfterEvents { action })
     }
 
+    /// Waits until every event published before this call is stored and emitted; `false` when
+    /// the session closed instead, which a failed write does.
+    pub async fn flushed(&self) -> bool {
+        let (done_tx, done_rx) = oneshot::channel();
+        let queued = self.after_events(Box::new(move || {
+            let _ = done_tx.send(());
+        }));
+        queued.is_ok() && done_rx.await.is_ok()
+    }
+
     /// Atomic subscribe-then-replay: ONE control op on the sequencer task.
     /// The mailbox handler, without awaiting, resolves the cursor against the
     /// ring (per the resume contract on `SessionBus`), registers a bounded live queue,

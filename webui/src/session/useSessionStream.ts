@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { followSession, type StreamSignal } from "../api/sse";
-import type { Envelope } from "../api/types";
+import type { ContextSnapshot, Envelope } from "../api/types";
 import { SessionClientContext, type SessionClient } from "./client";
-import { emptyView, reduceAll, type SessionView } from "./reducer";
+import { emptyView, reduceAll, withContext, withExpired, type SessionView } from "./reducer";
 import { useChatWords } from "./labels";
 
 export type StreamStatus = "idle" | "connecting" | "live" | "reconnecting" | "ended" | "error";
@@ -13,6 +13,11 @@ export interface SessionStream {
   error: string | null;
   /** Opens the stream again from the last applied seq (after a resume). */
   reconnect: () => void;
+  /** Drops the view and reads the whole stream again: a restarted server does not go on from our seq. */
+  reload: () => void;
+  /** A context snapshot read back: what the live-only events said while not connected. */
+  seeContext: (sessionId: string, snapshot: ContextSnapshot) => void;
+  expire: (requestId: string) => void;
 }
 
 /**
@@ -43,6 +48,7 @@ export function useSessionStream(
   viewRef.current = view;
   const pending = useRef<Envelope[]>([]);
   const frame = useRef<number | null>(null);
+  const connection = useRef<AbortController | null>(null);
   const onEnvelope = useRef(options.onEnvelope);
   onEnvelope.current = options.onEnvelope;
   const sessionRef = useRef(sessionId);
@@ -78,6 +84,7 @@ export function useSessionStream(
     const opener = clientRef.current;
     if (!sessionId || !ready || !opener) return;
     const abort = new AbortController();
+    connection.current = abort;
     const cursor = viewRef.current.lastSeq;
     setStatus("connecting");
     const onSignal = (signal: StreamSignal) => {
@@ -120,5 +127,18 @@ export function useSessionStream(
   }, [sessionId, ready, once, generation, flush]);
 
   const reconnect = useCallback(() => setGeneration((g) => g + 1), []);
-  return { view, status, error, reconnect };
+  const reload = useCallback(() => {
+    // The connection lives until the next render: an event it delivered until then would land in the
+    // emptied view, and the new stream would start after it, without the history.
+    connection.current?.abort();
+    pending.current = [];
+    viewRef.current = seed();
+    setView(viewRef.current);
+    reconnect();
+  }, [seed, reconnect]);
+  const seeContext = useCallback((id: string, context: ContextSnapshot) => {
+    if (sessionRef.current === id) setView((current) => withContext(current, context));
+  }, []);
+  const expire = useCallback((requestId: string) => setView((current) => withExpired(current, requestId)), []);
+  return { view, status, error, reconnect, reload, seeContext, expire };
 }

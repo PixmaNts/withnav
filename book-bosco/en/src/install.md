@@ -43,17 +43,7 @@ The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them togethe
 
 The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps in English. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. The lines that contain `systemd-creds` are optional: they encrypt the keys for `systemd`.
 
-## 5. Create the server token
-
-Bosco refuses to start without a token, a long random string of characters. It is for scripts that read Bosco’s state. You will never have to type it in the browser.
-
-```sh
-printf 'BOSCO_TOKEN=%s\n' "$(openssl rand -hex 32)" >> ~/.config/bosco/env
-```
-
-Only you can read this file.
-
-## 6. Create the secrets vault
+## 5. Create the secrets vault
 
 The vault encrypts the secrets you give to Bosco, such as the token of your Telegram bot.
 
@@ -63,7 +53,7 @@ The vault encrypts the secrets you give to Bosco, such as the token of your Tele
 
 The command ends with `state: unlocked`. The vault key is in `~/.config/bosco/vault.key`. **Copy this file to a safe place**: no backup contains it.
 
-## 7. Start
+## 6. Start
 
 ```sh
 systemctl --user daemon-reload
@@ -73,7 +63,7 @@ loginctl enable-linger $USER
 
 The last command keeps Bosco active when you close your session.
 
-## 8. Check
+## 7. Check
 
 ```sh
 journalctl --user -u bosco -n 20
@@ -93,7 +83,7 @@ Do not copy the second line: it lacks `--home`. The right command is on the [nex
 Do steps 1 to 3, then start Bosco in a terminal:
 
 ```sh
-BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosco-home serve
+~/bosco-home/bin/current/bosco --home ~/bosco-home serve
 ```
 
 Leave this terminal open. `Ctrl-C` stops Bosco, and every planned start with it.

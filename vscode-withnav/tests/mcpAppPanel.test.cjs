@@ -782,3 +782,26 @@ test("the shipped panel page runs an app in its sandbox: ui/initialize reaches t
   assert.equal(url.searchParams.get("init"), "2025-11-25", "ui/initialize was answered by the panel");
   assert.equal(url.searchParams.get("parent"), "blocked", "the sandboxed app cannot read the panel");
 });
+
+const { serverMcpBackend } = require("../out/tests/mcpAppPanel.js");
+
+test("an MCP App's requests name the session, carry the answer, and keep the server's question and refusal", async () => {
+  const requests = [];
+  const question = { server: "draw", tool: "save", permission: "mcp__draw__save", why: "no permission rule covers this call" };
+  let reply = () => new Response(JSON.stringify({ error: "needs approval", reason: "mcp_approval_required", question }), { status: 409 });
+  const mcp = serverMcpBackend({ request: async (path, init) => (requests.push([path, init.body && JSON.parse(init.body)]), reply()) });
+  await assert.rejects(mcp.callMcpTool("APP-SESSION", "draw", "save", { x: 1 }), error => {
+    assert.equal(error.reason, "mcp_approval_required");
+    assert.deepEqual(error.question, question);
+    return true;
+  });
+  reply = () => new Response(JSON.stringify({ content: [] }));
+  assert.deepEqual(await mcp.callMcpTool("APP-SESSION", "draw", "save", { x: 1 }, "once"), { content: [] });
+  assert.deepEqual(requests, [
+    ["/v1/mcp/draw/call", { session_id: "APP-SESSION", name: "save", arguments: { x: 1 } }],
+    ["/v1/mcp/draw/call", { session_id: "APP-SESSION", name: "save", arguments: { x: 1 }, approval: "once" }],
+  ]);
+  // The app shows a refusal to the Captain: it gets the server's words, without the client's prefix.
+  reply = () => new Response(JSON.stringify({ error: "Denied by your rule mcp__draw__save *", reason: "mcp_permission_denied" }), { status: 403 });
+  await assert.rejects(mcp.callMcpTool("APP-SESSION", "draw", "save", { x: 1 }), { message: "Denied by your rule mcp__draw__save *" });
+});

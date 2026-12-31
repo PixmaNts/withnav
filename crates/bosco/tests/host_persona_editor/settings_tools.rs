@@ -277,7 +277,6 @@ async fn a_proposal_says_what_accepting_would_lose() {
     let nights = HostState::new(
         host.engine.clone(),
         host.dirs.browser_db(),
-        TOKEN.into(),
         &HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,

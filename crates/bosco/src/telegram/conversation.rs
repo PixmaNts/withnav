@@ -167,6 +167,10 @@ async fn answer(
     Err(ServerError::SessionStopping)
 }
 
+/// The page says the same (`conversation-client.ts`).
+const NOT_SAVED: &str = "Ce tour n’a pas pu être enregistré : après un redémarrage, Bosco peut avoir \
+     oublié ce qu’il a fait. Vérifiez avant de le redemander.";
+
 impl Inner {
     pub(super) fn persona_host(&self) -> Result<PersonaHost, ChannelError> {
         let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
@@ -488,7 +492,9 @@ impl Inner {
                     Line::Text(text)
                 })
             }
-            "permission.requested" if payload["child_session_id"].is_null() => {
+            // A helper's question (`child_session_id`) too: it is answered through this
+            // conversation, and nothing else would show it here.
+            "permission.requested" => {
                 // Answered since: there is nothing left to press.
                 let resolved = later.iter().any(|event| {
                     event.kind == "permission.resolved" && event.payload["request_id"] == *request
@@ -522,6 +528,7 @@ impl Inner {
                     ),
                 }
             }))),
+            "command.result" if payload["name"] == "save" => Some(Line::Text(NOT_SAVED.to_owned())),
             "turn.end" => match payload["outcome"].as_str().unwrap_or("unknown") {
                 "done" => last_said(service, session, event.seq)
                     .await?

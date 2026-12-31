@@ -53,7 +53,7 @@ Une copie marquée « faite par une autre version, ne se restaure qu’avec ell
    mv ~/bosco-home/config/persona-mcp.json ~/bosco-home/config/persona-mcp.off
    ```
 
-   Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle, les sources HTTP et les outils `bash` et `fetch` restent actifs.
+   Dès le démarrage, les workflows actifs dans la sauvegarde repartent, avec les droits de ce jour-là. Sans ces serveurs, ils ne peuvent pas se servir de leurs outils. Telegram, votre modèle et les outils `bash` et `fetch` restent actifs.
 
 5. Démarrez, puis appairez votre navigateur. La restauration a déconnecté tous les appareils et annulé les liens en attente. Si `pair` répond que le premier démarrage n’est pas fini, attendez quelques secondes et relancez-la. Si vous ouvrez Bosco à une autre adresse que `http://127.0.0.1:8711`, ajoutez-la avec `--url` :
 
@@ -73,7 +73,7 @@ Si le mot de passe était activé, il marche encore, tel qu’il était le jour 
 
 Bosco ne refait pas ce qu’il avait commencé. Il arrête les exécutions en cours, saute les départs manqués et bloque les tâches automatiques à faire. Un incident dans « Travail » en donne la liste.
 
-Une source HTTP ou un workflow qui lit une messagerie peut traiter une seconde fois ce qui est arrivé après la sauvegarde. Mettez-le en pause si cela compte.
+Un workflow qui lit une messagerie peut traiter une seconde fois ce qui est arrivé après la sauvegarde. Mettez-le en pause si cela compte.
 
 Gardez `~/bosco-before` jusqu’à ce que tout marche. Ne faites jamais tourner les deux dossiers à la fois.
 
@@ -96,13 +96,13 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
    ```
 
 3. Reprenez l’installation à l’étape 3, sans la première commande, qui crée `~/bosco-home`.
-4. À l’étape 6, au lieu de créer un coffre, remettez votre copie de la clé :
+4. À l’étape 5, au lieu de créer un coffre, remettez votre copie de la clé :
 
    ```sh
    install -m 600 CHEMIN_DE_LA_CLE ~/.config/bosco/vault.key
    ```
 
-5. Avant l’étape 7, qui démarre Bosco, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
+5. Avant l’étape 6, qui démarre Bosco, débranchez les serveurs MCP comme à l’étape 4 [ci-dessus](#restaurer-sur-la-même-machine).
 6. Finissez l’installation, puis [appairez votre navigateur](first-start.md#1-ouvrir-la-page) : la restauration a déconnecté tous les appareils.
 7. Vérifiez les droits, puis rebranchez les serveurs MCP, comme aux étapes 6 et 7 ci-dessus.
 
@@ -158,7 +158,7 @@ ln -s $VERSION ~/bosco-home/bin/current
 systemctl --user start bosco
 ```
 
-Le service, son jeton et la clé du coffre sont hors de ce dossier : ils restent. Ensuite, [ouvrez la page et connectez un modèle](first-start.md).
+Le service et la clé du coffre sont hors de ce dossier : ils restent. Ensuite, [ouvrez la page et connectez un modèle](first-start.md).
 
 Gardez `~/bosco-0.16.0` : seule la 0.16.0 le lit, et ses sauvegardes aussi. Pour y revenir :
 

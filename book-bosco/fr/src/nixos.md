@@ -44,7 +44,7 @@ Ouvrez le lien dans votre navigateur dans les 5 minutes. Il sert une fois. Si vo
 
 ## Le coffre
 
-Sans clé, le [coffre des secrets](install.md#6-créer-le-coffre-des-secrets) reste verrouillé : la page ne peut garder aucun secret, et vous ne pouvez pas régler de fournisseur d’identité.
+Sans clé, le [coffre des secrets](install.md#5-créer-le-coffre-des-secrets) reste verrouillé : la page ne peut garder aucun secret, et vous ne pouvez pas régler de fournisseur d’identité.
 
 1. Créez la clé, une seule fois :
 

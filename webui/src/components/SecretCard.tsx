@@ -1,6 +1,7 @@
 import { ClipboardText, Eye, EyeSlash, Key } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { SecretView } from "../api/types";
+import { useChatWords } from "../session/labels";
 import type { Question, SecretScope, SecretTtl } from "../session/reducer";
 
 /** What the card can ask of the server. The value is passed once to `submit` and kept nowhere. */
@@ -85,11 +86,14 @@ export function SecretCard({ question, actions, readOnly }: { question: Question
   const listAtSettle = useRef<SecretView[] | null | undefined>(undefined);
   if (settled && listAtSettle.current === undefined) listAtSettle.current = actions?.list ?? null;
   const freshList = actions?.list && actions.list !== listAtSettle.current ? actions.list : null;
-  let state: "pending" | "saved" | "declined" | "revoked" | "expired" = "pending";
+  const cancelledWords = useChatWords().permission.cancelled;
+  let state: "pending" | "saved" | "declined" | "revoked" | "expired" | "cancelled" = "pending";
   if (local?.state === "revoked" || (settled && !local && freshList && !listed && when)) state = "revoked";
   else if (settled) state = when ? "saved" : "expired";
   else if (note?.outcome === "declined") state = "declined";
-  const editing = (state === "pending" && !busy?.startsWith("Declin")) || reopened;
+  // The turn that asked was cancelled: nav takes no value for it any more.
+  else if (question.withdrawn) state = "cancelled";
+  const editing = state !== "cancelled" && ((state === "pending" && !busy?.startsWith("Declin")) || reopened);
   const last4 = listed?.last4 ?? local?.view?.last4 ?? "";
   const disabled = !!readOnly || !actions || !!busy;
 
@@ -136,7 +140,7 @@ export function SecretCard({ question, actions, readOnly }: { question: Question
     input.current?.focus();
   };
 
-  const status = { pending: readOnly ? "waiting for an answer in the parent conversation" : "waiting for your answer", saved: "saved", declined: "declined", revoked: "revoked", expired: "expired" }[state];
+  const status = { pending: readOnly ? "waiting for an answer in the parent conversation" : "waiting for your answer", saved: "saved", declined: "declined", revoked: "revoked", expired: "expired", cancelled: "cancelled" }[state];
   return (
     <div className={`perm secret-card${state === "pending" ? " waiting" : ""}`} data-state={state} role="group" aria-label={`Secret requested: ${request.label}`}>
       <div className="perm-head secret-head">
@@ -181,7 +185,8 @@ export function SecretCard({ question, actions, readOnly }: { question: Question
           </div>
         </div>
       )}
-      {!editing && state !== "saved" && state !== "pending" && (
+      {state === "cancelled" && <div className="outcome">{cancelledWords}</div>}
+      {!editing && state !== "saved" && state !== "pending" && state !== "cancelled" && (
         <div className="secret-saved">
           <span className="muted">{state === "declined" ? "Nav was told and continues without it." : state === "revoked" ? `$${request.name} was revoked: commands no longer receive it.` : `$${request.name} expired: commands no longer receive it.`}</span>
           <div className="actions">

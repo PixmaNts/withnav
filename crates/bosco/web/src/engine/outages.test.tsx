@@ -19,9 +19,6 @@ const today = (at: Date) => <EngineToday data={{ tasks: [], at }} reread={() => 
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
 const OUTAGES = {
   workflows: [{ workflow_id: "tri", step: "lire", since: "2026-12-22T13:05:00Z" }],
-  sources: [{ source_id: "source.prix", reason: "fetch:status_503", since: "2026-12-22T07:00:00Z" },
-    { source_id: "source.meteo", reason: "request_too_large", since: "2026-12-22T07:00:00Z" },
-    { source_id: "source.velo", reason: "something_new", since: "2026-12-22T07:00:00Z" }],
   capped: [{ workflow_id: "tri", runs_per_day: 4 }],
   backup: { at: "2026-12-22T02:00:00Z", reason: "backup_location" },
 }
@@ -33,9 +30,6 @@ describe("Aujourd’hui, services that do not answer", () => {
     const section = (await screen.findByRole("heading", { name: "En panne" })).closest("section")!
     expect(within(section).getAllByRole("listitem").map((line) => line.textContent)).toEqual([
       "triService extérieur indisponible depuis le 22 déc. 2026, 14:05 (étape lire)",
-      "source.prixLecture impossible depuis le 22 déc. 2026, 08:00 : le serveur a répondu par une erreur HTTP 503",
-      "source.meteoLecture impossible depuis le 22 déc. 2026, 08:00 : la réponse et le programme de la source sont trop gros ensemble",
-      "source.veloLecture impossible depuis le 22 déc. 2026, 08:00 : la vérification a échoué",
       "triPlafond du jour atteint (4 par jour) : les départs suivants sont ignorés jusqu’à minuit",
       "Sauvegarde automatiqueLa dernière a échoué le 22 déc. 2026, 03:00 : le dossier des sauvegardes est un lien, ou se trouve dans un dossier sauvegardé",
     ])
@@ -43,7 +37,7 @@ describe("Aujourd’hui, services that do not answer", () => {
     expect(within(section).getByRole("link", { name: /Sauvegarde/ }).getAttribute("href")).toBe("#administration/reglages/sauvegardes")
     expect(screen.getByRole("heading", { name: "Rien ne vous attend." })).toBeTruthy()
 
-    answer = () => json({ workflows: [], sources: [], capped: [] })
+    answer = () => json({ workflows: [], capped: [] })
     page.rerender(today(new Date("2026-12-23T08:01:00Z")))
     await settle()
     expect(screen.queryByRole("heading", { name: "En panne" })).toBeNull()

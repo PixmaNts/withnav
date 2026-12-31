@@ -23,6 +23,7 @@ export function permissionReasonFr(reason: string): string {
 export const CHAT_WORDS_FR: ChatWords = {
   agentName: (id) => (id === "captain" ? "Vous" : nameOf(id)),
   cancel: "Annuler",
+  code: null,
   composer: {
     commands: "Commandes",
     commandRows: {
@@ -42,6 +43,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     delegate: "Déléguer",
     delegateHint: "Demander de faire le travail au lieu de vous guider",
     contextHint: (estimate, window, budget) => `Taille estimée de la prochaine demande : ${estimate} sur ${window} (limite d’entrée : ${budget}).`,
+    contextDetail: null,
     stop: "Arrêter",
     stopHint: "Arrêter la conversation (votre prochain message la reprend)",
     send: "Envoyer",
@@ -90,9 +92,10 @@ export const CHAT_WORDS_FR: ChatWords = {
     denied: "refusé",
     interrupted: "interrompu",
     failed: "échec",
-    instinct: "autorisé automatiquement",
-    metacognition: "autorisé par la relecture",
-    captain: "autorisé par vous",
+    // Bosco's tool lines do not say who allowed the call.
+    instinct: "",
+    metacognition: "",
+    captain: "",
     openApp: "Ouvrir",
     openAppHint: (server, tool) => `Ouvrir ${server} (${tool}) à côté`,
     preview: (name, index) => `Agrandir l’aperçu ${index} de ${name}`,
@@ -101,6 +104,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     openChild: (agent) => `Ouvrir ${agent}`,
   },
   transcript: {
+    duration: null,
     delegation: "Délégation",
     skill: (name) => `skill ${name}`,
     thinking: "Réflexion en cours. Cela peut prendre une minute.",
@@ -119,6 +123,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     reason: permissionReasonFr,
     group: (agent, tool) => `Autorisation : ${nameOf(agent)} veut utiliser ${tool}`,
     shortened: "Le serveur a raccourci la demande ; elle n’est pas affichée en entier.",
+    replaceAll: "Remplace toutes les occurrences de l’ancien texte.",
     run: "Exécuter",
     write: "Écrire",
     edit: "Modifier",

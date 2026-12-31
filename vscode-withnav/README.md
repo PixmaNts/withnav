@@ -8,56 +8,76 @@ diagnostics and user feedback, and hosts the Cognition chat view.
 
 ## What it shows
 
-- **Agent-first conversations:** choose a primary agent (the configured default is preselected),
-  then optionally override its model. `/new [agent]` starts fresh on that agent's assignment,
-  without inheriting an earlier conversation's override. `/agent` uses the selected agent's own
-  assignment or saved session override. `/model` and `/variant` override only that agent in that
-  conversation; the server persists and restores the choice.
-- **Canonical model catalog:** searchable choices use exact `gateway/upstream_id` names, grouped
-  under collapsible gateway/provider headings. Search includes collapsed groups; only the first
-  50 matching choices render. Hover the chat header for lower layers' configured models, variants
-  and disabled reasons, and cognition's effective model/source. “Usable” means valid configuration,
-  not an online-status check. Change the configured assignments with **WithNav: Open Settings**.
-  Remarks use the configured metacognition layer.
-
 - **Remarks**: short end-of-line comments from the metacognition, with a verdict (useful, noise,
   dismissed).
 - **Suggestions**: ghost text from the reflex layer, as native inline completion. Turn them off with
   `withnav.reflex.enabled`.
-- **Cognition chat**: a webview in the WithNav container of the secondary side bar (view id
-  `withnav.chat`, named "Nav"). It talks over HTTP and SSE to the WithNav server that `nav lsp`
-  connects to. It streams the conversation, and has a model picker for
-  new and open conversations (switches during a running turn apply after it finishes) and a gauge of the next request’s estimated context against the model’s window; hover or focus it for the breakdown, input budget and last request’s count.
-  Type `/` for a keyboard-accessible command palette: `/model`, `/variant`, `/agent`, `/compact`,
-  `/context`, `/bypass`, `/goal`, `/remember`, `/memory`, `/forget`, `/skills`, `/skill`, `/stop`,
-  `/new`, `/help` and one `/<server>:<prompt>` command per MCP prompt. `/skills` fills a selected skill into your
-  next request; command outcomes appear as notices. Commands never attach editor context;
-  `//text` sends the literal `/text`. Unknown or refused commands keep your draft.
-  Nav wakes appear in it as messages from Nav. It sends the open file and selection
-  as editor context.
-- **Tabs and sessions:** several conversations run at once as tabs, each with its own agent, model
-  and transcript. The session list (**WithNav: Show Sessions**) searches the workspace's
-  conversations and filters them: All, Active, Waiting for you, Errors. In a wide view it stays open
-  on the left. Delete a conversation from its context menu or with **WithNav: Delete
-  Conversation…**.
-- **Images and MCP Apps:** attach, paste or drop images into the message, at most eight per message.
-  Images in the conversation show as thumbnails that open at full size. A tool that comes with an
-  MCP App has an **Open App** button, which opens the app in a sandboxed panel beside the chat.
-- **Secrets:** when an agent asks for a secret, a card takes the value outside the chat. The key
-  button in the conversation header lists and revokes the secrets
-  ([Secrets](https://withnav.dev/docs/secrets.html)).
-- **Settings:** **WithNav: Open Settings**, or the gear in the view's title bar, edits the models of
-  layers and agents, permissions, subagents, watchdogs and the theme.
-- **Subagents in chat:** see delegated goals and live states beneath the conversation. Open a
-  subagent's read-only transcript in a separate editor tab without leaving the parent chat. Stop or continue a parked subagent
-  with confirmation; you answer their permission requests in the parent conversation.
-- **Agent controls in chat**: permission cards show the full reason and command (or a file path
-  and bounded content), with Allow once / Always / Reject and an optional reject message. Always is
-  offered only when the call can save a reusable rule. Subagents' requests
-  stay in the parent conversation. Sending while approval is pending asks for confirmation.
-  Out-of-steps and watchdog pauses offer Continue; watchdog pauses also offer Stop. Subagent
-  output is labelled untrusted, selected skills appear beside your messages, and tool rows have
-  expandable approval notes when the server provides review evidence.
+- **The Nav panel**: the conversation, in the WithNav container of the secondary side bar (view id
+  `withnav.chat`, named "Nav"). It shows the same chat screen as `nav web`, in the colours of your VS
+  Code theme. **WithNav: Open Settings**, or the gear in its title bar, edits the models of layers and
+  agents, permissions, subagents, watchdogs and the theme.
+
+## The Nav panel
+
+### Tabs and the session list
+
+- Several conversations run at once, each in its own tab with its draft, images, scroll position,
+  agent and model. A dot says where each one stands: waiting for you, error, running or done. **+** in
+  the title bar opens a tab; `/new [agent]` starts over in the same one. Close a tab with its cross, a
+  middle click or the Delete key.
+- The tabs come back after a reload of the window, and a restarted `nav` takes their conversations up
+  again.
+- **☰** (**WithNav: Show Sessions**) lists the workspace's conversations with their agent and model.
+  It searches them by title or id and filters them: All, Active, Waiting for you, Errors; those waiting
+  for you come first. From 900 pixels wide, the list is a column beside the conversation, and ☰ hides
+  it. Delete a conversation from its row (the bin, or the Delete key) or with **WithNav: Delete
+  Conversation…**; both ask first.
+
+### The editor
+
+- The box above the composer says what a message takes along from the editor: the open file, the
+  selection and the open files. Untick it to send the message alone; the choice is remembered. A
+  command never carries it.
+- A path in the conversation, such as `src/a.py:6`, opens the file at that line, from the text, inline
+  code, a link or a tool line. In running text it needs a folder in it.
+- A conversation started here is one the editor shows: Nav can open a file in it.
+
+### Writing to Nav
+
+- **Agents and models:** the agent button, or `/agent`, opens a menu of the primary agents with their
+  descriptions; the model button opens the models, grouped by gateway, with their variants. Both are
+  searched by typing, and **Ctrl+Alt+F** stars the one under the cursor so that it comes first, in every
+  project. **Ctrl+Alt+A** folds or unfolds all model groups. Tab on an empty message switches between
+  work and route planning. A change is for this conversation and this agent; `config.json` keeps its
+  own.
+- **Commands:** type `/` for the list: `/model`, `/variant`, `/agent`, `/compact`, `/context`,
+  `/bypass`, `/goal`, `/remember`, `/memory`, `/forget`, `/skills`, `/skill`, `/stop`, `/new`, `/help`
+  and one `/<server>:<prompt>` per MCP prompt. Tab, Enter or a click completes a command; Enter then
+  runs it. `//text` sends the literal `/text`. A refused command stays in the composer with the reason.
+- **Delegate** asks Nav to do the work of this message itself.
+- **Images:** attach, paste or drop them, at most eight per message. A thumbnail opens at full size
+  beside the chat.
+- **Context gauge:** the next request against the model's window; hover it for the breakdown, the
+  input budget and the last request's count.
+
+### The conversation
+
+- Each turn says how long it took, and the strip how many messages the conversation has. Code blocks
+  have **Copy**, a `diff` block is coloured, and a `mermaid` block is shown as its source.
+- **Authorisations:** a card shows the reason and the command (or the file path and its content), with
+  Allow once / Always / Reject and an optional message. Always is offered only when the call can save a
+  reusable rule. A card never takes the keyboard, and sending a message while one waits asks first.
+- A turn out of steps or held by the guard offers **Continue** and **Stop**.
+- **Bypass:** the shield in the strip, **WithNav: Toggle Bypass Permissions** or `/bypass on` turn
+  [bypass](https://withnav.dev/docs/permissions.html#bypass) on for the conversation on screen; the
+  first time asks for confirmation. YOLO and unavailable rules are badges beside it.
+- **Secrets:** when an agent asks for one, a card takes the value outside the chat. The key button in
+  the strip lists and revokes the conversation's [secrets](https://withnav.dev/docs/secrets.html).
+- **Subagents:** open one from its line or from the session list: its whole transcript takes the
+  conversation's place, and **Back** or Escape returns. Stopping or continuing it asks for
+  confirmation; its authorisations are answered in the parent conversation.
+- **MCP Apps:** a tool that comes with one has **Open App**, which opens it in a sandboxed panel beside
+  the chat.
 
 ## Requirements
 
@@ -75,11 +95,12 @@ diagnostics and user feedback, and hosts the Cognition chat view.
   the [Windows install notes](https://withnav.dev/docs/install.html#native-windows-x64).
 - The "WithNav" output channel starts with the line `Using nav binary (...)`: setting, bundled or
   path.
-- Node.js 18+ to build.
+- Node.js 22.12 or later to build.
 
 ## Build and package
 
 ```
+(cd webui && npm ci)    # the panel is built from webui/src
 cd vscode-withnav
 npm ci
 npm run compile
@@ -87,10 +108,10 @@ npm run package
 code --install-extension withnav-*.vsix
 ```
 
-`npm run package` bundles the runtime dependency (`vscode-languageclient`) with esbuild into
-`out/extension.js`, so the `.vsix` ships one self-contained file (no `node_modules` inside the
-package; `.vscodeignore` excludes them). `vsce package` triggers `npm run compile` via the
-`vscode:prepublish` hook.
+`npm run package` bundles with esbuild the extension and its runtime dependency
+(`vscode-languageclient`) into `out/extension.js`, the panel's page into `out/web/` and the settings
+page into `out/`, so the `.vsix` ships no `node_modules` (`.vscodeignore` excludes them).
+`vsce package` triggers `npm run compile` via the `vscode:prepublish` hook.
 
 `scripts/package-vsix.sh <linux-x64|linux-arm64|win32-x64|universal>` (from the repository root)
 writes the release packages into `dist/`. Linux variants build a static `nav` with `cargo-zigbuild`
@@ -101,6 +122,8 @@ packages contain neither executable; stale bundled binaries are cleared for ever
 ## How it works
 
 - Activation: `onStartupFinished`; the client uses document selector `[{ scheme: "file" }]`.
+- The panel talks over HTTP and SSE to the WithNav server that `nav lsp` connects to. Its page never
+  holds the server's address or token: the extension relays its requests, to that server only.
 - Server notifications handled: `withnav/remark`, `withnav/clear`, `withnav/status`.
 - Client notifications sent: `withnav/feedback`, `withnav/diagnostics` (debounced 500 ms
   per uri, `file` scheme only, excluding Nav's own diagnostics), `withnav/intent`.
@@ -119,11 +142,10 @@ packages contain neither executable; stale bundled binaries are cleared for ever
 | `withnav.dismiss` | Ctrl+Alt+D | Send "dismissed", then clear it |
 | `withnav.setIntent` | click status bar | Tell Nav your current goal |
 | `withnav.focusChat` | command palette ("WithNav: Focus Nav Chat") | Open and focus the Nav chat view |
-| `withnav.showSessions` | view title bar ("WithNav: Show Sessions") | Show the session list |
+| `withnav.showSessions` | view title bar ("WithNav: Show Sessions") | Show or hide the session list |
 | `withnav.newConversation` | view title bar ("WithNav: New Conversation") | Open a new conversation in a tab |
 | `withnav.deleteConversation` | command palette ("WithNav: Delete Conversation…") | Choose a conversation and delete it |
-| `withnav.deleteSession` | context menu of a session row | Delete that conversation |
-| `withnav.toggleBypassPermissions` | command palette ("WithNav: Toggle Bypass Permissions") | Turn [bypass](https://withnav.dev/docs/permissions.html#bypass) on or off |
+| `withnav.toggleBypassPermissions` | command palette ("WithNav: Toggle Bypass Permissions") | Turn [bypass](https://withnav.dev/docs/permissions.html#bypass) on or off for the conversation on screen |
 | `withnav.openSettings` | view title bar ("WithNav: Open Settings") | Edit WithNav settings |
 
 The three keybindings are active only when a remark is visible (`withnav.remarkVisible` context key).
@@ -132,7 +154,7 @@ The three keybindings are active only when a remark is visible (`withnav.remarkV
 
 - `npm run watch` — rebuild the bundle on change.
 - `npm run typecheck` — `tsc --noEmit` type check only.
-- `npm test` — deterministic event projection, replay and extension-host control tests.
+- `npm test` — extension-host tests against a fake `vscode`; the panel's own tests are in `webui/`.
 - Output channel "WithNav" shows the LSP traffic log.
 
 ## Settings
@@ -145,4 +167,4 @@ The three keybindings are active only when a remark is visible (`withnav.remarkV
 | `withnav.minChangedLines` | `3` | Minimum changed lines to consider speaking |
 | `withnav.cooldownMs` | `20000` | Cooldown between remarks on one file |
 | `withnav.reflex.enabled` | `true` | Offer inline suggestions from the reflex layer |
-| `withnav.chat.fontSize` | `14` | Base text size of the chat in pixels, from 11 to 22 |
+| `withnav.chat.fontSize` | `14` | Text size of the panel in pixels, from 11 to 22; the whole panel scales with it |

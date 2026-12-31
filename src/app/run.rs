@@ -253,6 +253,9 @@ where
                     );
                     return EXIT_PERMISSION_REQUIRED;
                 }
+                if let Some(line) = save_stderr_line(&env) {
+                    eprintln!("{line}");
+                }
                 if env.kind == EventKind::TurnEnd.as_str() {
                     return exit_code_for(&env);
                 }
@@ -314,6 +317,16 @@ pub fn terminal_stderr_line(payload: &TurnEnd) -> Option<String> {
         }
         TurnEndOutcome::Done | TurnEndOutcome::Yielded => None,
     }
+}
+
+/// The warning that the turn about to end could not be saved: it goes to stderr, never into the
+/// answer on stdout.
+pub fn save_stderr_line(envelope: &EventEnvelope) -> Option<String> {
+    (envelope.kind == EventKind::CommandResult.as_str() && envelope.payload["name"] == "save")
+        .then(|| {
+            let error = envelope.payload["error"].as_str()?;
+            Some(format!("\nerror: {error}"))
+        })?
 }
 
 /// Render-behind-a-subscriber adapter: maps a bus event onto the SAME UiEvent.

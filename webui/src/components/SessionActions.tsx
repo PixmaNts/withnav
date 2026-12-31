@@ -47,11 +47,15 @@ export function DeleteSessionDialog({
   request,
   route,
   navigate,
+  onDeleted,
   onClose,
 }: {
   request: DeleteSessionRequest;
-  route: Route;
-  navigate: (next: Partial<Route>, replace?: boolean) => void;
+  /** The page's route and how to change it; a screen without routes says neither. */
+  route?: Route;
+  navigate?: (next: Partial<Route>, replace?: boolean) => void;
+  /** The sessions that are gone: the deleted one and its subagents. */
+  onDeleted?: (gone: ReadonlySet<string>) => void;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -80,10 +84,11 @@ export function DeleteSessionDialog({
       }
     }
     // The open session, or the parent of the open subagent view, is gone: show the next one.
-    if (route.session && gone.has(route.session)) {
+    if (route?.session && gone.has(route.session)) {
       const next = nextSession(rows, request.id);
-      navigate({ workspace: request.workspace, session: next, subagent: null }, true);
+      navigate?.({ workspace: request.workspace, session: next, subagent: null }, true);
     }
+    onDeleted?.(gone);
     onClose();
     await sessionsChanged(qc, [...gone]);
   };

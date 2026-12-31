@@ -1,6 +1,6 @@
 ---
 name: workflow-tasks
-description: Load before writing a workflow step or subscription that finds, closes or waits for a task — task find and update, waiting_for, find_tasks, and the kanban.owner_done@1 trigger.
+description: Load before writing a workflow step that finds, closes or waits for a task — task find and update, waiting_for and find_tasks.
 ---
 
 # Workflow tasks
@@ -125,21 +125,3 @@ empty, and each rejoins the next step. Inside `one` only, the step's id exposes 
 tasks: put an `ask` in `several`; the answer routes the run and closes nothing by itself.
 `task.find` stays the short form for "exactly one or fail". A loop body cannot hold `find_tasks`.
 The owner can end any wait by hand on the board (done, cancelled, or back to do).
-
-## Wait for the owner to finish a task
-
-Read the ordinary `todo` task with `tasks_read`. If several tasks match, ask the owner which
-one. Use the returned id and current revision, not the revision it will have after completion.
-For example, replace both values in this single subscription:
-`"subscribe":[{"event":"kanban.owner_done@1","task_id":"example","revision":2}]`.
-
-Explain the one-time trigger before proposing. Only the owner moving this task from `todo` to
-`done` fires it, either by marking it done or moving it on the board. Any intervening edit
-invalidates the binding. Reopening does not rearm it. If the workflow is disabled or its persona
-paused at completion, that opportunity is lost. There is no separate cancellation control.
-
-The trigger confers no task-reading rights. Use `now` for the transition time. There is no
-`event.payload`; keep task contents out of the definition. A `task` step is allowed with
-literals, `now` or earlier step results; reading `event` is refused because the trigger carries
-no payload schema. Check `owner_done` with `workflows_read` and the result with `runs_read`.
-

@@ -10,7 +10,6 @@ use bosco_engine::ports::transform::{
     TransformError, TransformReply, TransformRequest, TransformRunner,
 };
 use bosco_n1_worker::call::{Call, Work, converse};
-use bosco_n1_worker::protocol::MAX_REQUEST_BYTES;
 use bosco_n1_worker::{ErrorCode, Limits};
 
 /// The binary name the worker is installed under, next to the `bosco` executable.
@@ -151,12 +150,6 @@ fn transform(request: TransformRequest) -> Call {
             output_bytes: request.output_bytes,
         },
     }
-}
-
-/// Whether the worker takes a request of this size: its program and its data together.
-pub(crate) fn fits(request: &TransformRequest) -> bool {
-    serde_json::to_vec(&transform(request.clone()))
-        .is_ok_and(|bytes| bytes.len() <= MAX_REQUEST_BYTES)
 }
 
 fn map_error(code: ErrorCode) -> TransformError {

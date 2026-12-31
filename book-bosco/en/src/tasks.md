@@ -20,14 +20,14 @@ You can also ask Bosco for it in a conversation.
 
 Your tasks also appear in « Aujourd’hui », with **« Terminer »** (finish).
 
-**Giving a task to a persona does not start it.** Open it, click **« Lancer »** (launch) and confirm. It works alone, in its own conversation, and its answer shows on the task. **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task.
+**Giving a task to a persona does not start it.** Open it, click **« Lancer »** (launch) and confirm. It works alone, in its own conversation, and its answer shows on the task. **« Arrêter »** (stop) interrupts the work, without undoing what is done. **« Relancer »** (launch again) retries a failed task, or one stopped after it may have sent or changed something outside: that one cannot be reopened, so that nothing starts again without you.
 
 ## Let a persona take its tasks
 
 1. Open « Personas » and choose the persona.
 2. Turn on **« Tâches automatiques activées »** (automatic tasks enabled), then save.
 
-Each task is a call to the model, which may be billed. At the start: one task at a time per persona, four in total, six per hour per persona. These limits are changed in « Administration », « Réglages », « Tâches automatiques ».
+Each task is a call to the model, which may be billed. At the start: one task at a time per persona, four in total, six per hour per persona. A task stopped or failed after it may have sent or changed something outside never starts by itself, even taken back by you and given to the persona again: launch it yourself. These limits are changed in « Administration », « Réglages », « Tâches automatiques ».
 
 ## Read the states
 
@@ -38,7 +38,7 @@ Each task is a call to the model, which may be billed. At the start: one task at
 | **« En attente »** (waiting) | Set aside by you, or waiting for an event | Nothing |
 | **« Bloquée »** (blocked) | An agreement or a piece of information is missing | Read **« Bloquée parce que »** (blocked because) |
 | **« Échouée »** (failed) | Did not succeed | « Relancer » |
-| **« Terminée »** (finished), **« Annulée »** (cancelled) | Over | Reopen it if needed |
+| **« Terminée »** (finished), **« Annulée »** (cancelled) | Over | Reopen it if needed; « Relancer » if « Arrêter » cut it after a possible send |
 
 **« Tableau »** (board) shows columns, and **« Déplacer… »** (move) changes the state. **« Liste »** (list) adds filters.
 
@@ -52,7 +52,7 @@ Each task is a call to the model, which may be billed. At the start: one task at
 
 Each run is a task, with its answer: **« voir la tâche »** (see the task) opens it.
 
-- **A scheduled task does not act outside.** During the run, no command and no web page read, and no question: what would need your agreement is refused.
+- **A scheduled task acts like the other tasks without you**, with the persona's rights, `bash` and `fetch` included ([without you](personas.md)). No question: what would need your agreement is refused. The title and goal you validate are your request: a broad goal (“answer the mail”) can cover a send that a trapped message suggests.
 - **« Arrêter les prochains »** (stop the next ones) ends a repeated task. **« Annuler »** (cancel) removes a single one.
 - A kept answer **« Redemandée »** (asked again) appears in the same list.
 - It only starts if Bosco runs. If it missed several runs, it starts only once when Bosco is back.

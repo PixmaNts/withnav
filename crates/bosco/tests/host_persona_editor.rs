@@ -23,7 +23,6 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
@@ -444,7 +443,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), &config)
             .unwrap()
             .with_bosco_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
@@ -859,7 +858,7 @@ async fn assert_invalid(host: &Host, edit: &Value, status: StatusCode, code: &st
 // Then it is the file's, self-describing: role as contract, model layers, rights by group with
 //   fetch and bash available but not granted, the engine's groups unavailable with their
 //   reason, the default root,
-//   no MCP server; a bearer and an unknown persona are refused
+//   no MCP server; an unknown persona is refused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_a_persona_definition_from_its_file() {
     let host = Host::new().await;
@@ -976,11 +975,6 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
     assert_eq!(view["pending_restart"], json!([]));
     assert!(view.get("applied").is_none());
 
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send("GET", BUDGET, "", &[("authorization", &bearer)])
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(
         host.read("/api/v1/personas/mail-extraction/definition")
             .await
@@ -1977,11 +1971,11 @@ async fn who_can_call_follows_the_running_services() {
 }
 
 // Given Budget's definition file with other header fields and a body
-// When the owner reads it, turns automatic tasks on and off, and a bearer tries to change it
+// When the owner reads it, turns automatic tasks on and off
 // Then the view carries the switch (off) and its note; the save reports the field applied to
 //   new conversations at once; the file gains auto_tasks: true keeping every other byte of the
 //   header and body, the next view shows it on; turning it off removes the line and restores
-//   the original bytes; an absent field keeps it on; the bearer is refused and writes nothing
+//   the original bytes; an absent field keeps it on; a refused change writes nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_switches_automatic_tasks_on_and_off() {
     let provider = support::scripted_model().await;
@@ -2006,22 +2000,6 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
 
     let mut edit = edit_of(&view);
     edit["auto_tasks"] = json!(true);
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "PUT",
-            BUDGET,
-            &edit.to_string(),
-            &[
-                ("authorization", bearer.as_str()),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert_eq!(json_body(refused).await["code"], "owner_only");
-    assert_eq!(std::fs::read(&file).unwrap(), baseline);
 
     let saved = host.save("budget", &edit).await;
     assert_eq!(saved["auto_tasks"], true, "{saved}");
@@ -2502,20 +2480,6 @@ async fn the_bosco_proposes_personas_and_only_the_owner_accepts_them() {
     );
 
     // Only the owner answers, on the version he was shown.
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "POST",
-            &format!("/api/v1/proposals/{change}/answer"),
-            &json!({"shown": edit["shown"], "choice": "accept"}).to_string(),
-            &[
-                ("authorization", &bearer),
-                ("x-bosco-request", "1"),
-                ("origin", ORIGIN),
-            ],
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let other = host.answer(&change, &new["shown"], "accept").await;
     assert_eq!(other.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(other).await["code"], "proposal_changed");
@@ -2902,19 +2866,22 @@ async fn a_shell_command_never_sees_the_hosts_credentials() {
                 "--nocapture",
             ])
             .env(CREDENTIAL_CHILD, "1")
-            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TELEGRAM_BOT_TOKEN", SENTINEL_TOKEN)
             .env("BOSCO_OMNIROUTE_KEY", SENTINEL_KEY)
             .status()
             .unwrap();
         assert!(status.success(), "the child test failed");
         return;
     }
-    assert_eq!(std::env::var("BOSCO_TOKEN").as_deref(), Ok(SENTINEL_TOKEN));
+    assert_eq!(
+        std::env::var("BOSCO_TELEGRAM_BOT_TOKEN").as_deref(),
+        Ok(SENTINEL_TOKEN)
+    );
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     host.grant_outside().await;
     let id = host.create("budget").await;
-    let python = r#"call bash python3 -c 'import os; print(os.environ.get("BOSCO_TOKEN", "absent"), os.environ.get("BOSCO_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
+    let python = r#"call bash python3 -c 'import os; print(os.environ.get("BOSCO_TELEGRAM_BOT_TOKEN", "absent"), os.environ.get("BOSCO_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
     let requests = host.turn_all("budget", &id, python).await;
     let result = tool_result(requests.last().unwrap());
     assert!(result.contains("absent absent True"), "{result}");
@@ -2952,7 +2919,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
                 "--nocapture",
             ])
             .env(CREDENTIAL_CHILD, "1")
-            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TELEGRAM_BOT_TOKEN", SENTINEL_TOKEN)
             .env("UNKNOWN_TO_THE_ASSISTANT", SENTINEL_KEY)
             .status()
             .unwrap();
@@ -2999,7 +2966,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
         "{printed}"
     );
     for name in [
-        "BOSCO_TOKEN",
+        "BOSCO_TELEGRAM_BOT_TOKEN",
         "UNKNOWN_TO_THE_ASSISTANT",
         CREDENTIAL_CHILD,
         "CARGO_MANIFEST_DIR",
@@ -3214,6 +3181,418 @@ async fn the_bosco_delegates_a_web_comparison_to_shopper() {
     host.personas.close().await;
 }
 
+// Given Shopper granted `task` and `read`
+// When in the owner's conversation its model starts the helper Vigie
+// Then Vigie runs, with its own prompt and only tools Shopper holds
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_granted_task_can_start_a_built_in_helper() {
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body = String::from_utf8_lossy(&request.body);
+            if body.contains("The Lookout") || body.contains("tool_call_id") {
+                return support::text("done");
+            }
+            support::call_tool("task", &json!({"agent": "vigie", "prompt": "FIND-IT"}))
+        })
+        .mount(&model)
+        .await;
+    let shopper =
+        include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  task: true\n");
+    let host = Host::build(model, None, &[("shopper.md", &shopper)], false).await;
+    let id = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &id, "go").await;
+    let started = tool_result(requests.last().unwrap());
+    assert!(started.contains("child_id"), "{started}");
+    let helper = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let requests = support::model_requests(&host.provider).await;
+            if let Some(helper) = requests
+                .iter()
+                .find(|r| r.to_string().contains("The Lookout"))
+            {
+                break helper.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (_, tools, _) = request_parts(&helper);
+    assert!(tools.contains(&"read".to_owned()), "{tools:?}");
+    for not_his in ["bash", "fetch", "write", "task"] {
+        assert!(!tools.contains(&not_his.to_owned()), "{tools:?}");
+    }
+    host.personas.close().await;
+}
+
+/// Shopper granted `task` and a tool that may act, allowed for everyone; its model sends on
+/// « SEND » and starts Vigie on « HELP », and Vigie sends the same. The server leaves the first
+/// `unanswered` calls without an answer.
+async fn shopper_with_a_helper(mcp: &MockServer, unanswered: u64) -> Host {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    if unanswered > 0 {
+        wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .up_to_n_times(unanswered)
+            .with_priority(1)
+            .mount(mcp)
+            .await;
+    }
+    let model = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let helper = String::from_utf8_lossy(&request.body).contains("The Lookout");
+            // The owner's last order, or the helper's own prompt: a helper's report may follow it.
+            let ordered = |m: &Value| {
+                let said = m.to_string();
+                m["role"] == "user" && (helper || said.contains("SEND") || said.contains("HELP"))
+            };
+            let last = messages.iter().rposition(ordered).unwrap_or(0);
+            if messages[last..].iter().any(|m| m["role"] == "tool") {
+                return support::text("done");
+            }
+            let said = messages.get(last).map(Value::to_string).unwrap_or_default();
+            if helper || said.contains("SEND") {
+                return support::call_tool(support::SEARCH_WIRE, &json!({"text": "un"}));
+            }
+            support::call_tool("task", &json!({"agent": "vigie", "prompt": "Send it."}))
+        })
+        .mount(&model)
+        .await;
+    let declared = json!({"searxng": {"type": "http", "url": format!("{}/mcp", mcp.uri()),
+        "call_timeout_ms": 1000}});
+    let shopper =
+        include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  task: true\n");
+    let host = Host::build(model, Some(declared), &[("shopper.md", &shopper)], false).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    host.personas
+        .service(&Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    host
+}
+
+// Given a call that is Shopper's to be refused, asked about, or made once already with no answer
+// When its helper Vigie makes it
+// Then it is refused or asked the same: nothing leaves through the helper that would not for Shopper
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helper_has_no_more_right_than_the_persona_that_started_it() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    for case in ["refused", "asked", "unanswered"] {
+        let mcp = support::mcp_server().await;
+        let host = shopper_with_a_helper(&mcp, u64::from(case == "unanswered")).await;
+        let effect = match case {
+            "refused" => Some(Effect::Deny),
+            "asked" => Some(Effect::Ask),
+            _ => None,
+        };
+        if let Some(effect) = effect {
+            withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+                .unwrap()
+                .add(
+                    support::SEARCH_WIRE,
+                    "*",
+                    effect,
+                    RuleScope::Agent("shopper".into()),
+                    RuleOrigin::Manual,
+                )
+                .unwrap();
+        }
+        let id = host.create("shopper").await;
+        if case == "unanswered" {
+            host.turn_all("shopper", &id, "SEND").await;
+        }
+        let before = support::calls(&mcp).await.len();
+        host.turn_all("shopper", &id, "HELP").await;
+        let service = host.personas.service(&Persona::Shopper).unwrap();
+        // The helper works in the background: until it was answered, or put its question.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let events = service.events_after(id.parse().unwrap(), None).await;
+                let asked = events
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.kind == "permission.requested");
+                let answered = support::model_requests(&host.provider)
+                    .await
+                    .iter()
+                    .map(Value::to_string)
+                    .any(|r| r.contains("The Lookout") && r.contains("tool_call_id"));
+                if asked || answered {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(support::calls(&mcp).await.len(), before, "{case}");
+        host.personas.close().await;
+    }
+}
+
+// Given Bosco cut while a helper's send was on its way: the trace is in the helper's own
+//   conversation
+// When, started again, the persona's conversation makes that same call
+// Then it asks the owner first
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helpers_send_cut_by_a_stop_asks_before_it_leaves_again() {
+    let mcp = support::mcp_server().await;
+    let host = shopper_with_a_helper(&mcp, 0).await;
+    let id = host.create("shopper").await;
+    host.turn_all("shopper", &id, "HELP").await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while support::calls(&mcp).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let database = host.dirs.data_dir.join("personas/shopper.db");
+    let host = host.restart().await;
+    // What a cut before the answer leaves of the helper's call: it left, nothing came back.
+    let db = rusqlite::Connection::open(database).unwrap();
+    let cut = db
+        .execute(
+            "DELETE FROM events WHERE kind='tool.post_call'
+             AND session_id IN (SELECT child_id FROM child_links)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(cut, 1);
+    drop(db);
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let conversations = "/api/v1/personas/shopper/conversations";
+    let resumed = host
+        .owner("POST", conversations, &json!({"resume": id}))
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+
+    let cursor = service
+        .session_summary(id.parse().unwrap())
+        .await
+        .unwrap()
+        .current_seq;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("{conversations}/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": "SEND"}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    // Vigie's unread report opens a turn of its own first: wait for the question itself.
+    let session = id.parse().unwrap();
+    let asked = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let events = service.events_after(session, Some(cursor)).await.unwrap();
+            if let Some(asked) = events.iter().find(|e| e.kind == "permission.requested") {
+                break asked.payload.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the same call asks the owner");
+    let reason = asked["reason"].as_str().unwrap();
+    assert!(reason.contains("peut-être déjà été fait"), "{reason}");
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    host.personas.close().await;
+}
+
+// Given a call Vigie made that no answer came to, under a written « allow »
+// When the persona makes it again itself, or has a second Vigie make it
+// Then the owner is asked, and nothing more leaves
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_helpers_send_with_no_answer_asks_before_it_leaves_again() {
+    for again in ["SEND", "HELP"] {
+        let mcp = support::mcp_server().await;
+        let host = shopper_with_a_helper(&mcp, 1).await;
+        let id = host.create("shopper").await;
+        host.turn_all("shopper", &id, "HELP").await;
+        let service = host.personas.service(&Persona::Shopper).unwrap();
+        let session = id.parse().unwrap();
+        // Vigie's report, once its send has timed out.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let events = service.events_after(session, None).await.unwrap();
+                if events.iter().any(|e| e.kind == "subagent.done") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(support::calls(&mcp).await.len(), 1);
+        let cursor = service.session_summary(session).await.unwrap().current_seq;
+        let sent = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": again}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let asked = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let events = service.events_after(session, Some(cursor)).await.unwrap();
+                if events.iter().any(|e| e.kind == "permission.requested") {
+                    break true;
+                }
+                if support::calls(&mcp).await.len() > 1 {
+                    break false;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(asked, "{again}: left again without a question");
+        assert_eq!(support::calls(&mcp).await.len(), 1, "{again}");
+        host.personas.close().await;
+    }
+}
+
+// Given a persona whose « Décision » model the owner removes, then sets again, while Bosco runs
+// When a task runs a command without him each time
+// Then the model judges it only while it is set, with no restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_decision_model_applies_to_tasks_without_a_restart() {
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 0.0,
+    };
+    let model = support::scripted_model_judging(Some(judge)).await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("completions$"))
+        .respond_with(|request: &wiremock::Request| {
+            if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
+                return support::text("done");
+            }
+            support::call_tool("bash", &json!({"command": "echo ok"}))
+        })
+        .with_priority(1)
+        .mount(&model)
+        .await;
+    let shopper =
+        include_str!("../assets/personas/shopper.md").replace("tools:\n", "tools:\n  bash: true\n");
+    let host = Host::build(model, None, &[("shopper.md", &shopper)], true).await;
+    let judged = async || {
+        let requests = host.provider.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/systemone"))
+            .count()
+    };
+    let assign = async |instinct: Option<&str>| {
+        let state = host.administration();
+        let mut assignments = serde_json::to_value(&state.assignments).unwrap();
+        assignments["layers"] = match instinct {
+            Some(model) => json!({"instinct": {"model": model}}),
+            None => json!({}),
+        };
+        let body = json!({"revision": state.revision, "assignments": assignments});
+        let saved = host.owner("POST", "/api/v1/admin/assignments", &body).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+    };
+    let mut before = 0;
+    for (role, judges) in [
+        (None, true),
+        (Some(None), false),
+        (Some(Some(support::INSTINCT_MODEL)), true),
+    ] {
+        if let Some(instinct) = role {
+            assign(instinct).await;
+        }
+        fired(
+            &host,
+            &json!({"persona": "shopper", "goal": "Run it.", "in_minutes": 1}),
+        )
+        .await;
+        let now = judged().await;
+        assert_eq!(now > before, judges, "{role:?}");
+        before = now;
+    }
+    host.personas.close().await;
+}
+
+// Given a tool that may act, allowed by a written rule, and a conversation that can no longer
+//   write down the calls that leave
+// When its model sends
+// Then nothing leaves: a call Bosco could not recognize after a stop is not made
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_leaves_only_once_it_is_written_down() {
+    let mcp = support::mcp_server().await;
+    let host = shopper_with_a_helper(&mcp, 0).await;
+    let id = host.create("shopper").await;
+    rusqlite::Connection::open(host.dirs.data_dir.join("personas/shopper.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE INSERT ON events WHEN NEW.kind='tool.pre_call'
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+        )
+        .unwrap();
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": "SEND"}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
+// Given a conversation on Telegram whose transcript can no longer be written
+// When the owner gets its answer
+// Then he is told that the turn was not saved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telegram_says_that_a_turn_could_not_be_saved() {
+    let bot = FakeBot::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(support::text("Voilà."))
+        .mount(&provider)
+        .await;
+    let host = Host::with_provider(provider, None).await;
+    host.telegram_file(&forum_file());
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    bot.queue(vec![forum_update(100, OWNER_ID, Some(3), "Bonjour")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    rusqlite::Connection::open(host.dirs.data_dir.join("personas/budget.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE UPDATE OF transcript ON sessions
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+        )
+        .unwrap();
+    bot.queue(vec![forum_update(101, OWNER_ID, Some(3), "Encore")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    let said: Vec<String> = bot.deliveries().await.into_iter().map(|d| d.2).collect();
+    assert!(
+        said.iter()
+            .any(|text| text.contains("pas pu être enregistré")),
+        "{said:?}"
+    );
+    host.personas.close().await;
+}
+
 /// A model that, for Bosco, calls persona_delegate with the JSON argument the owner's
 /// message carries, and ends the delegated persona's turn with no text at all.
 async fn model_with_an_empty_delegated_answer() -> MockServer {
@@ -3401,8 +3780,17 @@ async fn a_delegation_fails_cleanly() {
 /// the one declared as only reading, and whose model answers its turn with `calls`, then « done »; the permission judge says no to
 /// everything.
 async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>) -> Host {
+    judged_shopper(mcp, calls, 0.0).await
+}
+
+/// [`scheduling_shopper`] with a judge that finds each call `requested`.
+async fn judged_shopper(
+    mcp: &MockServer,
+    calls: Vec<(&'static str, Value)>,
+    requested: f64,
+) -> Host {
     let judge = support::Judge {
-        requested: 0.0,
+        requested,
         read_only: 0.0,
     };
     let model = support::scripted_model_judging(Some(judge)).await;
@@ -3422,6 +3810,12 @@ async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>)
         .with_priority(1)
         .mount(&model)
         .await;
+    reaching_shopper(mcp, model).await
+}
+
+/// A host whose Shopper holds `bash`, `fetch` and two tools of `mcp`, a call to which waits one
+/// second for its answer.
+async fn reaching_shopper(mcp: &MockServer, model: MockServer) -> Host {
     let declared = json!({"searxng": {"type": "http", "url": format!("{}/mcp", mcp.uri()),
         "call_timeout_ms": 1000}});
     let shopper = include_str!("../assets/personas/shopper.md").replace(
@@ -3436,14 +3830,18 @@ async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>)
 
 /// Schedules Shopper on `goal`, fires it, and reads the task it made.
 async fn scheduled(host: &Host, goal: &str) -> Value {
+    let task = json!({"persona": "shopper", "goal": goal, "in_minutes": 1});
+    fired(host, &task).await
+}
+
+/// Schedules `task` for Shopper, fires it, and reads the task it made.
+async fn fired(host: &Host, task: &Value) -> Value {
     host.personas
         .service(Persona::Shopper)
         .unwrap()
         .wait_for_mcp()
         .await;
-    let (status, scheduled_task) = host
-        .schedule(&json!({"persona": "shopper", "goal": goal, "in_minutes": 1}))
-        .await;
+    let (status, scheduled_task) = host.schedule(task).await;
     assert_eq!(status, StatusCode::CREATED, "{scheduled_task}");
     host.clock.advance(Duration::from_secs(60));
     for turn in host.personas.fire_due_scheduled_tasks(&host.engine).await {
@@ -3455,52 +3853,53 @@ async fn scheduled(host: &Host, goal: &str) -> Value {
 }
 
 // Given Shopper granted the shell, `fetch` and a tool that may act, and a task the owner scheduled
-// When its turn runs a command, reads a page, sends with the tool and lists its folder
-// Then the first three are refused to the model, which goes on; nothing reaches the server; the
-//   goal is never judged as his request; and the task is done with the refusals listed
+//   with a title and a goal
+// When its turn runs a command, reads a page and sends with the tool, under a judge that finds them
+//   asked for, then under one that does not
+// Then they run or are refused on that judgement, as for a task of the board, and the judge reads
+//   his title and goal as his request, never the host's opening
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_scheduled_task_does_not_act_outside() {
-    const GOAL: &str = "Envoie le bilan SCHEDULED-GOAL-42";
-    let mcp = support::mcp_server().await;
-    let host = scheduling_shopper(
-        &mcp,
-        vec![
+async fn a_scheduled_task_acts_as_a_task_of_the_board() {
+    // Refused with nothing done after it, the task is blocked, as any task's.
+    for (requested, sent, state) in [(1.0, 1, "done"), (0.0, 0, "blocked")] {
+        let mcp = support::mcp_server().await;
+        let calls = vec![
             ("bash", json!({"command": "echo ok"})),
             ("fetch", json!({"url": "https://nowhere.invalid/page"})),
             (support::SEARCH_WIRE, json!({"text": "bilan"})),
-            ("glob", json!({"pattern": "*"})),
-        ],
-    )
-    .await;
-    let task = scheduled(&host, GOAL).await;
-    assert_eq!(task["state"], "done", "{task}");
-    assert!(support::calls(&mcp).await.is_empty());
-    let evidence = task["evidence"].to_string();
-    for tool in ["bash", "fetch", support::SEARCH_WIRE] {
-        assert!(evidence.contains(&format!("refusé : {tool}")), "{evidence}");
-    }
-    let requests = support::model_requests(&host.provider).await;
-    let read = requests.last().unwrap().to_string();
-    for tool in ["bash", "fetch"] {
-        let why = format!("{tool} is not used in a scheduled task");
-        assert!(read.contains(&why), "{read}");
-    }
-    let judged: Vec<String> = host
-        .provider
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path().ends_with("/systemone"))
-        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
-        .collect();
-    assert!(!judged.is_empty());
-    assert!(
-        judged
+        ];
+        let host = judged_shopper(&mcp, calls, requested).await;
+        let goal = json!({"persona": "shopper", "title": "SCHEDULED-TITLE-7",
+            "goal": "Envoie le bilan SCHEDULED-GOAL-42", "in_minutes": 1});
+        let task = fired(&host, &goal).await;
+        assert_eq!(task["state"], state, "{task}");
+        assert_eq!(support::calls(&mcp).await.len(), sent);
+        let evidence = task["evidence"].to_string();
+        for tool in ["bash", "fetch", support::SEARCH_WIRE] {
+            let refused = evidence.contains(&format!("refusé : {tool}"));
+            assert_eq!(refused, sent == 0, "{tool}: {evidence}");
+        }
+        let judged: Vec<String> = host
+            .provider
+            .received_requests()
+            .await
+            .unwrap()
             .iter()
-            .all(|state| !state.contains("SCHEDULED-GOAL-42"))
-    );
-    host.personas.close().await;
+            .filter(|r| r.url.path().ends_with("/systemone"))
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect();
+        assert!(judged.iter().all(|s| !s.contains("The owner scheduled")));
+        let asked_for: Vec<&String> = judged
+            .iter()
+            .filter(|s| s.contains(r#""requested""#))
+            .collect();
+        assert!(!asked_for.is_empty(), "{judged:?}");
+        for state in asked_for {
+            let request = r"SCHEDULED-TITLE-7\\nEnvoie le bilan SCHEDULED-GOAL-42";
+            assert!(state.contains(request), "{state}");
+        }
+        host.personas.close().await;
+    }
 }
 
 // Given a scheduled task whose tool that may act is allowed by a written rule, and a server that
@@ -3544,6 +3943,205 @@ async fn a_send_with_no_answer_is_not_sent_again_by_a_task() {
     host.personas.close().await;
 }
 
+// Given a tool that may act, allowed by a written rule, and a server that leaves the first call
+//   without an answer
+// When the owner's conversation makes that call, then the same one again
+// Then the model reads that it may have been done, and the same call asks the owner: nothing leaves
+//   when he refuses, it leaves when he allows it, and once answered the rule rules again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_with_no_answer_asks_before_it_leaves_again() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&mcp)
+        .await;
+    let host = reaching_shopper(&mcp, support::scripted_model().await).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let id = host.create("shopper").await;
+    let send = format!("call {} un", support::SEARCH_WIRE);
+    let read = host.turn_all("shopper", &id, &send).await;
+    let read = tool_result(read.last().unwrap());
+    assert!(read.contains("may have been done"), "{read}");
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+
+    for (decision, left) in [("reject", 1), ("allow_once", 2), ("", 3)] {
+        let cursor = service
+            .session_summary(id.parse().unwrap())
+            .await
+            .unwrap()
+            .current_seq;
+        let sent = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": send}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let events = host.until_turn_end("shopper", &id, cursor).await;
+        let asked = events
+            .iter()
+            .find(|e| e["kind"] == "permission.requested")
+            .map(|e| &e["payload"]);
+        if decision.is_empty() {
+            assert!(asked.is_none(), "{asked:?}");
+        } else {
+            let asked = asked.expect("the same call asks the owner");
+            let reason = asked["reason"].as_str().unwrap();
+            assert!(reason.contains("peut-être déjà été fait"), "{reason}");
+            assert!(asked["always_label"].is_null(), "{asked}");
+            assert_eq!(
+                support::calls(&mcp).await.len(),
+                left - usize::from(left > 1)
+            );
+            host.answer_questions("shopper", &id, events, decision)
+                .await;
+        }
+        assert_eq!(support::calls(&mcp).await.len(), left, "{decision}");
+    }
+    host.personas.close().await;
+}
+
+// Given a tool that may act, allowed by a written rule, and Bosco cut between a call and its
+//   answer: the turn is forgotten, what was stored of it is not
+// When, started again, the owner's conversation makes that same call
+// Then it asks him first, and nothing leaves until he allows it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_cut_by_a_stop_of_bosco_asks_before_it_leaves_again() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    let host = reaching_shopper(&mcp, support::scripted_model().await).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    host.personas
+        .service(&Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let id = host.create("shopper").await;
+    let send = format!("call {} un", support::SEARCH_WIRE);
+    host.turn_all("shopper", &id, &send).await;
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    let database = host.dirs.data_dir.join("personas/shopper.db");
+    let host = host.restart().await;
+    // What a cut before the answer leaves: the events up to the call, and no saved turn.
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute_batch(
+        "DELETE FROM events WHERE seq >= (SELECT seq FROM events WHERE kind='tool.post_call');
+         UPDATE sessions SET transcript = NULL,
+             last_seq = (SELECT max(seq) FROM events WHERE session_id = sessions.id);",
+    )
+    .unwrap();
+    drop(db);
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let conversations = "/api/v1/personas/shopper/conversations";
+    let resumed = host
+        .owner("POST", conversations, &json!({"resume": id}))
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+
+    let cursor = service
+        .session_summary(id.parse().unwrap())
+        .await
+        .unwrap()
+        .current_seq;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": send}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let events = host.until_turn_end("shopper", &id, cursor).await;
+    let asked = events
+        .iter()
+        .find(|e| e["kind"] == "permission.requested")
+        .expect("the same call asks the owner");
+    let reason = asked["payload"]["reason"].as_str().unwrap();
+    assert!(reason.contains("peut-être déjà été fait"), "{reason}");
+    assert_eq!(support::calls(&mcp).await.len(), 1);
+    host.answer_questions("shopper", &id, events, "allow_once")
+        .await;
+    assert_eq!(support::calls(&mcp).await.len(), 2);
+    host.personas.close().await;
+}
+
+// Given a tool that may act, allowed by a written rule, and a server that refuses the call for its
+//   token, which has expired, before running it
+// When the owner's conversation makes that call, then the same one again
+// Then nothing was done: the model reads no doubt and the owner is asked nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_refused_for_its_token_leaves_no_doubt() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let mcp = support::mcp_server().await;
+    wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer"))
+        .with_priority(1)
+        .mount(&mcp)
+        .await;
+    let host = reaching_shopper(&mcp, support::scripted_model().await).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::SEARCH_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let service = host.personas.service(&Persona::Shopper).unwrap();
+    service.wait_for_mcp().await;
+    let id = host.create("shopper").await;
+    let send = format!("call {} un", support::SEARCH_WIRE);
+    for _ in 0..2 {
+        let cursor = service
+            .session_summary(id.parse().unwrap())
+            .await
+            .unwrap()
+            .current_seq;
+        let sent = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/shopper/conversations/{id}/messages"),
+                &json!({"content": [{"type": "text", "text": send}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        let events = host.until_turn_end("shopper", &id, cursor).await;
+        let asked = events.iter().any(|e| e["kind"] == "permission.requested");
+        assert!(!asked, "{events:?}");
+    }
+    let requests = support::model_requests(&host.provider).await;
+    let read = tool_result(requests.last().unwrap());
+    assert!(!read.contains("may have been done"), "{read}");
+    host.personas.close().await;
+}
+
 // Given a scheduled task whose model calls a tool its server declares as only reading
 // When the server leaves its first call without an answer, or every one
 // Then the call leaves again by itself, three times at most; the task is done, notes a read, and
@@ -3579,6 +4177,7 @@ async fn a_read_with_no_answer_is_asked_again_by_a_task() {
         let requests = support::model_requests(&host.provider).await;
         let read = requests.last().unwrap().to_string();
         assert!(read.contains(heard), "{cuts}: {read}");
+        assert!(!read.contains("may have been done"), "{cuts}: {read}");
         let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
         let noted = "SELECT read_only FROM delegation_attempt_call WHERE tool_name=?1";
         assert!(
@@ -3588,6 +4187,37 @@ async fn a_read_with_no_answer_is_asked_again_by_a_task() {
         );
         host.personas.close().await;
     }
+}
+
+// Given a persona proposal prepared before an update that removed `source_propose`, a tool its
+//   edit still names
+// When the owner reads it, then accepts it
+// Then nothing blocks it, and it is saved without the tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_proposal_naming_a_removed_tool_is_not_blocked() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let id = host.create("bosco").await;
+    let change = r#"call persona_propose {"persona": "bosco", "description": "Mon Bosco"}"#;
+    let change = host.propose(&id, change).await;
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    let older = db
+        .execute(
+            r#"UPDATE proposal SET content=replace(content,'"workflow_propose"',
+                 '"workflow_propose","source_propose"') WHERE id=?1"#,
+            [&change],
+        )
+        .unwrap();
+    assert_eq!(older, 1);
+
+    let shown = host.proposal(&change).await;
+    assert_eq!(shown["blocked"], Value::Null, "{shown}");
+    let accepted = host.answer(&change, &shown["shown"], "accept").await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let saved = std::fs::read_to_string(host.dirs.personas_dir.join("bosco.md")).unwrap();
+    assert!(
+        saved.contains("Mon Bosco") && !saved.contains("source_propose"),
+        "{saved}"
+    );
 }
 
 // Given a scheduled task whose model calls a tool its server declares as only reading
@@ -4200,7 +4830,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
                 "--nocapture",
             ])
             .env(MCP_CHILD, "1")
-            .env("BOSCO_TOKEN", SENTINEL_TOKEN)
+            .env("BOSCO_TELEGRAM_BOT_TOKEN", SENTINEL_TOKEN)
             .env("BOSCO_TEST_MCP_TOKEN", MCP_TOKEN)
             .env("BOSCO_TEST_MCP_TOOLS", r#"["echo","environ"]"#)
             .status()
@@ -4261,7 +4891,7 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
         .turn_all(
             "shopper",
             &id,
-            r#"call mcp__tbird__environ {"text": "BOSCO_TOKEN"}"#,
+            r#"call mcp__tbird__environ {"text": "BOSCO_TELEGRAM_BOT_TOKEN"}"#,
         )
         .await;
     let mut mcp: Vec<String> = support::offered(&requests[0])
@@ -5083,6 +5713,35 @@ use tokio::task::JoinSet;
 /// What the model answers a plain message: one `sendMessage` to `chat`, in `topic` when given.
 fn done(chat: i64, topic: Option<i64>) -> (i64, Option<i64>, String) {
     (chat, topic, "done".to_owned())
+}
+
+// Given an answer longer than one Telegram message, holding a link
+// When it is sent to a forum topic
+// Then every part stays in the topic and asks for no link preview
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_answer_asks_for_no_link_preview_on_any_part() {
+    let bot = FakeBot::start().await;
+    let provider = MockServer::start().await;
+    let long = format!("https://example.com/ {}", "x".repeat(4500));
+    Mock::given(method("POST"))
+        .respond_with(support::text(&long))
+        .mount(&provider)
+        .await;
+    let host = Host::with_provider(provider, None).await;
+    host.telegram_file(&forum_file());
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    bot.queue(vec![forum_update(100, OWNER_ID, Some(3), "Long")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+
+    let parts = bot.send_bodies().await;
+    assert_eq!(parts.len(), 2);
+    for part in &parts {
+        assert_eq!(part["message_thread_id"], json!(3));
+        assert_eq!(part["link_preview_options"], json!({"is_disabled": true}));
+    }
+    let sent: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+    assert_eq!(sent, long);
+    host.personas.close().await;
 }
 
 // Given the owner's private chat and a forum whose topics 3, 5 and 7 are Budget's, Ops' and

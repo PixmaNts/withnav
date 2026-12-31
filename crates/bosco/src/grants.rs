@@ -24,13 +24,16 @@ use withnav_harness::agent::host::{
     Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, SuppliedRequest, ToolCeiling,
     ToolGate,
 };
+use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::tools::{ToolResult, path_key};
 
 use withnav_harness::tools::secret::REQUEST_SECRET_TOOL;
 
 use crate::personas::{FILE_TOOLS, OUTSIDE_TOOLS, Persona};
-use crate::task_turns::{CANNOT_GO_ON, MAX_REFUSALS, Standing, TaskTurn, TaskTurns, command_of};
+use crate::task_turns::{
+    CANNOT_GO_ON, MAX_REFUSALS, Standing, TaskTurn, TaskTurns, command_of, may_have_acted,
+};
 
 /// Where a persona's grants are read: native tool names and MCP wire names
 /// (`mcp__<server>__<tool>`), exactly as the model calls them. Read at every check, so a
@@ -60,6 +63,9 @@ pub struct Confinement {
     /// Every protected folder as written and as resolved, as comparison keys.
     protected: Vec<PathBuf>,
 }
+
+/// The harness tool that starts a built-in helper.
+const HELPER: &str = "task";
 
 /// What the decision would really accept after `by`. Nothing here may promise a way the judge
 /// cannot verify, nor suggest reaching the same effect in pieces.
@@ -372,9 +378,13 @@ impl GrantGate {
         Arc::new(Self { persona: None })
     }
 
+    fn turns(&self) -> Option<&TaskTurns> {
+        Some(&self.persona.as_ref()?.served.as_ref()?.tasks)
+    }
+
     /// The task turn `session` is or was.
     fn task(&self, session: &str) -> Option<Arc<TaskTurn>> {
-        self.persona.as_ref()?.served.as_ref()?.tasks.get(session)
+        self.turns()?.get(session)
     }
 }
 
@@ -399,6 +409,11 @@ impl ToolGate for GrantGate {
         }
         let mut verdict = policy.rights(query, task.as_ref().map(|task| task.standing()));
         if verdict == GateVerdict::Run && query.point == GatePoint::Dispatch {
+            if task.is_none()
+                && let Some(turns) = self.turns()
+            {
+                turns.departs(query);
+            }
             if task.as_ref().is_some_and(|task| !task.departs(query)) {
                 verdict =
                     GateVerdict::Refuse("the delegated tool call could not be recorded".into());
@@ -469,7 +484,49 @@ impl ToolGate for GrantGate {
         // PostCall's session is the same permission_session used by the dispatch gate.
         if let Some(task) = self.task(session) {
             task.finished(call_id, result);
+        } else if let Some(turns) = self.turns() {
+            turns.finished(session, call_id, result);
         }
+    }
+
+    fn unanswered_note(&self, tool: &str, only_reads: bool) -> Option<&'static str> {
+        may_have_acted(tool, only_reads).then_some(
+            "It may have been done: do not make this call again without checking that it was not",
+        )
+    }
+
+    fn helper_finished(
+        &self,
+        caller: &str,
+        tool: &str,
+        args: &serde_json::Value,
+        result: &ToolResult,
+    ) {
+        if let Some(turns) = self.turns() {
+            turns.helper_finished(caller, tool, args, result);
+        }
+    }
+
+    fn recall(&self, session: &str, events: &[EventEnvelope]) {
+        if let Some(turns) = self.turns() {
+            turns.recall(session, events);
+        }
+    }
+
+    // A task turn has nobody to ask: `check` refuses it the same call.
+    fn doubt(
+        &self,
+        session: &str,
+        tool: &str,
+        only_reads: bool,
+        args: &serde_json::Value,
+    ) -> Option<String> {
+        // A read asks nothing: one cut before its answer is made again.
+        (!only_reads && self.turns()?.unanswered(session, tool, args)).then(|| {
+            "Cet appel a peut-être déjà été fait : il est parti une première fois et aucune \
+             réponse n’est venue. Vérifiez avant. « Une fois » le refait, « Refuser » l’arrête."
+                .to_owned()
+        })
     }
 
     fn offers(&self, query: &GateQuery<'_>) -> bool {
@@ -605,21 +662,13 @@ fn session_refusal(
     }
     // A running task turn holds what its persona was granted: the harness's decision
     // judges each call, and `refused` answers for the absent owner.
-    if OUTSIDE_TOOLS.contains(&query.tool) {
-        match task {
-            Some(Standing::Running) => return None,
-            Some(Standing::Homebound) => {
-                return Some(format!(
-                    "{} is not used in a scheduled task: the owner has not agreed that one acts \
-                     outside while he is away; do the job without it, or say what he must do",
-                    query.tool
-                ));
-            }
-            Some(Standing::Over) | None => {}
-        }
+    if OUTSIDE_TOOLS.contains(&query.tool) && task == Some(Standing::Running) {
+        return None;
     }
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)
+        // A helper's own conversation is not known as part of an unattended turn.
+        || query.tool == HELPER
         || query.tool == crate::agent_work::AGENT_DELEGATE
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
@@ -976,7 +1025,7 @@ mod tests {
             ("b", "mcp__test__lookup", ToolResult::ok("lookup")),
             ("c", "read", ToolResult::not_started()),
             ("a", "fetch", ToolResult::ok("fetched")),
-            ("a", "task", ToolResult::ok("child started")),
+            ("a", "mcp__test__lookup", ToolResult::ok("sent")),
         ] {
             assert_eq!(check("delegated", id, tool), GateVerdict::Run);
             assert_eq!(rows().last().unwrap().3, None);
@@ -1002,7 +1051,12 @@ mod tests {
                 ),
                 ("c".into(), "read".into(), true, Some("not_started".into())),
                 ("a".into(), "fetch".into(), true, Some("ok".into())),
-                ("a".into(), "task".into(), false, Some("interrupted".into())),
+                (
+                    "a".into(),
+                    "mcp__test__lookup".into(),
+                    false,
+                    Some("ok".into())
+                ),
             ]
         );
         // After the host stops waiting, a late outside call cannot bypass the journal.
@@ -1341,12 +1395,7 @@ mod tests {
         tasks.open("s", Opening::default());
         // Before the writes: four refusals close a task turn.
         assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
-        for tool in [
-            "task_create",
-            "workflow_propose",
-            "workflow_test",
-            "source_propose",
-        ] {
+        for tool in ["task_create", "workflow_propose", "workflow_test"] {
             match check("s", tool) {
                 GateVerdict::Refuse(reason) => assert!(
                     reason.contains("only in the owner's own conversations"),
@@ -1432,5 +1481,26 @@ mod tests {
             );
             assert_eq!(check("own"), GateVerdict::Run, "{tool}");
         }
+    }
+
+    // Given a running task turn, and the owner's own conversation
+    // When the helper tool is offered in each
+    // Then the turn is refused it and the conversation is not
+    #[test]
+    fn a_helper_starts_only_in_the_owners_own_conversation() {
+        let args = json!({});
+        let query = GateQuery {
+            session: "s",
+            agent: None,
+            point: GatePoint::Dispatch,
+            call_id: Some("call"),
+            tool: HELPER,
+            only_reads: false,
+            args: &args,
+            target: None,
+        };
+        let turn = session_refusal(true, Some(Standing::Running), &query);
+        assert!(turn.is_some_and(|reason| reason.contains("own conversations")));
+        assert_eq!(session_refusal(true, None, &query), None);
     }
 }

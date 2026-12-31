@@ -2006,13 +2006,20 @@ async fn run_until_answered(
     let mut sent = 0;
     loop {
         let cancel = actor.cancel.child_token();
-        let result = actor
+        let mut result = actor
             .registry
             .dispatch(&call.name, call.args.clone(), cancel, cx)
             .await?;
         sent += 1;
         let again = actor.host.gate.as_ref().filter(|_| result.unanswered);
         let Some(pause) = again.and_then(|gate| gate.leaves_again(only_reads, sent)) else {
+            if let Some(note) = again.and_then(|gate| gate.unanswered_note(&call.name, only_reads))
+            {
+                result.output = format!("{}. {note}", result.output);
+                if let Some(error) = &mut result.error {
+                    error.message.clone_from(&result.output);
+                }
+            }
             return Ok(result);
         };
         tokio::select! {
@@ -2052,8 +2059,19 @@ async fn execute_call_observed(
     // The host's last word, after every decision and under yolo too: a refusal replaces the
     // run, and the call settles below with one `PostCall` like any other result.
     let mut recorded = false;
-    let dispatched = match actor.gate_refusal(GatePoint::Dispatch, call, destination) {
+    let refusal = actor.gate_refusal(GatePoint::Dispatch, call, destination);
+    // An outside call that may act is written down before it leaves: after a stop of the host
+    // between the two, nothing would say it was made.
+    let unwritten = refusal.is_none()
+        && call.name.starts_with("mcp__")
+        && !actor.only_reads(&call.name)
+        && match &actor.events {
+            Some(events) => !events.flushed().await,
+            None => false,
+        };
+    let dispatched = match refusal {
         Some(message) => Ok(ToolResult::error("tool_error", message)),
+        None if unwritten => Ok(ToolResult::not_started()),
         None => {
             if let Some(observer) = observer {
                 let only_reads = actor.only_reads(&call.name);
@@ -2084,6 +2102,9 @@ async fn execute_call_observed(
         Ok(result) => result,
         Err(e) => ToolResult::error("tool_error", e.to_string()),
     };
+    if let (Some(gate), Some(caller)) = (&actor.host.gate, &actor.caller) {
+        gate.helper_finished(&caller.session, &call.name, &call.args, &result);
+    }
     if let Some(observer) = observer.filter(|_| recorded)
         && !observer.settled(&call.id, &call.name, &result).await
     {

@@ -1,6 +1,6 @@
 import { Crew } from "./Crew";
 import { ArrowUp, Camera, File as FileIcon, Image as ImageIcon, Paperclip, Stop, X } from "@phosphor-icons/react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
@@ -52,6 +52,8 @@ export interface ComposerHandle {
   toggleDelegate: () => void;
   /** Adds files to the message as they are, past `prepareFiles`. */
   attach: (files: File[]) => void;
+  /** Puts `text` back into an empty message: a refusal that came after it was taken out. */
+  restore: (text: string) => void;
   /** Takes a file out of whichever draft carries it. */
   detach: (file: File) => void;
 }
@@ -93,6 +95,12 @@ interface Props {
   error: ReactNode;
   /** Shown above the message: why it cannot go, or what to know before sending it. */
   notice?: ReactNode;
+  /** What the conversation is busy with besides a turn, said above the message. */
+  busyLine?: string | null;
+  /** In the `/` list, Tab, Enter and a click complete the command without running it. */
+  completeSlash?: boolean;
+  /** Goes up when a skill accepted before is refused: its line comes back. */
+  skillRefused?: number | null;
   /** Send is held back; `notice` says why. */
   blocked?: boolean;
   /**
@@ -111,8 +119,11 @@ interface Props {
   onAttachments?: (files: File[]) => void;
   onOpenModels: () => void;
   onToggleAgent: () => void;
+  /** What the agent's chip opens; without it, the chip switches as Tab does. */
+  onOpenAgents?: () => void;
   onSend: (content: import("../api/types").ContentBlock[], files?: File[]) => Promise<boolean>;
-  onServerCommand: (name: string, args: string) => Promise<void>;
+  /** `false`: refused, the line stays. */
+  onServerCommand: (name: string, args: string) => Promise<boolean | void>;
   onClientCommand: (name: ClientCommand, args: string) => void;
   onStop: () => void;
   onError: (message: string | null) => void;
@@ -153,6 +164,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  /** A screen may keep several composers mounted. */
+  const prompt = useId();
   const picker = useRef<HTMLInputElement>(null);
   const documents = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
@@ -171,18 +184,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const [dragging, setDragging] = useState(false);
   const { onAttachments } = props;
   useEffect(() => onAttachments?.(files), [files, onAttachments]);
-  const taken = (list: Iterable<File>) => (caps.files ? [...list] : pictures(list));
   const asImage = (f: File) => !caps.files || isRasterImage(f);
   const add = (to: string, incoming: File[]) => {
     // Refused before the upload: the server would answer 413 only once the message is sent.
     const names = (list: File[]) => list.map((f) => f.name || "image").join(", ");
+    const notImages = caps.files ? [] : incoming.filter((f) => !pictures([f]).length);
+    const empty = incoming.filter((f) => f.size === 0 && !notImages.includes(f));
     const tooLarge = incoming.filter((f) => asImage(f) && f.size > MAX_IMAGE_BYTES);
     const tooLong = incoming.filter((f) => !asImage(f) && f.size > MAX_FILE_BYTES);
-    const empty = incoming.filter((f) => caps.files && f.size === 0);
-    const refused = new Set([...tooLarge, ...tooLong, ...empty]);
+    const refused = new Set([...notImages, ...tooLarge, ...tooLong, ...empty]);
     const accepted = incoming.filter((f) => !refused.has(f));
     // The updater stays pure (StrictMode runs it twice): the notice is raised here, once.
     const notices: string[] = [];
+    if (notImages.length) notices.push(words.notImage(names(notImages)));
     if (tooLarge.length) notices.push(words.imageTooLarge(names(tooLarge)));
     if (tooLong.length) notices.push(words.fileTooLarge(names(tooLong)));
     if (empty.length) notices.push(words.emptyFile(names(empty)));
@@ -199,7 +213,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     void props.prepareFiles(incoming, scope).then((ready) => ready.length && latestAdd.current(scope, ready));
   };
 
+  const restore = (value: string) => (store ? store.write(scope, (d) => ({ ...d, text: d.text || value })) : setOwnText((now) => now || value));
+  /** The last line sent with a skill, and the refusals seen by then: a replayed older one gives nothing back. */
+  const sentSkill = useRef<{ line: string; after: number; refused?: true } | null>(null);
+  useEffect(() => {
+    const sent = sentSkill.current;
+    if (!sent || (props.skillRefused ?? -1) <= sent.after) return;
+    sentSkill.current = null;
+    sent.refused = true;
+    restore(sent.line);
+  }, [props.skillRefused]);
+
   useImperativeHandle(ref, () => ({
+    restore,
     focus: () => area.current?.focus(),
     fill: (value: string) => {
       setText(value);
@@ -231,10 +257,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   }, [text, serverCommands, slashDismissed, caps.themes, caps.agents, said]);
   useEffect(() => setSlashIndex(0), [slash.length]);
 
+  /** Takes what was sent out of the message; what was written meanwhile stays. */
+  const consume = (sent: string) => {
+    const rest = (now: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
+    if (store) store.write(scope, (d) => ({ ...d, text: rest(d.text) }));
+    else setOwnText(rest);
+  };
+
   const submit = async (line = text) => {
-    if ((!line.trim() && !files.length) || sending || disabled || props.blocked) return;
-    props.onError(null);
+    if ((!line.trim() && !files.length) || disabled || props.blocked) return;
     const routed = gate(route(line, delegate && caps.delegate, said), caps, said);
+    // While a message is on its way, only what the screen does itself still goes: `/new` leaves it behind.
+    if (sending && routed.type !== "client") return;
+    props.onError(null);
     if (routed.type === "refused") {
       props.onError(routed.reason);
       return;
@@ -252,15 +287,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
     // A failure keeps the draft and unlocks the composer: nothing else would ever unlock it.
     try {
       if (routed.type === "server") {
-        await props.onServerCommand(routed.name, routed.arguments);
-        setText("");
+        if ((await props.onServerCommand(routed.name, routed.arguments)) !== false) consume(line);
       } else {
         // An empty text block is dropped, unless it carries the delegation line.
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
+        // Before the answer: a refusal may arrive first, and the line then stays.
+        const skill: typeof sentSkill.current = routed.content.some((b) => b.type === "skill") ? { line, after: props.skillRefused ?? -1 } : null;
+        if (skill) sentSkill.current = skill;
         if (await props.onSend(content, files)) {
-          setText("");
-          // Kept drafts outlive the send: a file added while it was on its way stays. Nav web empties the list.
-          change(scope, (now) => (store ? now.filter((f) => !files.includes(f)) : []));
+          if (!skill?.refused) consume(line);
+          change(scope, (now) => now.filter((f) => !files.includes(f)));
           setDelegate(false);
         }
       }
@@ -273,11 +309,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
 
   const chooseSlash = (row: CommandInfo) => {
     setSlashDismissed(true);
-    const needsArgs = row.args_hint.startsWith("<");
+    const needsArgs = props.completeSlash || row.args_hint.startsWith("<");
     if (needsArgs) {
       setText(`/${row.name} `);
       return;
     }
+    // What the list was filtering goes with the command.
+    setText(`/${row.name}`);
     void submit(`/${row.name}`);
   };
 
@@ -338,6 +376,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           ))}
         </div>
       )}
+      {props.busyLine && <div className="notice" role="status">{props.busyLine}</div>}
       {props.notice}
       <div
         className={`composer${dragging ? " dropping" : ""}`}
@@ -356,7 +395,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             props.onError(words.textOnly);
             return;
           }
-          addFiles(taken(e.dataTransfer.files));
+          addFiles([...e.dataTransfer.files]);
         }}
       >
         {files.length > 0 && (
@@ -372,11 +411,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             ))}
           </ul>
         )}
-        <label className="sr-only" htmlFor="prompt">
+        <label className="sr-only" htmlFor={prompt}>
           {said.message}
         </label>
         <textarea
-          id="prompt"
+          id={prompt}
           ref={area}
           rows={1}
           value={text}
@@ -389,9 +428,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           onKeyDown={onKey}
           onPaste={(e) => {
             if (!caps.images) return;
-            const pasted = taken(e.clipboardData.files);
+            const pasted = [...e.clipboardData.files];
             if (!pasted.length) return;
-            e.preventDefault();
+            // Without a picture to attach, the text that came along is still pasted.
+            if (caps.files || pictures(pasted).length) e.preventDefault();
             addFiles(pasted);
           }}
         />
@@ -402,7 +442,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           multiple
           hidden
           onChange={(e) => {
-            addFiles(taken(e.target.files ?? []));
+            addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />}
@@ -413,7 +453,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           capture="environment"
           hidden
           onChange={(e) => {
-            addFiles(taken(e.target.files ?? []));
+            addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />}
@@ -423,7 +463,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           multiple
           hidden
           onChange={(e) => {
-            addFiles(taken(e.target.files ?? []));
+            addFiles([...(e.target.files ?? [])]);
             e.target.value = "";
           }}
         />}
@@ -444,7 +484,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             </button>
           )}
           {caps.agents && (
-            <button type="button" className="chip" onClick={props.onToggleAgent} disabled={!!disabled} title={said.switchAgent}>
+            <button type="button" className="chip" aria-haspopup={props.onOpenAgents && "dialog"} onClick={props.onOpenAgents ?? props.onToggleAgent} disabled={!!disabled} title={said.switchAgent}>
               <Crew id={agent} /> ▾
             </button>
           )}
@@ -473,7 +513,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             </button>
           )}
           {context && (
-            <span className={`ctx-meter ${level}`} title={said.contextHint(tokens(context.estimate_total), tokens(context.window), tokens(context.input_budget))}>
+            <span className={`ctx-meter ${level}`} title={[said.contextHint(tokens(context.estimate_total), tokens(context.window), tokens(context.input_budget)), said.contextDetail?.(context)].filter(Boolean).join("\n")}>
               {tokens(context.estimate_total)} / {tokens(context.window)} · {context.percent}%
             </span>
           )}

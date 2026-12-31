@@ -27,11 +27,12 @@ import { registerReflex } from "./reflex";
 import { reveal } from "./reveal";
 import * as fs from "fs";
 import * as path from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { affectsSettings, isSettingExplicit, readServerPath, readSetting } from "./settings";
-import { bundledServerName, pickServerCommand, ServerChoice } from "./serverPath";
-import { CognitionBackend } from "./cognition";
-import { ChatHub, type SavedTabs } from "./chatHub";
-import { registerChatView } from "./chatView";
+import { bundledServerName, pickServerCommand, ServerChoice, stopOldServer } from "./serverPath";
+import { registerChatPanel } from "./chatPanel";
+import { Server } from "./server";
 import { registerSettingsView } from "./settingsView";
 
 const MARKER = "◆ ";
@@ -60,24 +61,12 @@ let lastRemark: ActiveRemark | undefined;
 let diagnosticsTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let reflexContext: vscode.ExtensionContext | undefined;
 let reflexDisposables: vscode.Disposable[] = [];
-let cognition: ChatHub;
-const TABS_KEY = "withnav.openTabs";
+let navServer: Server;
+let chatPanel: ReturnType<typeof registerChatPanel>;
 
 export function activate(_context: vscode.ExtensionContext) {
   reflexContext = _context;
-  // One backend per conversation tab, all on the same server; a hidden one lists and serves settings.
-  cognition = new ChatHub(
-    () => new CognitionBackend({ bootstrap: false }),
-    new CognitionBackend({ bootstrap: false }),
-    {
-      load: () => _context.workspaceState.get<SavedTabs>(TABS_KEY),
-      save: value => { void Promise.resolve(_context.workspaceState.update(TABS_KEY, value)).catch(() => undefined); },
-    },
-    error => void vscode.window.showErrorMessage(`WithNav: ${error instanceof Error ? error.message : String(error)}`),
-    params => {
-      void client?.sendNotification(ConversationBindingNotification.type, params).catch(() => undefined);
-    },
-  );
+  navServer = new Server();
   decorationType = vscode.window.createTextEditorDecorationType({
     after: {
       margin: "0 0 0 2em",
@@ -92,10 +81,10 @@ export function activate(_context: vscode.ExtensionContext) {
   statusItem.show();
 
   registerCommands();
-  _context.subscriptions.push(vscode.commands.registerCommand("withnav.toggleBypassPermissions", () => (cognition.activeBackend()?.toggleBypassPermissions() ?? Promise.resolve()).catch(error => vscode.window.showErrorMessage(String(error)))));
-  _context.subscriptions.push(registerChatView(_context, cognition));
-  _context.subscriptions.push(registerSettingsView(_context, cognition));
-  _context.subscriptions.push(cognition);
+  chatPanel = registerChatPanel(_context, navServer, (params) => {
+    void client?.sendNotification(ConversationBindingNotification.type, params).catch(() => undefined);
+  });
+  _context.subscriptions.push(registerSettingsView(_context, navServer));
   _context.subscriptions.push(vscode.commands.registerCommand("withnav.focusChat", () => vscode.commands.executeCommand("workbench.view.extension.withnav")));
 
   vscode.window.onDidChangeVisibleTextEditors((editors) => {
@@ -181,12 +170,28 @@ function resolveServer(): ServerChoice {
   return choice;
 }
 
+/** Why a running server of another build keeps the client from starting; nothing when it may start. */
+async function replaceOldServer(nav: string): Promise<string | undefined> {
+  const run = async (args: string[]) => (await promisify(execFile)(nav, args, { timeout: 15_000 })).stdout;
+  return stopOldServer(run, nav);
+}
+
 async function startClient(): Promise<void> {
   if (client) {
     return;
   }
   const server = resolveServer();
   const serverPath = server.command;
+  // The server would refuse this client: say what to do instead of failing at each restart of it.
+  const stays = await replaceOldServer(serverPath);
+  if (stays) {
+    clientStartFailed = true;
+    state = "error";
+    stateMessage = stays;
+    refreshStatusBar();
+    void vscode.window.showWarningMessage(`WithNav: ${stays}`);
+    return;
+  }
   const serverOptions: ServerOptions = {
     command: serverPath,
     args: ["lsp"],
@@ -206,7 +211,9 @@ async function startClient(): Promise<void> {
     stateMessage = params.message;
     refreshStatusBar();
   });
-  newClient.onNotification(ServerInfoNotification.type, (params) => cognition.setServerInfo(params));
+  newClient.onNotification(ServerInfoNotification.type, (params) => {
+    if (navServer.setServerInfo(params)) chatPanel.restarted();
+  });
   newClient.onRequest(RevealRequest.type, (params) =>
     reveal(params).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })));
 

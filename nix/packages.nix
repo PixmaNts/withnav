@@ -74,7 +74,23 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
   vscode-withnav = buildNpmPackage {
     pname = "vscode-withnav";
     inherit version;
-    src = "${src}/vscode-withnav";
+    # The side panel is built from webui/src, with webui's packages.
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../vscode-withnav
+        ../webui/src
+      ];
+    };
+    sourceRoot = "source/vscode-withnav";
+    preBuild = ''
+      chmod u+w ../webui
+      ln -s ${importNpmLock.buildNodeModules {
+        npmRoot = "${src}/webui";
+        inherit (pkgs) nodejs;
+        derivationArgs.npmFlags = [ "--ignore-scripts" ];
+      }}/node_modules ../webui/node_modules
+    '';
     npmDeps = importNpmLock { npmRoot = "${src}/vscode-withnav"; };
     npmConfigHook = importNpmLock.npmConfigHook;
     # keytar (pulled in by vsce, the publishing tool) compiles C against libsecret;

@@ -3,7 +3,17 @@
 // here, one at a time, then the call is sent again with his answer. The browser page does the same
 // in `webui/src/lib/mcpAppCalls.ts`.
 
-import type { McpAppApproval, McpAppQuestion } from "./chatProtocol";
+/** The Captain's answer to a tool call an MCP App asks for. `closed`: the app closed while the
+ *  question waited, so the Captain decided nothing. */
+export type McpAppApproval = "once" | "while_open" | "refused" | "closed";
+
+/** The `question` of a 409 `mcp_approval_required`; `permission` is the tool's name in the rules. */
+export interface McpAppQuestion {
+  server: string;
+  tool: string;
+  permission: string;
+  why: string;
+}
 
 export const REFUSED = "The Captain refused this tool call.";
 /** Calls that may wait for an answer at once: an app that polls must not pile up questions. */

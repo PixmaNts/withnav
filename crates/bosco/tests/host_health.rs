@@ -1,4 +1,4 @@
-//! Health that says something: the bearer/owner detail route and the read-only CLI report.
+//! Health that says something: the owner's detail route and the read-only CLI report.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use bosco::BoscoDirs;
+use bosco::pairing::PairingStore;
 use bosco::vault;
 use bosco::web::{HostConfig, HostState, router};
 use bosco_engine::Engine;
@@ -19,7 +20,6 @@ use tower::ServiceExt;
 mod vault_support;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const SECRET_TITLE: &str = "Tâche secrète 987";
 
 fn now_ms() -> i64 {
@@ -84,14 +84,9 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
         listen: "127.0.0.1:8711".parse().unwrap(),
         public_origin: None,
     };
-    let state = HostState::new(
-        engine.clone(),
-        home.join("data/browser.db"),
-        TOKEN.into(),
-        &config,
-    )
-    .unwrap()
-    .with_bosco_dirs(&BoscoDirs::under(&home).unwrap());
+    let state = HostState::new(engine.clone(), home.join("data/browser.db"), &config)
+        .unwrap()
+        .with_bosco_dirs(&BoscoDirs::under(&home).unwrap());
     let app = router(state);
 
     let probe = app
@@ -113,11 +108,14 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
         .unwrap();
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
+    let mut pairing = PairingStore::open(&home.join("data/browser.db")).unwrap();
+    let code = pairing.mint_code(now_ms()).unwrap();
+    let (session, _) = pairing.exchange(&code, now_ms()).unwrap().unwrap();
     let response = app
         .clone()
         .oneshot(
             Request::get("/api/v1/health/detail")
-                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::COOKIE, format!("bosco_session={session}"))
                 .body(Body::empty())
                 .unwrap(),
         )

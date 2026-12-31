@@ -5,7 +5,7 @@ with its own executable, `bosco`, configuration, data and session composition.
 
 `bosco serve` is the engine host: it serves the web app and the owner's API over
 `data/engine.db` (tasks, questions, workflows, runs), owned by `bosco-engine`. Browsers pair from
-the command line; scripts read with a bearer token. The proof-of-concept loop (daily mail digest,
+the command line. The proof-of-concept loop (daily mail digest,
 invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the engine replaces it.
 
 **How to use it** is in the user guide, [in French](../../book-bosco/fr/src/SUMMARY.md) and
@@ -57,9 +57,7 @@ bosco --home <dir> install-service [--listen 127.0.0.1:8711] [--public-origin ht
 bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ```
 
-- `serve` requires the read-only bearer token (at least 32 visible ASCII characters) from the
-  systemd credential `host-token` or, when that credential is absent, from `BOSCO_TOKEN`;
-  the credential wins. It serves the web app and the engine API on `data/engine.db`, creating it
+- `serve` serves the web app and the engine API on `data/engine.db`, creating it
   in a new home, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
@@ -81,7 +79,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   key configuration is reported with a message naming its path), never a secret value or key
   material. `authentication` is `off` when the file turns it off or a running host has it off; the
   warning is then printed too, on stderr. It exits non-zero on a failed check. The same facts, counts
-  only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
+  only, are at `GET /api/v1/health/detail` (owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`BOSCO_VAULT_KEY_FILE`, or the user's
   `~/.config/bosco/vault.key`; parent directory 0700, file 0600, never overwriting)
@@ -118,7 +116,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - Every unfinished run ends `stopped` (cause `home_restored`), its pending questions withdrawn. A
     call caught without an outcome keeps its own incident. None of it counts as a failure of the
     workflow, which runs normally at its next event.
-  - Schedules (cron, one instant, HTTP sources) skip what came due since the backup, whatever
+  - Schedules (cron, one instant) skip what came due since the backup, whatever
     `catch_up` says, and run at their next occurrence. A recurring scheduled task does the same; a one-time
     scheduled task already due is stopped.
   - The tasks to do of a persona whose « Tâches automatiques » are on are blocked: put back to do
@@ -129,7 +127,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - One incident for you, in Travail, gives the counts and
     the first names of each kind, and how to run again what still matters. A run is not resumed:
     its workflow runs at its next event or occurrence, and what is urgent has to be done by hand.
-  - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
+  - What arrived after the backup is unknown to the copy: a workflow that reads a
     mailbox or a feed again at its next occurrence treats it as new, even if the source home handled
     it. Pause such a workflow before its next occurrence if that matters. Never let both homes run.
   - No browser stays signed in and no pairing link works: pair yours again with `pair`. The backup
@@ -169,11 +167,11 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ## Signing in
 
 ```sh
-BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-try serve
+bosco --home ~/bosco-try serve
 bosco --home ~/bosco-try pair --url http://127.0.0.1:8711
 ```
 
-The single-use link signs a browser in without giving it `BOSCO_TOKEN`; the page removes the code
+The single-use link signs a browser in; the page removes the code
 from the address bar. It gives full access to whoever opens it first.
 
 Two optional ways in are set in Administration › Connexion, both off by default, and the link keeps
@@ -235,8 +233,7 @@ Every start prints a warning of several lines that names the address, and `healt
 it too. The page shows it on every screen. The request header and `Origin` checks of a change stay, and
 only the listen address, `localhost` on a loopback listener, and `--public-origin` are served (`403 host`
 otherwise), which stops a website whose name was made to lead to this address. A proxy must therefore
-pass on the public name, or the address it connects to, as `Host`. The read-only bearer
-keeps its rules.
+pass on the public name, or the address it connects to, as `Host`.
 
 **The `Host` check stops browsers, and nothing else**: a program chooses the `Host` it sends. A host
 listening on every interface (`0.0.0.0`) is therefore open to every machine that reaches one of them,
@@ -257,13 +254,13 @@ also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, 
 task (`task_create`, recorded as created by Bosco), propose a new workflow or a new version of
 an existing one (`workflow_propose`, which only stores a version and a proposal the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
-(`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
+(`workflow_test`), all three in the owner's conversations
 only, and write apps there too (the eight `app_*` tools, see Apps); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 mail extraction, a reserved id that is not served, has none. Nothing but a definition can grant a tool. The task
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
 only in the owner's conversations of a persona with full access. The other engine tools
-(`workflows_read`, `runs_read`, `questions_read`, `workflow_propose`, `workflow_test`, `source_propose`)
+(`workflows_read`, `runs_read`, `questions_read`, `workflow_propose`, `workflow_test`)
 reach only Bosco's sessions whatever another definition grants.
 
 Every home has the approved event kind `owner.note@1`, installed with the owner
@@ -311,11 +308,6 @@ French, the zone, the next occurrence, the catch-up policy and the last run.
 The clock supplies no business data. `now` refers to the scheduled instant, not the time of
 catch-up. A step can fetch data through an approved MCP tool. See the
 [clock trigger](assets/skills/workflow-triggers/SKILL.md#schedule-one-run) for the format.
-
-A workflow bound to a task's revision starts when the owner finishes that task. The task update and
-the queued run are saved together, and the run receives none of the task's content. An intervening
-edit makes the trigger stale, reopening does not rearm it, and a completion missed while the
-workflow is disabled or the persona paused is not replayed.
 
 A condition (`if`) is evaluated without a model call; only the selected branch runs, then the shared
 steps, and a failed evaluation stops the run there. See the
@@ -490,9 +482,9 @@ claims the firing and creates its task in one `engine.db` transaction, before an
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live and folder; the goal comes as the
 owner's schedule (`schedule:owner`), never in Bosco conversation. It is a task turn as a
-delegation is, refusals included, but he has not agreed that one acts outside while he is away: no
-`bash`, no `fetch`, and the goal is not taken as his request, so a call that acts needs a written
-rule. The task is the owner's, assigned to the persona,
+delegation is, refusals included, with the `bash` and `fetch` the persona is granted; the title and
+goal he wrote or accepted are his request to the permission flow (ADR 0029). The task is the
+owner's, assigned to the persona,
 category `scheduled_task`, `data: {"scheduled_task_id"}`, its outcome in `result`/`block_reason` and its
 `evidence` `scheduled_task:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
@@ -513,14 +505,17 @@ when the board changes and at least every 30 seconds, under three bounds read fr
 those defaults when absent): automatic tasks running per persona, in total, and automatic starts
 per persona per UTC hour; a committed start counts even if its conversation then fails to open.
 
-A failed persona task is never retried automatically. The board and its detail offer « Relancer »
+A failed persona task is never retried automatically, and neither is one stopped after a call
+that may act outside (any call that is not read-only and did leave, whatever it answered): both are
+relaunched, not reopened. Every attempt cut short counts until a later one succeeds; a blocked one does not lift it.
+The board never starts such a task by itself, however it came back to `todo` (the hold reason
+`may_have_sent`): the owner launches it, warned. The board and its detail offer « Relancer »
 only when it is an ordinary persona task with no required rights, its persona is served, and every
 predecessor is `done`; otherwise they say why (incidents are not relaunched here). It is never put
-back to `todo`, where automatic tasks could start it without a warning, not even when the owner gives
-it to another persona. A failed task of the owner's own keeps « Rouvrir ».
+back to `todo` by the same edit that gives it to a persona. A failed or stopped task of the owner's own keeps « Rouvrir ».
 « Relancer » opens the same confirmation dialog as « Lancer »: cancelling writes nothing and leaves
-the failed task, its result/reason and revision unchanged. Confirming makes one owner request
-(`POST /api/v1/tasks/{id}/relaunch`) that atomically checks identity, failure state, revision,
+the task, its result/reason and revision unchanged. Confirming makes one owner request
+(`POST /api/v1/tasks/{id}/relaunch`) that atomically checks identity, state, revision,
 rights, predecessors and persona eligibility and claims the task directly as `running` under a
 manual owner turn — no `PATCH` to `todo` before or after confirmation, so the automatic-task loop
 cannot claim it before confirmation or after a cancel. The failed attempt's result and reason stay
@@ -705,9 +700,7 @@ refused or replaced. Owner routes. A second proposal for the same thing, or one 
 
 `limits.runs_per_day` (1 to 1000) caps, per day in the owner's time zone, the runs a workflow may start,
 counted by when their event was received. Once the cap is reached, until midnight: a cron occurrence or a
-one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
-closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
-other workflows run, and it is not replayed). The proposal states the cap.
+one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`). The proposal states the cap.
 
 ## Pausing a workflow
 
@@ -718,8 +711,7 @@ occurrences are caught up at resume as its `catch_up` says (`once` one run, `all
 occurrence up to the bound of 24 and then one for the latest, `skip` none of the missed ones
 while an on-time occurrence still runs; a daily cap (`limits.runs_per_day`) limits what resume
 starts); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
-which Bosco reports); a task closure is missed and never replayed (the task still
-closes and other workflows still wake). A run waiting for an answer, a date or another run goes on only after the resume. The page
+which Bosco reports). A run waiting for an answer, a date or another run goes on only after the resume. The page
 says this for the workflow's own triggers before the press, and, while paused, what waits and which
 missed due times the resume catches up.
 
@@ -811,32 +803,6 @@ request (the `apps` tools and the `app-authoring` skill).
 
 Not yet: sources it would watch and their events (`poll`), another persona that uses an app, reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`) and
 `persona.md`. The manifest refuses them in plain words.
-
-## Sources: a public feed read on a schedule
-
-A **source** is a built-in HTTP input with an owner-approved N1 data transform. Bosco
-proposes one with `source_propose` (owner conversation only); the owner accepts a proposal that
-shows its exact network access (« Accès réseau : <URL> (lecture seule, GET) »), its schedule, its
-program in full and the event it emits; accepting it installs the event kind `source.<id>@1`, which
-workflows subscribe to like any event. On each occurrence of its schedule (each occurrence once,
-missed ones collapsed into one), the host performs one `GET` of the approved `https` URL: the host
-is resolved once and only public addresses are used (loopback, private, link-local, CGNAT,
-unique-local, IPv4-mapped and NAT64 addresses refused), the hostname is kept for the certificate
-check, no redirect is followed, no proxy, cookie or credential is used, a 2xx JSON answer of at most
-1 MiB within 20 seconds is required. The program receives `source = {"body", "status",
-"fetched_at"}` in the N1 worker and must return one object of the declared shape (undeclared fields
-dropped); its `id_field` value is the event's id, and an id already admitted is not admitted again.
-Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
-`request_too_large`) shows in the Workflows page and `GET /api/v1/sources`; three failed checks in a
-row show on Aujourd'hui. The owner stops a source
-there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
-restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
-its events already started go on without it: after an answer, a called workflow's end or a restart.
-
-The host performs the fixed GET independently; user code receives data and has no network
-capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
-N2 apps of the architecture (their own process, filesystem and network isolation) remain
-disabled pending target-host verification (ADR 0017, ADR 0032).
 
 ## Personas
 
@@ -1106,7 +1072,9 @@ Administration › Réglages also holds:
   conversations. The decision model of workflows is a separate setting (`workflow_decision`, a
   `systemone` model): a `decide` step proposed without a model gets it, and the approved version
   keeps it, so changing the setting never alters an approved workflow. Unset, the built-in default
-  applies.
+  applies. Accepted limit: a conversation already open keeps the decision model it started with,
+  while a helper it starts afterwards takes the new one; the model is rarely changed, and a restart
+  settles it.
 - **Refusals are total.** A save sends the whole document with the revision it read. A moved
   revision is a conflict with nothing written, and a document the runtime would refuse is refused
   with a diagnostic and nothing is written. A model a persona's own definition or an approved
@@ -1134,7 +1102,7 @@ Administration › Réglages also holds:
   then `BOSCO_TELEGRAM_BOT_TOKEN`, then the vault secret `telegram_bot_token`; a missing or
   unreadable secret refuses what names it, naming the secret and (while locked) the vault, never
   a value. Service credentials delivered by systemd (`$CREDENTIALS_DIRECTORY`: the vault key,
-  `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
+  `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
   in an owner-only mode (0400 or 0600), or root's in mode 0440 as a system service gets them; one
   trailing newline is trimmed and values are never logged. A credential wins over the environment variable of the
   same name. Bosco never takes a secret from a message: it asks on a field (`request_secret`) or points to

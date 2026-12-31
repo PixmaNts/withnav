@@ -3074,13 +3074,16 @@ async fn malformed_secret_request_does_not_restore_as_a_pending_question() {
         actor.pending.is_none(),
         "a malformed secret request must not wait as a question"
     );
-    assert_eq!(actor.settle_unanswered_calls(), 2);
-    for id in ["w1", "s1"] {
-        assert!(
-            tool_result_of(&actor, id).is_some(),
-            "{id} has no settled result"
-        );
-    }
+    assert_eq!(actor.settle_unanswered_calls(None), 2);
+    // The write was running when the process stopped, and may have acted: the model is not led
+    // to redo it. A request for a secret only waits, and did nothing.
+    let said = tool_result_of(&actor, "w1").expect("a settled result");
+    assert!(
+        said.contains("may have been done") && said.contains("check before"),
+        "{said}"
+    );
+    let said = tool_result_of(&actor, "s1").expect("a settled result");
+    assert!(said.contains("may not have run"), "{said}");
 }
 
 fn read_call(id: &str, path: &std::path::Path) -> (String, String, serde_json::Value) {
@@ -3261,7 +3264,7 @@ async fn restored_write(actor: &mut AgentActor, path: &str) -> ulid::Ulid {
     actor.pending = None;
     let kept = serde_json::from_value(asked["resume"].clone()).unwrap();
     assert!(!actor.restore_question(Some(kept)).await);
-    assert_eq!(actor.settle_unanswered_calls(), 0);
+    assert_eq!(actor.settle_unanswered_calls(None), 0);
     // The model answers once the held call is settled.
     std::mem::forget(_server);
     request.id

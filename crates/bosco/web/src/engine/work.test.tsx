@@ -79,7 +79,7 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
       if (c.headers["if-match"] !== `"${found.revision}"`) return json({ status: 412, body: { code: "task_changed", errors: [] } })
       if (one[2] === "/start" || one[2] === "/relaunch") {
         if (c.body !== null) return json({ status: 400, body: { code: "malformed" } })
-        if (one[2] === "/relaunch" && found.state !== "failure") return json({ status: 409, body: { code: "transition_refused", errors: [] } })
+        if (one[2] === "/relaunch" && found.state !== "failure" && !found.may_have_sent) return json({ status: 409, body: { code: "transition_refused", errors: [] } })
         if (one[2] === "/start" && found.state !== "todo") return json({ status: 409, body: { code: "transition_refused", errors: [] } })
         Object.assign(found, { state: "running", revision: found.revision + 1 })
         return json({ status: 202, body: detailOf(found), etag: `"${found.revision}"` })
@@ -1001,6 +1001,28 @@ describe("Explicit task launch", () => {
       await settle()
       expect(launchBox().queryByRole("note")).toBeNull()
       expect(confirm().disabled).toBe(false)
+    })
+
+    it("relaunches a task stopped after a send, instead of reopening it", async () => {
+      const task = interrupted({ attempt: 1, outcome: "stopped", uncertain_calls: [] }, { state: "cancelled", may_have_sent: true })
+      await open("taches/t-mine")
+      await screen.findByRole("heading", { level: 1, name: "Payer la cantine" })
+      expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Relancer" }))
+      await settle()
+      expect(launchBox().getByRole("note").textContent).toMatch(/a peut-être déjà envoyé.*Vérifiez avant de relancer/)
+      fireEvent.click(confirm())
+      await settle()
+      expect(relaunchCalls()).toHaveLength(1)
+      expect(task.state).toBe("running")
+    })
+
+    it("warns before launching a task to do that may have sent", async () => {
+      interrupted(undefined, { state: "todo", may_have_sent: true, evidence: [] })
+      await open("taches/t-mine")
+      fireEvent.click(await screen.findByRole("button", { name: "Lancer" }))
+      await settle()
+      expect(launchBox().getByRole("note").textContent).toMatch(/a peut-être déjà envoyé/)
     })
 
     it("leaves a failure that was not an interruption unchanged", async () => {

@@ -98,12 +98,6 @@ let
       install -m 0400 "$CREDENTIALS_DIRECTORY/vault-key-file" ${vaultKeyCopy}
       export BOSCO_VAULT_KEY_FILE=${vaultKeyCopy}
     ''}
-    # The program wants a token for the programs that read its health. When none is configured,
-    # nobody needs to know it: a new one at each start.
-    if [ -z "''${BOSCO_TOKEN-}" ]; then
-      BOSCO_TOKEN=$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')
-      export BOSCO_TOKEN
-    fi
     ${optionalString cfg.backupBeforeUpgrade ''
       previous=$(cat ${escapeShellArg versionFile} 2>/dev/null || true)
       if [ -n "$previous" ] && [ "$previous" != ${escapeShellArg cfg.package.version} ]; then
@@ -266,8 +260,7 @@ in
       description = ''
         Files that each hold one secret, given to the service as systemd credentials. The name is
         that of a provider's key, as its connection uses it and read when the service starts after
-        that connection was saved; `telegram-bot-token`; or `host-token` for
-        the token of the programs that read Bosco's health. Each wins over the same value in
+        that connection was saved; or `telegram-bot-token`. Each wins over the same value in
         {option}`services.bosco.environmentFile`.
       '';
     };

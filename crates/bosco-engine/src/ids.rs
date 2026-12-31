@@ -171,21 +171,9 @@ pub(crate) fn hand_event(recurring: bool, workflow: &str, version: i64, now_ms: 
     }
 }
 
-/// The event of the transition that left `task` at `revision`.
-pub(crate) fn owner_done_event(task: &str, revision: u64) -> String {
-    format!("owner_done:{task}:{revision}")
-}
-
-/// [`owner_done_event`] of two SQL expressions.
-macro_rules! sql_owner_done_event {
-    ($task:expr, $revision:expr) => {
-        concat!("'owner_done:' || ", $task, " || ':' || ", $revision)
-    };
-}
-
 pub(crate) use {
     sql_agent_call_recovery, sql_clock_receipt, sql_cron_occurrence, sql_hand_marker,
-    sql_once_event, sql_owner_done_event, sql_step_task_of, sql_tool_effect, sql_workflow_failure,
+    sql_once_event, sql_step_task_of, sql_tool_effect, sql_workflow_failure,
 };
 
 /// `<prefix>-` and 16 hex digits drawn from the process's random hash keys, the clock and a
@@ -259,10 +247,5 @@ mod tests {
         assert!(holds(tool, &tool_effect(&run, "n", 2)));
         assert!(!holds(tool, &call));
         assert_eq!(tool_effect(&run, "n", 2), "tool:event:7:w:n:2");
-        assert_eq!(owner_done_event("t", 4), "owner_done:t:4");
-        assert_eq!(
-            sql(sql_owner_done_event!("'t'", "(3 + 1)")),
-            owner_done_event("t", 4)
-        );
     }
 }

@@ -23,7 +23,6 @@ use bosco_core::definitions::{blocks, validator::AGENT_WORKFLOW_TOOL_PREFIX};
 
 use super::effects::{CALL, NATIVE_TARGET, TOOL_TARGET, ToolTarget};
 use super::{Store, StoreError};
-use crate::source;
 
 /// When the owner withdrew this right, if it is still withdrawn: the revocation of its grant on
 /// the latest version that holds it. `target` is the right's public name ([`ToolTarget::name`]
@@ -248,23 +247,17 @@ fn callers(
 }
 
 /// What the active version of a workflow in service reads of the others: the workflows it calls,
-/// nested or as an agent's tool, and the events that start it.
+/// nested or as an agent's tool.
 pub(crate) struct Reader {
     pub(crate) id: String,
     callees: BTreeSet<String>,
-    events: BTreeSet<String>,
 }
 
 impl Reader {
-    /// Whether a new version of the target changes what this workflow does. A workflow that calls
-    /// itself is not another one.
-    pub(crate) fn reads(&self, target_kind: &str, target_id: &str) -> bool {
-        if target_kind == source::TARGET_KIND {
-            self.events
-                .contains(&format!("{target_id}@{}", source::EVENT_KIND_VERSION))
-        } else {
-            self.id != target_id && self.callees.contains(target_id)
-        }
+    /// Whether a new version of workflow `target_id` changes what this workflow does. A workflow
+    /// that calls itself is not another one.
+    pub(crate) fn reads(&self, target_id: &str) -> bool {
+        self.id != target_id && self.callees.contains(target_id)
     }
 }
 
@@ -291,13 +284,6 @@ impl Store {
                 Ok(Reader {
                     id: row.get(0)?,
                     callees: callees(&definition),
-                    events: definition["subscribe"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|subscription| subscription["event"].as_str())
-                        .map(str::to_owned)
-                        .collect(),
                 })
             })?
             .collect()

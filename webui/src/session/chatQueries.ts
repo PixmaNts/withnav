@@ -23,10 +23,6 @@ export const useAgentsQuery = (client: SessionClient, id: string | null) =>
     enabled: client.scope !== "" && !!client.agents,
   });
 
-/** The context gauge of a live session; `context.updated` is live-only, so a reopened stream lacks it. */
-export const useContextQuery = (client: SessionClient, id: string | null, live: boolean) =>
-  useQuery({ queryKey: keys.context(id ?? ""), queryFn: () => client.context(id!), enabled: !!id && live, retry: false });
-
 /**
  * The skills a message may name. Read only while the conversation is live: on a stopped one the
  * read would need a resume, and browsing history must never wake a conversation.

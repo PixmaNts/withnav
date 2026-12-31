@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, callableContract, decisions, proposedSource, taskWaits, type AgentAsk, type Reading, type Step } from "./definition"
+import { agentAsks, agentToolActsOutside, agentToolWords, appInServer, callableContract, decisions, taskWaits, type AgentAsk, type Reading, type Step } from "./definition"
 import { typo, words } from "../display/values"
 import { plural } from "../ui"
 import { loopTotals } from "./loop-words"
@@ -35,14 +35,6 @@ const ceilings = (ask: AgentAsk) =>
 
 function abilities(reading: Reading): Ability[] {
   const change = reading.change, definition = reading.proposed
-  if (change.target_kind === "source") {
-    const source = proposedSource(reading)
-    return source ? [
-      { key: "read", icon: BookOpenIcon, text: <>Lit <B>{source.url}</B>, sans rien y envoyer.</> },
-      { key: "program", icon: CalculatorIcon, text: "Trie la réponse avec un petit programme, sans fichier ni réseau." },
-      { key: "event", icon: LightningIcon, text: <>Prévient les workflows qui attendent <B>{source.eventKind}</B>.</> },
-    ] : []
-  }
   const { root, steps } = definition
   const persona = nameOf(root.persona ?? "")
   const asks = new Map(agentAsks(definition).map((ask) => [ask.step, ask]))
@@ -112,7 +104,7 @@ function abilities(reading: Reading): Ability[] {
 export function ProposalAbilities({ reading }: { reading: Reading }) {
   const found = abilities(reading)
   if (!found.length) return null
-  const title = reading.change.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
+  const title = "Ce qu’il peut faire"
   return (
     <section aria-label={title} className="flex flex-col gap-1.5">
       <p className="m-0 font-medium">{title}</p>

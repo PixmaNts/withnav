@@ -19,9 +19,7 @@ mod host;
 #[path = "support/logs.rs"]
 mod logs;
 
-use host::{
-    HERE, Home, ORIGIN, TOKEN, assert_code, config, cookie_of, json_of, loopback, now_ms, text,
-};
+use host::{HERE, Home, ORIGIN, assert_code, config, cookie_of, json_of, loopback, now_ms, text};
 
 const WAYS: &str = "/api/v1/sign-in";
 const SIGN_IN: &str = "/api/v1/sign-in/password";
@@ -762,31 +760,15 @@ async fn a_password_is_not_taken_over_plain_http_after_a_move() {
     assert_eq!(off.status(), StatusCode::NO_CONTENT);
 }
 
-// Given the read-only bearer, a browser without the request header, one at another origin, and
-//   no credential
+// Given a browser without the request header, one at another origin, and no credential
 // When they reach the routes that manage the password, or a foreign page the public one
 // Then each is refused and the account does not change
 #[tokio::test(start_paused = true)]
 async fn only_a_connected_browser_manages_the_password() {
     let (home, owner) = Home::with_password().await;
-    let bearer = format!("Bearer {TOKEN}");
     let account = json!({"password": OTHER}).to_string();
     let from = HERE;
     for (method, path) in [("GET", ADMIN), ("PUT", ACCOUNT), ("POST", OFF)] {
-        let as_bearer = home
-            .send(
-                from,
-                method,
-                path,
-                &account,
-                &[
-                    ("authorization", bearer.as_str()),
-                    ("origin", ORIGIN),
-                    ("x-bosco-request", "1"),
-                ],
-            )
-            .await;
-        assert_code(as_bearer, StatusCode::FORBIDDEN, "owner_only").await;
         let nobody = home.send(from, method, path, &account, &[]).await;
         assert_code(nobody, StatusCode::UNAUTHORIZED, "unauthenticated").await;
         if method == "GET" {
@@ -824,16 +806,12 @@ async fn only_a_connected_browser_manages_the_password() {
 #[tokio::test(start_paused = true)]
 async fn health_says_only_whether_the_password_is_on() {
     let home = Home::new();
-    let bearer = format!("Bearer {TOKEN}");
+    let owner = home.pair().await;
     let detail = async || {
-        let headers = [("authorization", bearer.as_str())];
-        let read = home
-            .send(HERE, "GET", "/api/v1/health/detail", "", &headers)
-            .await;
+        let read = home.owner(&owner, "GET", "/api/v1/health/detail", "").await;
         json_of(read).await
     };
     assert_eq!(detail().await["password_sign_in"], false);
-    let owner = home.pair().await;
     home.set(&owner, json!({"email": EMAIL, "password": PASSWORD}))
         .await;
     let report = detail().await;

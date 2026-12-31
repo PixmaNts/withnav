@@ -297,6 +297,87 @@ pub(crate) fn valid_base_url(url: &str) -> bool {
     !authority.is_empty() && !authority.contains('@')
 }
 
+/// The connection `name`: its name, address, key variable, headers and timeouts.
+fn check_provider(name: &str, provider: &Provider, errors: &mut Vec<Diagnostic>) {
+    let base = pointer("/providers", name);
+    if !valid_gateway(name) {
+        errors.push(diag(
+            "invalid_provider_name",
+            base.clone(),
+            "a connection name is one segment: no slash, no whitespace",
+        ));
+    }
+    if !valid_base_url(&provider.base_url) {
+        errors.push(diag(
+            "invalid_base_url",
+            pointer(&base, "base_url"),
+            "expected an absolute http or https URL with a host and no credentials in it",
+        ));
+    }
+    if let Some(env) = &provider.api_key_env
+        && !valid_env_name(env)
+    {
+        errors.push(diag(
+            "invalid_key_env",
+            pointer(&base, "api_key_env"),
+            "an environment variable name: letters, digits and _, not starting with a digit",
+        ));
+    }
+    if provider.headers.len() > MAX_HEADERS {
+        errors.push(diag(
+            "admin_too_many_headers",
+            pointer(&base, "headers"),
+            format!("at most {MAX_HEADERS} headers"),
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (header, value) in &provider.headers {
+        if !names.insert(header.to_ascii_lowercase()) {
+            errors.push(diag(
+                "duplicate_header_name",
+                pointer(&pointer(&base, "headers"), header),
+                "header names ignore case: this one is stated twice",
+            ));
+        }
+        if !valid_header_name(header) {
+            errors.push(diag(
+                "invalid_header_name",
+                pointer(&pointer(&base, "headers"), header),
+                "a header name is letters, digits, - and _",
+            ));
+        }
+        let path = pointer(&pointer(&base, "headers"), header);
+        match value {
+            // Nothing stored for `keep_headers` to take: saving would drop it unsaid.
+            None => errors.push(diag(
+                "unknown_kept_header",
+                path,
+                "no stored value for this header: enter it again or remove it",
+            )),
+            Some(value) if value.len() > 4_096 || has_control(value) => errors.push(diag(
+                "invalid_header_value",
+                path,
+                "a header value holds no control character and at most 4096 bytes",
+            )),
+            Some(_) => {}
+        }
+    }
+    if !(1..=120_000).contains(&provider.connect_timeout_ms) {
+        errors.push(diag(
+            "invalid_timeout",
+            pointer(&base, "connect_timeout_ms"),
+            "a connect timeout is 1 to 120000 ms",
+        ));
+    }
+    if !(1..=3_600_000).contains(&provider.request_timeout_ms) {
+        errors.push(diag(
+            "invalid_timeout",
+            pointer(&base, "request_timeout_ms"),
+            "a request timeout is 1 to 3600000 ms",
+        ));
+    }
+}
+
 impl Catalogue {
     /// Every rule the runtime would otherwise discover later, at the pointer of the culprit.
     pub fn validate(&self) -> Vec<Diagnostic> {
@@ -316,107 +397,12 @@ impl Catalogue {
             ));
         }
         for (name, provider) in &self.providers {
-            let base = pointer("/providers", name);
-            if !valid_gateway(name) {
-                errors.push(diag(
-                    "invalid_provider_name",
-                    base.clone(),
-                    "a connection name is one segment: no slash, no whitespace",
-                ));
-            }
-            if !valid_base_url(&provider.base_url) {
-                errors.push(diag(
-                    "invalid_base_url",
-                    pointer(&base, "base_url"),
-                    "expected an absolute http or https URL with a host and no credentials in it",
-                ));
-            }
-            if let Some(env) = &provider.api_key_env
-                && !valid_env_name(env)
-            {
-                errors.push(diag(
-                    "invalid_key_env",
-                    pointer(&base, "api_key_env"),
-                    "an environment variable name: letters, digits and _, not starting with a digit",
-                ));
-            }
-            if provider.headers.len() > MAX_HEADERS {
-                errors.push(diag(
-                    "admin_too_many_headers",
-                    pointer(&base, "headers"),
-                    format!("at most {MAX_HEADERS} headers"),
-                ));
-            }
-            let mut names = BTreeSet::new();
-            for (header, value) in &provider.headers {
-                if !names.insert(header.to_ascii_lowercase()) {
-                    errors.push(diag(
-                        "duplicate_header_name",
-                        pointer(&pointer(&base, "headers"), header),
-                        "header names ignore case: this one is stated twice",
-                    ));
-                }
-                if !valid_header_name(header) {
-                    errors.push(diag(
-                        "invalid_header_name",
-                        pointer(&pointer(&base, "headers"), header),
-                        "a header name is letters, digits, - and _",
-                    ));
-                }
-                let path = pointer(&pointer(&base, "headers"), header);
-                match value {
-                    // Nothing stored for `keep_headers` to take: saving would drop it unsaid.
-                    None => errors.push(diag(
-                        "unknown_kept_header",
-                        path,
-                        "no stored value for this header: enter it again or remove it",
-                    )),
-                    Some(value) if value.len() > 4_096 || has_control(value) => errors.push(diag(
-                        "invalid_header_value",
-                        path,
-                        "a header value holds no control character and at most 4096 bytes",
-                    )),
-                    Some(_) => {}
-                }
-            }
-            if !(1..=120_000).contains(&provider.connect_timeout_ms) {
-                errors.push(diag(
-                    "invalid_timeout",
-                    pointer(&base, "connect_timeout_ms"),
-                    "a connect timeout is 1 to 120000 ms",
-                ));
-            }
-            if !(1..=3_600_000).contains(&provider.request_timeout_ms) {
-                errors.push(diag(
-                    "invalid_timeout",
-                    pointer(&base, "request_timeout_ms"),
-                    "a request timeout is 1 to 3600000 ms",
-                ));
-            }
+            check_provider(name, provider, &mut errors);
         }
         let mut seen = BTreeSet::new();
         for (index, model) in self.models.iter().enumerate() {
             let base = format!("/models/{index}");
-            if !valid_gateway(&model.provider) {
-                errors.push(diag(
-                    "invalid_provider_name",
-                    pointer(&base, "provider"),
-                    "a model names the connection it goes through",
-                ));
-            } else if !self.providers.contains_key(&model.provider) {
-                errors.push(diag(
-                    "unknown_provider",
-                    pointer(&base, "provider"),
-                    format!("no connection {}", model.provider),
-                ));
-            }
-            if !valid_upstream_id(&model.model) {
-                errors.push(diag(
-                    "invalid_model_id",
-                    pointer(&base, "model"),
-                    format!("a model id is 1 to {MAX_MODEL_ID} characters, no whitespace"),
-                ));
-            }
+            self.check_model(&base, model, &mut errors);
             if !seen.insert(model.alias()) {
                 errors.push(diag(
                     "duplicate_model",
@@ -424,88 +410,114 @@ impl Catalogue {
                     format!("{} is declared twice", model.alias()),
                 ));
             }
-            if let Some(tokens) = model.max_input_tokens
-                && let Some(window) = model.context_window
-                && tokens > window
-            {
+            self.check_variants(&base, model, &mut errors);
+        }
+        errors
+    }
+
+    /// The model at `base` names a declared connection, a usable id and bounds that fit.
+    fn check_model(&self, base: &str, model: &Model, errors: &mut Vec<Diagnostic>) {
+        if !valid_gateway(&model.provider) {
+            errors.push(diag(
+                "invalid_provider_name",
+                pointer(base, "provider"),
+                "a model names the connection it goes through",
+            ));
+        } else if !self.providers.contains_key(&model.provider) {
+            errors.push(diag(
+                "unknown_provider",
+                pointer(base, "provider"),
+                format!("no connection {}", model.provider),
+            ));
+        }
+        if !valid_upstream_id(&model.model) {
+            errors.push(diag(
+                "invalid_model_id",
+                pointer(base, "model"),
+                format!("a model id is 1 to {MAX_MODEL_ID} characters, no whitespace"),
+            ));
+        }
+        if let Some(tokens) = model.max_input_tokens
+            && let Some(window) = model.context_window
+            && tokens > window
+        {
+            errors.push(diag(
+                "invalid_context",
+                pointer(base, "max_input_tokens"),
+                "the input bound cannot exceed the context window",
+            ));
+        }
+        if let Some(tokens) = model.max_output_tokens
+            && let Some(window) = model.context_window
+            && tokens > window
+        {
+            errors.push(diag(
+                "invalid_context",
+                pointer(base, "max_output_tokens"),
+                "the output bound cannot exceed the context window",
+            ));
+        }
+    }
+
+    fn check_variants(&self, base: &str, model: &Model, errors: &mut Vec<Diagnostic>) {
+        if let Some(variants) = &model.variants {
+            if variants.len() > MAX_VARIANTS {
                 errors.push(diag(
-                    "invalid_context",
-                    pointer(&base, "max_input_tokens"),
-                    "the input bound cannot exceed the context window",
+                    "admin_too_many_variants",
+                    pointer(base, "variants"),
+                    format!("at most {MAX_VARIANTS} variants"),
                 ));
             }
-            if let Some(tokens) = model.max_output_tokens
-                && let Some(window) = model.context_window
-                && tokens > window
-            {
-                errors.push(diag(
-                    "invalid_context",
-                    pointer(&base, "max_output_tokens"),
-                    "the output bound cannot exceed the context window",
-                ));
+            for (name, variant) in variants {
+                let variant_path = pointer(&pointer(base, "variants"), name);
+                if name.is_empty() || name.len() > 40 || name.trim() != name {
+                    errors.push(diag(
+                        "invalid_variant_name",
+                        variant_path.clone(),
+                        "a variant name is 1 to 40 characters, without surrounding spaces",
+                    ));
+                }
+                for key in variant.keys() {
+                    if RESERVED_VARIANT_KEYS.contains(&key.as_str()) {
+                        errors.push(diag(
+                            "reserved_variant_key",
+                            pointer(&variant_path, key),
+                            format!("a variant never sets {key}: the request owns it"),
+                        ));
+                    }
+                }
+                if serde_json::to_string(variant).is_ok_and(|text| text.len() > MAX_VARIANT_BYTES) {
+                    errors.push(diag(
+                        "variant_too_large",
+                        variant_path,
+                        format!("a variant takes at most {MAX_VARIANT_BYTES} bytes"),
+                    ));
+                }
             }
-            if let Some(variants) = &model.variants {
-                if variants.len() > MAX_VARIANTS {
-                    errors.push(diag(
-                        "admin_too_many_variants",
-                        pointer(&base, "variants"),
-                        format!("at most {MAX_VARIANTS} variants"),
-                    ));
-                }
-                for (name, variant) in variants {
-                    let variant_path = pointer(&pointer(&base, "variants"), name);
-                    if name.is_empty() || name.len() > 40 || name.trim() != name {
-                        errors.push(diag(
-                            "invalid_variant_name",
-                            variant_path.clone(),
-                            "a variant name is 1 to 40 characters, without surrounding spaces",
-                        ));
-                    }
-                    for key in variant.keys() {
-                        if RESERVED_VARIANT_KEYS.contains(&key.as_str()) {
-                            errors.push(diag(
-                                "reserved_variant_key",
-                                pointer(&variant_path, key),
-                                format!("a variant never sets {key}: the request owns it"),
-                            ));
-                        }
-                    }
-                    if serde_json::to_string(variant)
-                        .is_ok_and(|text| text.len() > MAX_VARIANT_BYTES)
-                    {
-                        errors.push(diag(
-                            "variant_too_large",
-                            variant_path,
-                            format!("a variant takes at most {MAX_VARIANT_BYTES} bytes"),
-                        ));
-                    }
-                }
-                if let Some(default) = &model.default_variant
-                    && !variants.contains_key(default)
-                {
-                    errors.push(diag(
-                        "unknown_default_variant",
-                        pointer(&base, "default_variant"),
-                        format!("no variant {default} on this model"),
-                    ));
-                }
-            } else if model.default_variant.is_some()
-                // A connection that reads its catalogue reports the effort tiers itself: the
-                // runtime checks the default against them once they are known, and so does not
-                // refuse it here. Refusing it would leave a working home's files unimported.
-                && self
-                    .providers
-                    .get(&model.provider)
-                    .is_none_or(|provider| provider.catalog_format.is_none())
+            if let Some(default) = &model.default_variant
+                && !variants.contains_key(default)
             {
                 errors.push(diag(
                     "unknown_default_variant",
-                    pointer(&base, "default_variant"),
-                    "this model declares no variants",
+                    pointer(base, "default_variant"),
+                    format!("no variant {default} on this model"),
                 ));
             }
+        } else if model.default_variant.is_some()
+            // A connection that reads its catalogue reports the effort tiers itself: the
+            // runtime checks the default against them once they are known, and so does not
+            // refuse it here. Refusing it would leave a working home's files unimported.
+            && self
+                .providers
+                .get(&model.provider)
+                .is_none_or(|provider| provider.catalog_format.is_none())
+        {
+            errors.push(diag(
+                "unknown_default_variant",
+                pointer(base, "default_variant"),
+                "this model declares no variants",
+            ));
         }
-        errors
     }
 
     /// Gives every header stated without a value the one `stored` holds under the same

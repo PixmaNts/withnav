@@ -26,9 +26,11 @@ or specification).
   `cargo clippy --workspace --all-targets --features test-support -- -D warnings`, `cargo fmt --check` and, if the extension changed,
   `npm run compile` in `vscode-withnav/` all pass. Its description says what changed for the
   Captain, and how it was verified.
-- A release: bump the version in `Cargo.toml` and `vscode-withnav/package.json`, move the
-  `Unreleased` entries of `CHANGELOG.md` under the new version, merge `develop` into `main`, tag
-  `vX.Y.Z`, push the tag. The tag triggers `.github/workflows/release.yml`, which builds the static
+- The version in `Cargo.toml` and `vscode-withnav/package.json` goes up before the first trial
+  package of the next release, with no tag and nothing published: a trial install then replaces the
+  released one.
+- A release: move the `Unreleased` entries of `CHANGELOG.md` under the new version, merge `develop`
+  into `main`, tag `vX.Y.Z`, push the tag. The tag triggers `.github/workflows/release.yml`, which builds the static
   Linux binaries and the VSIX packages and publishes the release with them (`scripts/package-vsix.sh`
   builds the same files locally into `dist/`).
 - Parallel agents work in separate git worktrees, one branch each, and never edit another
@@ -76,9 +78,8 @@ what the code still says: use the new word in new code, and do not add an old on
 | task | tâche | one thing to do, with an assignee and a state | |
 | scheduled task | tâche programmée | a task made again at its time | |
 | workflow, run | workflow, exécution | steps written and accepted in advance; one pass through them | |
-| trigger | déclencheur | what starts work: a time, a source, a finished task, a button | wake |
+| trigger | déclencheur | what starts work: a time, a note, a button | wake |
 | reminder | rappel | a trigger that only tells the owner something | |
-| source | source | a web address read again and again; news there is a trigger | |
 | app | app | a small program with its data and tools, written by Bosco | extension |
 | page, widget | page, widget | an app's own space in the bar; its place on Aujourd'hui | view |
 | view | vue | a part of the web interface shipped with Bosco | screen, page |

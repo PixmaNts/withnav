@@ -16,11 +16,10 @@ journalctl --user -u bosco -n 50
 
 | Message | What to do |
 |---|---|
-| `BOSCO_TOKEN must be set before serving` | Create the token: [step 5](install.md#5-create-the-server-token) |
 | `must contain at least 32 visible ASCII characters` | Token too short: do the same step again and delete the old line |
 | `run serve first` | Add `--home ~/bosco-home`, or start Bosco once |
 | `is in use by another process` | Bosco already runs on this folder: stop it |
-| `secrets vault: locked:key_missing` | [Create the vault](install.md#6-create-the-secrets-vault) or put its key back |
+| `secrets vault: locked:key_missing` | [Create the vault](install.md#5-create-the-secrets-vault) or put its key back |
 | `already exists; pass --force` | The service is already written: add `--force` |
 
 ## In the page
@@ -74,7 +73,7 @@ What was planned goes on, and the [questions still wait](answering.md#after-a-re
 | A workflow does not give a task a due date | Add it with **« Modifier »** (edit) |
 | Only a scheduled workflow has « Lancer maintenant » | Give it a schedule, or start it with a [note](workflows.md#a-note-from-you) |
 | A decision step needs a « Décision » model | Without it, ask for a simple condition |
-| An app watches nothing as it changes | Use a workflow with a [source](workflows.md#a-source) |
+| An app watches nothing as it changes | Use a [scheduled workflow](workflows.md#a-repeated-schedule) |
 | An app does not read a PDF by itself | Grant an MCP tool that reads it, or give the CSV |
 | Bosco does not add up for you | Ask for a tool that gives the totals |
 | A reminder shows in the page only | See [reminders](tasks.md#set-a-reminder) |

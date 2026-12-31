@@ -3,12 +3,13 @@
 //! journals those that leave, keeps what was refused to it or got no answer, and says what it
 //! comes to for its task. The gate ([`crate::grants`]) says what may run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bosco_engine::{AttemptCallOutcome, DelegationEnd, Engine};
 use withnav_harness::agent::host::{GateQuery, SuppliedRequest};
+use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::error::ToolError;
 use withnav_harness::tools::{ToolResult, ToolStatus};
 
@@ -27,7 +28,53 @@ const MAX_SHOWN: usize = 80;
 /// The task turns of one persona in service, by session. Kept while it is served, so that a
 /// conversation never gains the owner's presence later.
 #[derive(Debug, Default)]
-pub struct TaskTurns(Mutex<BTreeMap<String, Arc<TaskTurn>>>);
+pub struct TaskTurns {
+    turns: Mutex<BTreeMap<String, Arc<TaskTurn>>>,
+    /// The calls of the owner's own conversations, by session.
+    owners: Mutex<BTreeMap<String, Calls>>,
+}
+
+/// The MCP calls of one conversation or task turn that may act: those on their way, by call id,
+/// and those no answer came to, each as its tool and arguments.
+#[derive(Debug, Default)]
+struct Calls {
+    sent: BTreeMap<String, (String, serde_json::Value)>,
+    unanswered: Vec<(String, serde_json::Value)>,
+}
+
+/// Whether a call of `tool` left without an answer may have changed something.
+pub(crate) fn may_have_acted(tool: &str, only_reads: bool) -> bool {
+    tool.starts_with("mcp__") && !only_reads
+}
+
+impl Calls {
+    fn departs(&mut self, call_id: &str, query: &GateQuery<'_>) {
+        if may_have_acted(query.tool, query.only_reads) {
+            let call = (query.tool.to_owned(), query.args.clone());
+            self.sent.insert(call_id.to_owned(), call);
+        }
+    }
+
+    /// The tool of the call `call_id` when no answer came to it. A call that succeeds settles
+    /// the doubt on the same one.
+    fn finished(&mut self, call_id: &str, result: &ToolResult) -> Option<&str> {
+        let call = self.sent.remove(call_id)?;
+        if result.unanswered {
+            self.unanswered.push(call);
+            return self.unanswered.last().map(|(tool, _)| tool.as_str());
+        }
+        if result.status == ToolStatus::Ok {
+            self.unanswered.retain(|held| *held != call);
+        }
+        None
+    }
+
+    fn unanswered(&self, tool: &str, args: &serde_json::Value) -> bool {
+        self.unanswered
+            .iter()
+            .any(|(held, with)| held == tool && with == args)
+    }
+}
 
 impl TaskTurns {
     /// Makes `session` a task turn, before its first prompt: nobody answers it.
@@ -39,13 +86,94 @@ impl TaskTurns {
                 ..Work::default()
             })),
         });
-        lock(&self.0).insert(session.to_owned(), Arc::clone(&turn));
+        lock(&self.turns).insert(session.to_owned(), Arc::clone(&turn));
         turn
     }
 
     /// The task turn `session` is or was; `None` for the owner's conversation.
     pub(crate) fn get(&self, session: &str) -> Option<Arc<TaskTurn>> {
-        lock(&self.0).get(session).cloned()
+        lock(&self.turns).get(session).cloned()
+    }
+
+    /// Notes a call about to leave the owner's conversation.
+    pub(crate) fn departs(&self, query: &GateQuery<'_>) {
+        if let Some(id) = query.call_id {
+            let mut owners = lock(&self.owners);
+            let calls = owners.entry(query.session.to_owned()).or_default();
+            calls.departs(id, query);
+        }
+    }
+
+    /// The result of a call of the owner's conversation `session`.
+    pub(crate) fn finished(&self, session: &str, call_id: &str, result: &ToolResult) {
+        if let Some(calls) = lock(&self.owners).get_mut(session) {
+            calls.finished(call_id, result);
+        }
+    }
+
+    /// What a call of a helper of conversation `caller` came to, kept as one of its own: the
+    /// same doubt, and the same call succeeding settles it.
+    pub(crate) fn helper_finished(
+        &self,
+        caller: &str,
+        tool: &str,
+        args: &serde_json::Value,
+        result: &ToolResult,
+    ) {
+        if may_have_acted(tool, false) {
+            let mut owners = lock(&self.owners);
+            let calls = owners.entry(caller.to_owned()).or_default();
+            let call = (tool.to_owned(), args.clone());
+            calls.sent.insert(String::new(), call);
+            calls.finished("", result);
+        }
+    }
+
+    /// Puts back in doubt, for the owner's conversation `session` as it is resumed, the calls
+    /// the stored events, its own and its helpers', say left and never came back: a Bosco cut in
+    /// the middle of a turn forgets the turn and this doubt with it, not the events.
+    pub(crate) fn recall(&self, session: &str, events: &[EventEnvelope]) {
+        // A call id is its own conversation's.
+        let mut open: Vec<((&str, _), (String, serde_json::Value))> = Vec::new();
+        for event in events {
+            let payload = &event.payload;
+            let Some(id) = payload["tool_call_id"].as_str() else {
+                continue;
+            };
+            let id = (id, event.session_id);
+            match event.kind.as_str() {
+                "tool.pre_call" => {
+                    if let Some(tool) = payload["name"].as_str()
+                        && may_have_acted(tool, false)
+                    {
+                        open.push((id, (tool.to_owned(), payload["args"].clone())));
+                    }
+                }
+                "tool.post_call" => {
+                    if let Some(at) = open.iter().rposition(|(held, _)| *held == id) {
+                        let (_, call) = open.remove(at);
+                        // As in [`Calls::finished`]: the same call succeeding settles it.
+                        if payload["status"] == "ok" {
+                            open.retain(|(_, held)| *held != call);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !open.is_empty() {
+            let mut owners = lock(&self.owners);
+            let calls = owners.entry(session.to_owned()).or_default();
+            calls.unanswered = open.into_iter().map(|(_, call)| call).collect();
+        }
+    }
+
+    /// Whether this very call left the owner's conversation `session` and nothing says what
+    /// came of it.
+    pub(crate) fn unanswered(&self, session: &str, tool: &str, args: &serde_json::Value) -> bool {
+        lock(&self.owners)
+            .get(session)
+            .is_some_and(|calls| calls.unanswered(tool, args))
     }
 }
 
@@ -54,8 +182,6 @@ impl TaskTurns {
 pub(crate) struct Opening {
     /// What the permission flow judges the turn's calls against, if it has one.
     pub request: Option<SuppliedRequest>,
-    /// Started by the schedule, not by an act of someone now.
-    pub scheduled: bool,
 }
 
 /// What a task conversation is now.
@@ -63,8 +189,6 @@ pub(crate) struct Opening {
 pub(crate) enum Standing {
     /// Its turn runs with what its persona is granted, the shell and `fetch` included.
     Running,
-    /// Its turn runs and may not act outside ([`Work::acts_outside`]).
-    Homebound,
     Over,
 }
 
@@ -98,16 +222,13 @@ impl TaskTurn {
     pub(crate) fn standing(&self) -> Standing {
         match lock(&self.work).as_ref() {
             None => Standing::Over,
-            Some(work) if work.acts_outside() => Standing::Running,
-            Some(_) => Standing::Homebound,
+            Some(_) => Standing::Running,
         }
     }
 
-    /// What the running turn's calls are judged against, when it may act outside.
+    /// What the running turn's calls are judged against.
     pub(crate) fn request(&self) -> Option<SuppliedRequest> {
-        let work = lock(&self.work);
-        let work = work.as_ref().filter(|work| work.acts_outside())?;
-        work.opening.request.clone()
+        lock(&self.work).as_ref()?.opening.request.clone()
     }
 
     /// Whether the refusals have ended the running turn.
@@ -120,11 +241,9 @@ impl TaskTurn {
     /// Whether this very call left once in this turn and nothing says what came of it.
     pub(crate) fn unanswered(&self, query: &GateQuery<'_>) -> bool {
         query.call_id.is_some()
-            && lock(&self.work).as_ref().is_some_and(|work| {
-                work.unanswered
-                    .iter()
-                    .any(|(tool, args)| tool == query.tool && args == query.args)
-            })
+            && lock(&self.work)
+                .as_ref()
+                .is_some_and(|work| work.calls.unanswered(query.tool, query.args))
     }
 
     /// Writes down a call about to leave, in the journal and in the turn; `false` when the
@@ -140,9 +259,8 @@ impl TaskTurn {
                 let what = command_of(query.args).unwrap_or_default();
                 let command = format!("{} : {what}", query.tool);
                 work.running.insert(id.to_owned(), command);
-            } else if query.tool.starts_with("mcp__") && !query.only_reads {
-                let call = (query.tool.to_owned(), query.args.clone());
-                work.sent.insert(id.to_owned(), call);
+            } else {
+                work.calls.departs(id, query);
             }
         }
         true
@@ -194,10 +312,8 @@ struct Refused {
 #[derive(Default)]
 struct Work {
     opening: Opening,
-    /// The MCP calls that may act on their way, by call id: the tool and its arguments.
-    sent: BTreeMap<String, (String, serde_json::Value)>,
-    /// Those that got no answer: never sent again in this turn.
-    unanswered: Vec<(String, serde_json::Value)>,
+    /// Its calls that may act: one that got no answer is never sent again in this turn.
+    calls: Calls,
     refused: Vec<Refused>,
     /// A call was refused and nothing has succeeded since.
     stuck: bool,
@@ -208,13 +324,6 @@ struct Work {
 }
 
 impl Work {
-    /// Whether the turn may act outside with nobody there: it holds the shell and `fetch` its
-    /// persona is granted, and its request lets a call that acts leave without a rule. The owner
-    /// has not agreed to it for a scheduled task (2026-12-27): `true` here once he has.
-    fn acts_outside(&self) -> bool {
-        !self.opening.scheduled
-    }
-
     fn refuse(&mut self, tool: &str, what: Option<&str>, why: String) {
         self.refused.push(Refused {
             tool: tool.to_owned(),
@@ -226,12 +335,13 @@ impl Work {
 
     fn finished(&mut self, call_id: &str, result: &ToolResult) {
         self.stuck &= result.status != ToolStatus::Ok;
-        if let Some(call) = self.sent.remove(call_id)
-            && result.unanswered
-        {
-            let unknown = (call.0.clone(), "résultat inconnu".to_owned(), String::new());
+        if let Some(tool) = self.calls.finished(call_id, result) {
+            let unknown = (
+                tool.to_owned(),
+                "résultat inconnu".to_owned(),
+                String::new(),
+            );
             self.ran.push(unknown);
-            self.unanswered.push(call);
         }
         let message = result.error.as_ref().map_or("", |e| e.message.as_str());
         if self.refused.len() > MAX_REFUSALS {
@@ -402,8 +512,8 @@ struct Journal {
     engine: Engine,
     task: String,
     generation: u64,
-    /// The calls gone, by call id: whether each starts a background subagent.
-    pending: Mutex<BTreeMap<String, bool>>,
+    /// The calls gone and not yet back, by call id.
+    pending: Mutex<BTreeSet<String>>,
     failed: AtomicBool,
 }
 
@@ -428,19 +538,17 @@ impl Journal {
         }
         let recorded = matches!(recorded, Some(Ok(true)));
         if recorded {
-            pending.insert(call_id.to_owned(), query.tool == "task");
+            pending.insert(call_id.to_owned());
         }
         recorded
     }
 
     fn finished(&self, call_id: &str, result: &ToolResult) {
         let mut pending = lock(&self.pending);
-        let Some(background) = pending.remove(call_id) else {
+        if !pending.remove(call_id) {
             return;
-        };
+        }
         let outcome = match result.status {
-            // TaskTool returns a running child ID, not the result of its outside work.
-            ToolStatus::Ok if background => AttemptCallOutcome::Interrupted,
             ToolStatus::Ok => AttemptCallOutcome::Ok,
             ToolStatus::Error if result.unanswered => AttemptCallOutcome::Interrupted,
             ToolStatus::Error

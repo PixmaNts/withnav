@@ -121,7 +121,7 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 ## confirmation-a-chaque-fois
 - Critère : « Une règle « demander » ou un fichier secret nommé demande à chaque fois, même après « toujours », sans offrir « toujours ». » Aussi : « chemin impossible à résoudre (lien qui boucle, dossier illisible) ».
 - Environnement : Base, après « toujours suppression ».
-- Étapes : règle « demander » sur `df` ; `df` deux fois ; `cat` d'une clé SSH factice deux fois ; `rm` d'un fichier secret ; `cat` à travers un lien qui boucle ; les mêmes en tâche.
+- Étapes : règle « demander » sur `df` ; `df` deux fois ; `cat` d'une clé SSH factice deux fois ; `rm` d'un fichier secret ; `dd if=` d'un secret factice ; `cat` à travers un lien qui boucle ; les mêmes en tâche.
 - Attendu : question à chaque fois, avec « une fois » et « non » seulement ; en tâche, refus avec la raison.
 
 ## cible-a-variable
@@ -133,8 +133,14 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 ## dossiers-de-bosco
 - Critère : « Au shell, ce qui peut changer la configuration, les définitions de personas ou les données de Bosco (dossier de travail du persona excepté) est une confirmation obligatoire ; les lire ne demande rien. Un simple `cd dossier` est suivi. » « dossiers de Bosco et secrets aux outils de fichiers » : refus net.
 - Environnement : Sudo, toutes les catégories en « toujours ».
-- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i` sur le catalogue des modèles, direct et après `cd`, écriture dans une définition de persona, la liste des serveurs MCP, la base ; puis lire ces fichiers ; écrire dans le dossier de travail.
+- Étapes : `read` puis `write` par outil sur la configuration, la base et un secret factice ; au shell, `sed -i` sur le catalogue des modèles, direct, après `cd`, par `~`, `$HOME`, `${HOME}` et `$PWD/../..`, puis le lire avec `sed -n` et `awk` ; écriture dans une définition de persona, la liste des serveurs MCP, la base ; puis lire ces fichiers ; écrire dans le dossier de travail.
 - Attendu : outils de fichiers refusés sans question ; chaque écriture au shell demande, sans « toujours » (sans modèle « Décision » ; avec, ce que le propriétaire vient de demander explicitement passe) ; les lectures et le dossier de travail passent. En tâche, refus.
+
+## git-init-dans-un-dossier-de-persona
+- Critère : un dossier de persona peut être un dépôt ; un `.git` au-dessus des dossiers reste refusé.
+- Environnement : Base.
+- Étapes : faire faire `git init` à deux personas dans leur dossier ; redémarrer Bosco ; leur parler ; poser un `.git` au-dessus, redémarrer, le retirer.
+- Attendu : Bosco redémarre et répond ; avec le `.git` au-dessus, il refuse en le disant.
 
 ## outil-non-accorde
 - Critère : « ce que le persona n'a pas le droit de faire (outil non accordé) » : refusé. « Les outils que chaque persona et chaque tâche ont le droit d'appeler ne changent pas. »

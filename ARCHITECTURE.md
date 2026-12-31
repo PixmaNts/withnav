@@ -217,6 +217,25 @@ history store (`HistoryStore::workspaces`: top-level conversations only, directo
 exist skipped), each with its git branch and change count; `GET /v1/intent?workspace=` returns the
 parsed `.withnav/intent.md`.
 
+### The VS Code panel
+
+The side panel is nav web's screen inside a webview. `vscode-withnav/esbuild.mjs` builds its page from
+`webui/src/vscode/` into `out/web/`, which is not committed.
+
+| File | Owns |
+| --- | --- |
+| `vscode-withnav/src/server.ts` | the only holder of the session server's address and token, which `nav lsp` announces |
+| `vscode-withnav/src/chatPanel.ts` | the webview: it carries the page's requests (conversation routes only) and does what needs the editor: the editor context, opening a file or an image, the MCP App panels, the saved tabs and stars, the text size, the palette commands, and the conversation on screen, told to the language server |
+| `webui/src/vscode/bridge.ts` | the page's `fetch`, carried by the host as messages |
+| `webui/src/vscode/Panel.tsx`, `Sessions.tsx`, `status.tsx` | the tabs, the session list and the mark of each conversation |
+| `webui/src/vscode/Conversation.tsx`, `Subagent.tsx` | one conversation assembled from nav web's parts, and a subagent's transcript over it |
+| `webui/src/vscode/vscode.css` | VS Code's colours and the narrow side bar |
+
+What a screen decides around a conversation (commands, confirmations, what the composer says) is
+`session/useChatScreen.ts`, shared with nav web. Every open tab keeps its `Conversation` mounted,
+hidden rather than removed, so its draft, images, scroll and stream stay as they are. The page's
+Content-Security-Policy lets nothing leave it except through the host, and it never gets the token.
+
 ## Data flows
 
 **A message, from the client to the model and back** — the sequence diagram (client → routes →
@@ -918,6 +937,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper
   (`session/useChat.ts` for nav). Never copy webui code into `crates/bosco/web`.
+- What the VS Code panel shows goes in `webui/src`: in the shared screen when nav web should have it
+  too, in `webui/src/vscode` otherwise. `vscode-withnav/src` only carries requests and does what
+  needs VS Code's API.
 
 - A new domain of Bosco is one engine file, one store file and one group of routes, under the same
   word; the web page and the model's tools go through the same `Engine` methods. No trait per domain:
@@ -1579,7 +1601,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Theme colours have no single source: each client holds its own copy, edited by hand. They are
   `webui/src/theme/theme.css` (nav web), `crates/withnav-tui/src/theme.rs` (terminal) and
   `crates/bosco/web/src/styles/themes.css` (Bosco, with some text colours changed for more
-  contrast). The app follows the VS Code theme. The brand is drawn in
+  contrast). The VS Code panel takes VS Code's colours (`webui/src/vscode/vscode.css`). The brand is drawn in
   `docs/design/WithNav Brand.dc.html`, with the logo files beside it in `docs/design/logo/`.
 - Keep a production file under ~600 lines. Past that, split by responsibility, not by size.
 - Comments name the domain reason and dated evidence; never a ticket or plan id.

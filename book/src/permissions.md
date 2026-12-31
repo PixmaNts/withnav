@@ -261,15 +261,15 @@ nav permissions revoke-validation <id>
 **Bypass** lets one session skip ordinary permission prompts.
 
 - Turn it on with `/bypass on` (and `/bypass off`), `alt+p` in the terminal, the **WithNav: Toggle
-  Bypass Permissions** command in VS Code, the **Bypass** button in the browser, or
-  `nav run --yes`.
+  Bypass Permissions** command or the shield of the panel in VS Code, the **Bypass** button in the
+  browser, or `nav run --yes`.
 - With it on, a call that a rule `ask` or the permission flow would have asked about runs once
   instead.
 - A `deny` rule still denies. Requests for WithNav's own configuration, credentials and keys
   **still ask you**. `nav run --yes` stops with exit code 3 on one.
 - It is off for every new or resumed session and is never saved. A session's subagents follow it.
-- A clear warning shows while it is on: `⚠ bypass` in the terminal, a badge in VS Code and the
-  browser.
+- A clear warning shows while it is on: `⚠ bypass` in the terminal, an orange crossed shield in VS
+  Code, a warning in the browser.
 - It is not a sandbox: `bash` keeps its access to your machine.
 
 ## Yolo

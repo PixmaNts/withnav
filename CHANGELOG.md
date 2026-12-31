@@ -8,6 +8,12 @@ requests land in `develop`.
 
 ### Changed
 
+- **VS Code**: the side panel now shows nav web's chat screen, with the open conversations as tabs
+  that come back after an update. Gone with the old screen: the header tooltip with the lower layers'
+  models (they are in Settings), the summary line folding a turn's actions, the judges' detail on an
+  authorisation card, the subagent strip and its Stop / Continue menu, a subagent in its own editor
+  tab, « Delete » on a right click in the session list, a reminder when an image is dragged from the
+  explorer, and the limit of twelve tabs.
 - **nav web and VS Code**: a refused command keeps its text in the composer with the reason. `/agent`,
   `/model`, `/variant` and `/help` work before the first message, `/variant` alone offers the variants
   in a list, and a message can be written while `/compact` runs. In VS Code, `/bypass on` creates the

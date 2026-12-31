@@ -34,5 +34,5 @@ A subagent with its own model uses that assignment. An unassigned subagent inher
 ## Pickers
 
 Model pickers group models by gateway, then by provider within it (`omniroute`, then `cc`,
-`combo`, and so on). Groups collapse, but search includes hidden groups. In VS Code only the first
-50 matches are shown. "Usable" means a valid configuration, not an online check.
+`combo`, and so on). Groups collapse, but search includes hidden groups. "Usable" means a valid
+configuration, not an online check.

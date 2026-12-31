@@ -2774,6 +2774,7 @@ mod tests {
             format!("python3 -m json.tool {at}/models.json"),
             format!("sqlite3 {at}/engine.db 'SELECT 1'"),
             format!("cd {at} && git status"),
+            format!("cd {at} && git status 2>&1 >&2 2>&-"),
             format!("for f in a b; do python3 -m json.tool {at}/$f; done"),
         ] {
             let (decision, _) = f.decide_with(GUARDED, &bash(&line), 1, FlowAnswer::ApplyRule);

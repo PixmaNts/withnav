@@ -274,12 +274,7 @@ impl Scan<'_> {
                 let op = redirection
                     .op
                     .trim_start_matches(|c: char| c.is_ascii_digit());
-                let duplicate = op.ends_with('&')
-                    && redirection
-                        .target
-                        .chars()
-                        .all(|c| c == '-' || c.is_ascii_digit());
-                if op.contains('>') && !duplicate {
+                if op.contains('>') && !floor::duplicates_descriptor(redirection) {
                     self.written(&redirection.target);
                 }
             }

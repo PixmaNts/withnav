@@ -17,7 +17,7 @@ use std::{collections::VecDeque, path::Component};
 
 use serde_json::Value;
 
-use super::shell::ShellCommand;
+use super::shell::{Redirection, ShellCommand};
 use crate::provider::ToolCall;
 
 /// Credential names are host facts, independent of a model's classification.
@@ -758,6 +758,15 @@ fn reads_only_redirection(op: &str) -> bool {
     )
 }
 
+/// `2>&1`, `>&2` or `2>&-`: the target is a descriptor, no file is written.
+pub(super) fn duplicates_descriptor(redirection: &Redirection) -> bool {
+    redirection.op.ends_with('&')
+        && redirection
+            .target
+            .chars()
+            .all(|c| c == '-' || c.is_ascii_digit())
+}
+
 fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     #[cfg(windows)]
     let normalized = {
@@ -826,7 +835,9 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     let written: Vec<&str> = command
         .redirections
         .iter()
-        .filter(|redirection| !reads_only_redirection(&redirection.op))
+        .filter(|redirection| {
+            !reads_only_redirection(&redirection.op) && !duplicates_descriptor(redirection)
+        })
         .map(|redirection| redirection.target.as_str())
         .chain(outputs.iter().copied())
         .chain(writer.iter().flatten().copied())

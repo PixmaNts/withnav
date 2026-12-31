@@ -6,9 +6,11 @@
 //! A grant never installs a tool nor answers a permission question: it only lets a call the
 //! harness would run anyway go on. A file tool (`read`, `grep`, `glob`, `write`, `edit`) is
 //! checked on the target the harness bound it to as well ([`Confinement`]): never a protected
-//! folder or a credential, inside the persona's root, or outside it only in the owner's own
-//! conversation, where the harness's decision (a rule, the permission flow, the owner's question)
-//! still applies.
+//! folder or a credential. Outside the persona's root a persona's turn goes on to the harness's
+//! decision; a workflow's step stops there.
+//!
+//! A persona's turns are guarded ([`ToolGate::guards`]): the decision lets every call run but the
+//! dangerous ones ([`withnav_harness::permission::danger`]) and what a written rule stops.
 //!
 //! A task turn (a delegation, a task of the board, a scheduled one) is a conversation with nobody
 //! there, whoever started it: [`crate::task_turns`] holds it, and the gate asks it first.

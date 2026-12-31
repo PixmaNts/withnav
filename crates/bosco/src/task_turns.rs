@@ -1,6 +1,5 @@
 //! A task turn: a conversation of a persona with nobody there (a delegation, a task of the board,
-//! a scheduled one), from its opening to its end. It holds what its calls are judged against,
-//! journals those that leave, keeps what was refused to it or got no answer, and says what it
+//! a scheduled one), from its opening to its end. It journals the calls that leave, keeps what was refused to it or got no answer, and says what it
 //! comes to for its task. The gate ([`crate::grants`]) says what may run.
 
 use std::collections::{BTreeMap, BTreeSet};

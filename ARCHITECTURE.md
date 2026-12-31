@@ -379,6 +379,14 @@ unless a written rule asks or denies; `Own` (the memory scope controls) reads no
 and `intent` only rewrites the sections of `.withnav/intent.md` it owns (no path argument): they are
 not decided.
 
+A host may guard a session instead (`ToolGate::guards`, `Control::Guarded`, Bosco's persona turns):
+every call runs but the dangerous ones. After the written `deny`, a catastrophe is refused; after the
+floor, a shell target only known at run time is asked; a written `ask` asks; then each category the
+call carries (`permission/danger.rs`, a server's tool not declared read-only being one of its own) and
+no `danger <category>` rule allows yet is asked, or refused when nobody is there. An "Always" saves
+those rules for every persona. The permission flow is consulted only for such a call with someone
+there, and may approve it, never refuse it.
+
 The flows are reached through `PermissionFlows`, implemented by `authorize::SessionFlows` over the
 session's `ToolCallFlows`: `flow` is `FlowRuntime::permission_pre_call` with the payload
 `rule_effect`, `rule`, `commands {raw, normalized, prefix}`, `inside_project`, `protected`, the
@@ -1212,8 +1220,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through with the owner present,
-  where nav's permission flow decides unchanged and the owner's answer route accepts Allow once or
-  Reject, and in a task turn that is not scheduled, where a call that would be asked is refused;
+  and in its task turns, where the guarded decision (above) asks only for what is dangerous and a
+  call that would be asked is refused when nobody is there;
   `session_tools.rs` replaces an installed `bash` with
   `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits
   Bosco's credentials. Shipped skills per persona (`crates/bosco/src/shipped_skills.rs`,

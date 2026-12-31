@@ -3131,7 +3131,7 @@ async fn the_bosco_delegates_a_web_comparison_to_shopper() {
         ])
     );
 
-    // Granted to Shopper, the shell runs in a delegated turn too, judged by the flow.
+    // Granted to Shopper, the shell runs in a delegated turn too.
     let marker = root.join("delegated.txt");
     host.turn_all(
         "bosco",

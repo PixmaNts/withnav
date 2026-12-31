@@ -240,13 +240,3 @@ impl Found {
         }
     }
 }
-
-/// Whether the host has a model for the « Décision » role.
-pub(crate) fn decision_model(core: &HostCore) -> bool {
-    let config = &core.dirs.config_dir;
-    ModelsConfig::load(&core.dirs.models_path())
-        .ok()
-        .is_some_and(|models| {
-            withnav_harness::provider::layers::assigned(&models, config, Layer::Instinct).is_ok()
-        })
-}

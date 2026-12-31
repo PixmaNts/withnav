@@ -7,9 +7,8 @@
 //! things differ, all of them restrictions. The goal reaches it as Bosco's message,
 //! never as the owner's (`delegation:bosco`). Its
 //! session is a task turn ([`crate::task_turns`]) from before the
-//! first prompt: file tools inside its root only, a granted shell or fetch judged with nobody to
-//! ask, no engine write, no question to the owner, no further delegation. A call that would be a
-//! question is refused to the model, which goes on.
+//! first prompt: nobody to ask, no engine write, no question to the owner, no further delegation.
+//! A call that would be a question, a dangerous one first, is refused to the model, which goes on.
 //! A turn that stops on a permission question all the same is not left waiting: the conversation is
 //! stopped and the delegation reported blocked, with the tool it needed. Nothing here answers a
 //! question.

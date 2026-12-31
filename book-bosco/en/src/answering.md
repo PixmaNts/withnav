@@ -34,7 +34,7 @@ Bosco asks you something in four ways. This page says where to see it, what each
 | Category (as the page names it) | Examples |
 |---|---|
 | « suppression » (deletion) | `rm`, `find -delete` |
-| « disques et volumes » (disks and volumes) | `dd`, `wipefs`, `zfs destroy` |
+| « disques et volumes » (disks and volumes) | `wipefs`, `zpool offline`, `zfs destroy` |
 | « services et processus » (services and processes) | restarting a service, `kill`, `reboot` |
 | « conteneurs » (containers) | `docker rm`, `docker stop` |
 | « historique git » (git history) | `git push --force`, `git reset --hard` |

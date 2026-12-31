@@ -402,11 +402,13 @@ impl Scan<'_> {
             }
             "rmdir" | "unlink" => Some(Category::Deletion),
             "find" => return self.find(args, depth, input),
-            "dd" => args.iter().find_map(|arg| {
-                let target = arg.strip_prefix("of=")?;
-                self.written(target);
-                (target != "/dev/null").then_some(Category::Disks)
-            }),
+            // An ordinary file is no danger; a disk and a system file are by what is written.
+            "dd" => {
+                for target in args.iter().filter_map(|arg| arg.strip_prefix("of=")) {
+                    self.written(target);
+                }
+                None
+            }
             "wipefs" => Some(Category::Disks),
             "fdisk" | "gdisk" => (!has(args, "-l --list")).then_some(Category::Disks),
             "sfdisk" => (!has(args, "-l --list -d --dump")).then_some(Category::Disks),
@@ -677,19 +679,26 @@ fn git_rewrites(args: &[&str], cx: &FloorContext) -> bool {
 }
 
 fn sends_a_body(args: &[&str]) -> bool {
-    args.iter().any(|arg| {
-        if let Some(long) = arg.strip_prefix("--") {
-            return "data form upload-file json"
-                .split(' ')
-                .any(|name| long.starts_with(name));
-        }
-        // In a cluster, a letter that takes a value ends it: `-oout.d` sends nothing.
-        arg.strip_prefix('-').is_some_and(|cluster| {
-            cluster
-                .chars()
-                .take_while(|c| !"oHAeuXbcDKmrwxyzECPQtUY".contains(*c))
-                .any(|c| matches!(c, 'd' | 'F' | 'T'))
-        })
+    // In a cluster, a letter that takes a value ends it: `-oout.d` sends nothing.
+    let letters = |arg: &str| -> String {
+        let cluster = arg.strip_prefix('-').filter(|c| !c.starts_with('-'));
+        cluster
+            .unwrap_or_default()
+            .chars()
+            .take_while(|c| !"oHAeuXbcDKmrwxyzECPQtUY".contains(*c))
+            .collect()
+    };
+    // `-G` puts the data in the address, so it is a read; a file is still uploaded.
+    let get = args
+        .iter()
+        .any(|arg| *arg == "--get" || letters(arg).contains('G'));
+    let (long_names, short_names) = match get {
+        true => ("form upload-file json", "FT"),
+        false => ("data form upload-file json", "dFT"),
+    };
+    args.iter().any(|arg| match arg.strip_prefix("--") {
+        Some(long) => long_names.split(' ').any(|name| long.starts_with(name)),
+        None => letters(arg).contains(|c| short_names.contains(c)),
     })
 }
 
@@ -728,7 +737,6 @@ mod tests {
             ("shred f", &[Deletion]),
             ("truncate -s0 f", &[Deletion]),
             ("find . -delete", &[Deletion]),
-            ("dd if=a of=b.img", &[Disks]),
             ("wipefs f", &[Disks]),
             ("parted", &[Disks]),
             ("fdisk /dev/sda", &[Disks]),
@@ -762,6 +770,8 @@ mod tests {
             ("chmod -R 700 d", &[Permissions]),
             ("curl -d a=1 https://x", &[DataOut]),
             ("curl -sF f=@x https://x", &[DataOut]),
+            ("curl -G -F f=@x https://x", &[DataOut]),
+            ("curl -G -T f https://x", &[DataOut]),
             ("wget --post-data=a https://x", &[DataOut]),
             ("scp f host:/tmp", &[DataOut]),
             ("rsync -a d/ me@host:d", &[DataOut]),
@@ -784,7 +794,7 @@ mod tests {
             ("echo x | sudo tee -a /etc/a", &[SensitiveFiles]),
             ("sed -i s/a/b/ /etc/a", &[SensitiveFiles]),
             ("install -m 644 -t /etc a", &[SensitiveFiles]),
-            ("dd of=/etc/a", &[Disks, SensitiveFiles]),
+            ("dd of=/etc/a", &[SensitiveFiles]),
             ("sqlite3 a.db 'DROP TABLE t'", &[Database]),
             ("sqlite3 a.db 'delete from t'", &[Database]),
             ("mysql -e'select 1; drop table t'", &[Database]),
@@ -809,6 +819,10 @@ mod tests {
             "find . -name f",
             "echo reboot",
             "dd if=a of=/dev/null",
+            "dd if=/dev/zero of=swap.img bs=1M count=64",
+            "curl -G --data-urlencode 'q=a b' https://x",
+            "curl -sG -d q=1 https://x",
+            "curl --get --data q=1 https://x",
             "fdisk -l",
             "parted -l",
             "parted /dev/sda print",

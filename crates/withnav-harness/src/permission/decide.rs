@@ -395,8 +395,6 @@ struct Guard {
     refused: Option<&'static str>,
     /// A written `deny` of a category.
     deny: Option<Rule>,
-    /// A target that cannot be known before the line runs.
-    unknown: Option<String>,
     /// The "Always" rules of what is dangerous and not yet allowed.
     left: Vec<RuleProposal>,
     /// The rule that let a category through.
@@ -428,7 +426,6 @@ fn guard(input: &Input<'_>, harmless: bool) -> Result<Guard, Error> {
     };
     let mut guard = Guard {
         refused: found.refused,
-        unknown: found.unknown,
         ..Guard::default()
     };
     let always = |action: &str, resource: &str| RuleProposal {
@@ -565,14 +562,6 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
         Floor::Protected(target) => trace.floor = Some(format!("protected: {target}")),
         Floor::NamesProtected(target) => trace.floor = Some(format!("names protected: {target}")),
         Floor::None => {}
-    }
-    if let Some(target) = &guard.unknown {
-        trace.floor = Some(format!("unresolved: {target}"));
-        return ask(
-            format!("{target} cannot be resolved, so WithNav cannot tell what it names"),
-            Vec::new(),
-            trace,
-        );
     }
 
     if input.control == Control::Asked {
@@ -2721,7 +2710,7 @@ mod tests {
         let f = fixture();
         f.add("danger", "deletion", Effect::Allow);
         f.add("bash", "df *", Effect::Ask);
-        for line in ["df -h", "rm \"$UNKNOWN/f\"", "rm ~/.ssh/id_ed25519"] {
+        for line in ["df -h", "rm ~/.ssh/id_ed25519"] {
             let (decision, asked) = f.decide_with(GUARDED, &bash(line), 1, FlowAnswer::Allow);
             assert!(
                 matches!(&decision.verdict, Verdict::AskCaptain { always, .. } if always.is_empty()),

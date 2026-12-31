@@ -619,9 +619,8 @@ async fn a_call_that_cannot_be_read_as_it_is_can_only_be_refused() {
 async fn always_is_offered_and_taken_only_where_the_page_offers_it() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
-    // A target known only once the line runs is asked each time.
-    let unknown = bash("rm -f \"$INCONNU/f\"");
-    say(&bot, &channel, budget(10, &unknown)).await;
+    // A secret file named by a command is asked each time.
+    say(&bot, &channel, budget(10, &bash("rm -f .env"))).await;
     assert_eq!(
         question(&bot).await.buttons(),
         ["Autoriser une fois", "Refuser"]

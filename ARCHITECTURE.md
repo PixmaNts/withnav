@@ -381,7 +381,7 @@ not decided.
 
 A host may guard a session instead (`ToolGate::guards`, `Control::Guarded`, Bosco's persona turns):
 every call runs but the dangerous ones. After the written `deny`, a catastrophe is refused; after the
-floor, a shell target only known at run time is asked; a written `ask` asks; then each category the
+floor, a written `ask` asks; then each category the
 call carries (`permission/danger.rs`, a server's tool not declared read-only being one of its own) and
 no `danger <category>` rule allows yet is asked, or refused when nobody is there. An "Always" saves
 those rules for every persona. The permission flow is consulted only for such a call with someone

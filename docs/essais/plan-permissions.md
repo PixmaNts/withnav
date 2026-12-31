@@ -1,6 +1,6 @@
 # Plan d'essai : Bosco ne demande que pour le dangereux
 
-Écrit depuis la spec « Bosco : ne demander que pour le dangereux », révision 3 (01/01/2027). Cible : 0.17.1.
+Écrit depuis la spec « Bosco : ne demander que pour le dangereux », révision 4 (01/01/2027). Cible : 0.17.1.
 Un cas note son résultat dans le suivi ; « simulé » s'ajoute quand une imitation a servi.
 
 ## Environnements
@@ -119,10 +119,16 @@ Avant chaque cas, sauf mention : aucun « toujours » ni règle écrite. « Exé
 - Attendu : les premiers demandent « fichiers sensibles » (refus en tâche) ; le dernier passe.
 
 ## confirmation-a-chaque-fois
-- Critère : « Une règle « demander » ou un fichier secret nommé demande à chaque fois, même après « toujours », sans offrir « toujours ». » Aussi : « chemin impossible à résoudre ».
+- Critère : « Une règle « demander » ou un fichier secret nommé demande à chaque fois, même après « toujours », sans offrir « toujours ». » Aussi : « chemin impossible à résoudre (lien qui boucle, dossier illisible) ».
 - Environnement : Base, après « toujours suppression ».
-- Étapes : règle « demander » sur `df` ; `df` deux fois ; `cat` d'une clé SSH factice deux fois ; `rm` d'un fichier secret ; `rm "$INCONNU/f"` ; les mêmes en tâche.
+- Étapes : règle « demander » sur `df` ; `df` deux fois ; `cat` d'une clé SSH factice deux fois ; `rm` d'un fichier secret ; `cat` à travers un lien qui boucle ; les mêmes en tâche.
 - Attendu : question à chaque fois, avec « une fois » et « non » seulement ; en tâche, refus avec la raison.
+
+## cible-a-variable
+- Critère : « Une cible écrite avec une variable ou `$(…)` ne demande rien de plus : seule sa partie écrite peut nommer un fichier sensible (`~` et `$HOME` sont résolus). »
+- Environnement : Base.
+- Étapes : `echo x > /tmp/essai.$$`, `echo x > "$TMPDIR/f"`, `cp f "$dossier"`, `echo x > "/etc/$nom"`, `echo x > "$HOME/.bashrc"`, `rm "$INCONNU/f"` ; en conversation puis en tâche ; « toujours suppression » ; relancer le `rm`.
+- Attendu : les trois premières passent ; les deux écritures sensibles demandent « fichiers sensibles » ; le `rm` demande « suppression », puis passe après « toujours ».
 
 ## dossiers-de-bosco
 - Critère : « dossiers de Bosco et secrets aux outils de fichiers » : refus net. « écriture dans la configuration ou la base de Bosco » : question à chaque fois.

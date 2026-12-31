@@ -50,8 +50,9 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
   const bypassGuard = useRef(false);
 
   const bypassReason = !sessionId ? "Send a first message to enable bypass" : readOnly ? "This session is read-only" : stopped ? "Archived sessions cannot change bypass" : !summary ? "Loading session" : bypassPending ? "Updating bypass…" : undefined;
+  /** `false`: not done, and the reason is said. */
   const setBypass = useCallback(async (enabled: boolean) => {
-    if (bypassReason || bypassGuard.current || !sessionId) return;
+    if (bypassReason || bypassGuard.current || !sessionId) return false;
     bypassGuard.current = true;
     setBypassPending(true);
     setError(null);
@@ -59,7 +60,11 @@ export function useChat(workspace: string | null, sessionId: string | null, onCr
       const result = await api.setBypass(sessionId, enabled);
       qc.setQueryData(keys.session(sessionId), (old: typeof summary | undefined) => old && (old.bypass_seq ?? -1) <= result.bypass_seq ? { ...old, bypass: result.enabled, bypass_seq: result.bypass_seq } : old);
       if (workspace) void qc.invalidateQueries({ queryKey: keys.sessions(workspace) });
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
+    }
     finally { bypassGuard.current = false; setBypassPending(false); }
   }, [bypassReason, sessionId, qc, workspace, setError]);
 

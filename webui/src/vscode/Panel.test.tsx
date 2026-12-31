@@ -42,7 +42,7 @@ function fakeNav() {
   let incarnations = 0;
   /** Summary reads still to answer with a 503. */
   const busy = { reads: 0 };
-  const refusals: { remove?: string } = {};
+  const refusals: { remove?: string; bypass?: string } = {};
   /** What the catalogues list, and how a server command is answered. */
   const catalog: { agents: unknown[]; models: unknown[]; context?: unknown; stale?: boolean; command: (id: string, name: string, args: string) => Response | Promise<Response> } = {
     agents: [], models: [], command: () => json({ operation_id: "op", ok: true }),
@@ -113,6 +113,7 @@ function fakeNav() {
     if (rest === "permissions") return catalog.stale ? json({ error: "gone", reason: "permission_stale" }, 409) : json({ accepted: true });
     if (rest === "children" || rest === "stop") return json({ accepted: true, actor_state: "idle" });
     if (rest === "bypass") {
+      if (refusals.bypass) return json({ error: refusals.bypass }, 409);
       session.bypass = body.enabled;
       emit(id!, "session.bypass", { enabled: body.enabled, by: "user:http" });
       return json({ enabled: body.enabled, changed: true, bypass_seq: session.events.at(-1)!.seq });
@@ -1235,4 +1236,30 @@ it("keeps a bypass asked of a closed panel with the conversation it was asked fo
   expect(asking()!.textContent).toContain("Enable bypass");
   await answer("Enable bypass");
   expect(bypasses()).toEqual(["A true"]);
+});
+
+it("keeps a bypass nav refuses in the composer, with its reason", async () => {
+  nav.conversation("A", "a");
+  nav.refusals.bypass = "a turn is running";
+  await open({ sessions: ["A"], active: 0 });
+  await write("/bypass on");
+  await answer("Enable bypass");
+  expect([prompt().value, composerError()]).toEqual(["/bypass on", expect.stringContaining("a turn is running")]);
+});
+
+it("keeps the line of a skill refused before nav answers the message", async () => {
+  nav.conversation("A", "a");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (String(input).endsWith("/messages")) await held;
+    return nav.fetch(input, init);
+  });
+  await open({ sessions: ["A"], active: 0 });
+  await write("/skill gone do it");
+  await act(async () => nav.emit("A", "command.result", { operation_id: "op", name: "skill", ok: false, error: "no such skill" }));
+  await settle();
+  await act(async () => release());
+  await settle();
+  expect(prompt().value).toBe("/skill gone do it");
 });

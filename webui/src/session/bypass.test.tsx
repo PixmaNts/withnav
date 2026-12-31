@@ -11,7 +11,7 @@ import { api } from "../api/client";
 const summary = { session_id: "root", actor_state: "idle", workspace: "/work", bypass: false, bypass_seq: 10, read_only: false };
 vi.mock("../api/queries", () => ({
   keys: { session: (id: string) => ["session", id], sessions: (ws: string) => ["sessions", ws] },
-  useSessionSummary: () => ({ data: summary }), useAgents: () => ({}), useModels: () => ({}), useContextSnapshot: () => ({}),
+  useSessionSummary: () => ({ data: summary }), useAgents: () => ({}), useModels: () => ({}),
 }));
 vi.mock("./chatQueries", () => ({
   useSummaryQuery: () => ({ data: summary }), useAgentsQuery: () => ({}), useModelsQuery: () => ({}), useContextQuery: () => ({}),
@@ -42,7 +42,7 @@ it("does not enable optimistically and guards repeat submission", async () => {
   function Harness() { chat = useChat("/work", "root", () => {}); return null; }
   const root = createRoot(document.createElement("div"));
   act(() => root.render(<QueryClientProvider client={qc}><Harness /></QueryClientProvider>));
-  let pending!: Promise<void>;
+  let pending!: Promise<boolean>;
   act(() => { pending = chat.setBypass(true); void chat.setBypass(true); });
   expect(chat.bypass).toBe(false);
   expect(chat.bypassPending).toBe(true);

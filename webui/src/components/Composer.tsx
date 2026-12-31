@@ -215,11 +215,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
 
   const restore = (value: string) => (store ? store.write(scope, (d) => ({ ...d, text: d.text || value })) : setOwnText((now) => now || value));
   /** The last line sent with a skill, and the refusals seen by then: a replayed older one gives nothing back. */
-  const sentSkill = useRef<{ line: string; after: number } | null>(null);
+  const sentSkill = useRef<{ line: string; after: number; refused?: true } | null>(null);
   useEffect(() => {
     const sent = sentSkill.current;
     if (!sent || (props.skillRefused ?? -1) <= sent.after) return;
     sentSkill.current = null;
+    sent.refused = true;
     restore(sent.line);
   }, [props.skillRefused]);
 
@@ -290,10 +291,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       } else {
         // An empty text block is dropped, unless it carries the delegation line.
         const content = line.trim() || delegate ? routed.content : routed.content.filter((b) => b.type !== "text");
-        // Before the answer: a refusal may arrive first.
-        if (routed.content.some((b) => b.type === "skill")) sentSkill.current = { line, after: props.skillRefused ?? -1 };
+        // Before the answer: a refusal may arrive first, and the line then stays.
+        const skill: typeof sentSkill.current = routed.content.some((b) => b.type === "skill") ? { line, after: props.skillRefused ?? -1 } : null;
+        if (skill) sentSkill.current = skill;
         if (await props.onSend(content, files)) {
-          consume(line);
+          if (!skill?.refused) consume(line);
           change(scope, (now) => now.filter((f) => !files.includes(f)));
           setDelegate(false);
         }

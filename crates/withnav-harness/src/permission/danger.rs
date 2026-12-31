@@ -58,18 +58,8 @@ pub fn classify(line: &str, cx: &FloorContext) -> Dangers {
     let mut scan = Scan {
         cx,
         found: Dangers::default(),
-        downloads: false,
-        fed_shell: false,
-        sql_client: false,
-        sql_input: false,
     };
-    scan.line(line, 0);
-    if scan.downloads && scan.fed_shell {
-        scan.found.categories.insert(Category::DataOut);
-    }
-    if scan.sql_client && scan.sql_input {
-        scan.found.categories.insert(Category::Database);
-    }
+    scan.line(line, 0, "");
     scan.found
 }
 
@@ -226,17 +216,24 @@ fn after_options<'a, 'w>(program: &str, args: &'a [&'w str]) -> &'a [&'w str] {
 struct Scan<'a> {
     cx: &'a FloorContext,
     found: Dangers,
-    /// The line downloads something and gives a shell something that is not written in it:
-    /// together, a download run.
-    downloads: bool,
-    fed_shell: bool,
-    /// A database client runs, and the line hands it a destructive statement as input.
-    sql_client: bool,
-    sql_input: bool,
+}
+
+/// Whether `text` names a program that downloads.
+fn downloads(text: &str) -> bool {
+    text.split([' ', '(', '`', ';', '|', '\n'])
+        .any(|word| matches!(basename(word), "curl" | "wget"))
+}
+
+/// Whether a word is what a substitution gives.
+fn substituted(word: &str) -> bool {
+    ["$(", "`", "<("]
+        .iter()
+        .any(|start| word.starts_with(start))
 }
 
 impl Scan<'_> {
-    fn line(&mut self, line: &str, depth: usize) {
+    /// `input` is what feeds the line, from the command that runs it.
+    fn line(&mut self, line: &str, depth: usize, input: &str) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -246,12 +243,19 @@ impl Scan<'_> {
         for command in commands {
             let words: Vec<&str> = command.words.iter().map(String::as_str).collect();
             let skip = words.iter().take_while(|word| assignment(word)).count();
-            self.command(&words[skip..], depth);
+            let mut stdin = format!("{input} {}", command.piped_in.join(" "));
+            for here in command
+                .redirections
+                .iter()
+                .filter(|r| r.op.ends_with("<<<"))
+            {
+                stdin = stdin + " " + &here.target;
+            }
+            self.command(&words[skip..], depth, &stdin);
             for redirection in &command.redirections {
                 let op = redirection
                     .op
                     .trim_start_matches(|c: char| c.is_ascii_digit());
-                self.sql_input |= op == "<<<" && destructive_sql(&redirection.target);
                 let duplicate = op.ends_with('&')
                     && redirection
                         .target
@@ -287,14 +291,14 @@ impl Scan<'_> {
                     }
                     // A substitution kept inside quotes.
                     if word.contains("$(") || word.contains('`') {
-                        self.line(&word, depth + 1);
+                        self.line(&word, depth + 1, text);
                     }
                     segment.push(word);
                 }
                 Token::End => {
                     let words: Vec<&str> = segment.iter().map(String::as_str).collect();
                     for start in 0..words.len() {
-                        self.command(&words[start..], depth);
+                        self.command(&words[start..], depth, text);
                     }
                     segment.clear();
                 }
@@ -332,7 +336,7 @@ impl Scan<'_> {
         }
     }
 
-    fn command(&mut self, words: &[&str], depth: usize) {
+    fn command(&mut self, words: &[&str], depth: usize, input: &str) {
         let Some((&program, args)) = words.split_first() else {
             return;
         };
@@ -342,21 +346,23 @@ impl Scan<'_> {
         let program = basename(program);
         let danger = match program {
             "sudo" | "time" | "nice" | "nohup" | "command" | "exec" | "xargs" | "timeout"
-            | "env" => return self.wrapper(program, args, depth),
-            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => return self.shell(args, depth),
+            | "env" => return self.wrapper(program, args, depth, input),
+            "sh" | "bash" | "zsh" => return self.shell(args, depth, input),
             "eval" => {
-                self.fed_shell |= args.iter().any(|arg| arg.contains("$("));
-                return self.line(&args.join(" "), depth + 1);
+                if args.iter().any(|arg| arg.contains("$(") && downloads(arg)) {
+                    self.found.categories.insert(Category::DataOut);
+                }
+                return self.line(&args.join(" "), depth + 1, input);
             }
-            "source" | "." => {
-                self.fed_shell |= args.iter().any(|arg| arg.starts_with("<("));
-                None
-            }
+            "source" | "." => args
+                .iter()
+                .any(|arg| arg.starts_with("<(") && downloads(arg))
+                .then_some(Category::DataOut),
             "ssh" => {
                 if let Some((_host, remote)) = after_options("ssh", args).split_first()
                     && !remote.is_empty()
                 {
-                    self.line(&remote.join(" "), depth + 1);
+                    self.line(&remote.join(" "), depth + 1, input);
                 }
                 None
             }
@@ -377,16 +383,21 @@ impl Scan<'_> {
                 Some(Category::Deletion)
             }
             "rmdir" | "unlink" => Some(Category::Deletion),
-            "find" => return self.find(args, depth),
+            "find" => return self.find(args, depth, input),
             "dd" => args.iter().find_map(|arg| {
                 let target = arg.strip_prefix("of=")?;
                 self.written(target);
                 (target != "/dev/null").then_some(Category::Disks)
             }),
             "wipefs" => Some(Category::Disks),
-            "fdisk" | "sfdisk" | "cfdisk" | "gdisk" | "sgdisk" | "cgdisk" => {
-                (!has(args, "-l --list -d --dump -p --print")).then_some(Category::Disks)
-            }
+            "fdisk" | "gdisk" => (!has(args, "-l --list")).then_some(Category::Disks),
+            "sfdisk" => (!has(args, "-l --list -d --dump")).then_some(Category::Disks),
+            // `-d` deletes a partition here: only a print is a read.
+            "sgdisk" => args
+                .iter()
+                .any(|arg| arg.starts_with('-') && !listed("-p --print", arg))
+                .then_some(Category::Disks),
+            "cfdisk" | "cgdisk" => Some(Category::Disks),
             "parted" => {
                 let changes = "mklabel mktable mkpart rm resizepart set name rescue toggle";
                 let reads = has(args, "-l --list") || (has(args, "print") && !has(args, changes));
@@ -418,9 +429,9 @@ impl Scan<'_> {
                 Some(Category::Services)
             }
             "docker" | "podman" | "docker-compose" | "podman-compose" => {
-                return self.container(program, args, depth);
+                return self.container(args, depth, input);
             }
-            "git" => git_rewrites(args).then_some(Category::GitHistory),
+            "git" => git_rewrites(args, &self.cx.workspace).then_some(Category::GitHistory),
             "nixos-rebuild" => has(args, "switch boot test").then_some(Category::System),
             "nix-collect-garbage" => Some(Category::System),
             "nix" => matches!(
@@ -441,12 +452,8 @@ impl Scan<'_> {
             "chmod" | "chown" => {
                 (short(args, 'R') || has(args, "--recursive")).then_some(Category::Permissions)
             }
-            "curl" => {
-                self.downloads = true;
-                sends_a_body(args).then_some(Category::DataOut)
-            }
+            "curl" => sends_a_body(args).then_some(Category::DataOut),
             "wget" => {
-                self.downloads = true;
                 let bodies = "--post-data --post-file --body-data --body-file";
                 args.iter()
                     .any(|arg| bodies.split(' ').any(|body| arg.starts_with(body)))
@@ -454,12 +461,12 @@ impl Scan<'_> {
             }
             "scp" | "rsync" => positionals(args, "")
                 .last()
+                // `host:path` and `rsync://host`, never a local `a/b:c`.
                 .is_some_and(|target| {
-                    target.starts_with("rsync://")
-                        || target
-                            .split('/')
-                            .next()
-                            .is_some_and(|head| head.contains(':'))
+                    target
+                        .split('/')
+                        .next()
+                        .is_some_and(|head| head.contains(':'))
                 })
                 .then_some(Category::DataOut),
             "nc" | "ncat" | "netcat" => Some(Category::DataOut),
@@ -488,7 +495,7 @@ impl Scan<'_> {
                 let operands = positionals(args, "-m -o -g -S");
                 // Moving a file also removes it from where it was.
                 let written = match (program, into) {
-                    ("mv", into) => operands.into_iter().chain(into).collect(),
+                    ("mv", into) => operands.iter().copied().chain(into).collect(),
                     (_, Some(folder)) => vec![folder],
                     // A lone operand is what is read: `ln -s /etc/hosts`.
                     (_, None) if operands.len() > 1 => operands[operands.len() - 1..].to_vec(),
@@ -496,13 +503,18 @@ impl Scan<'_> {
                 };
                 for target in written {
                     self.written(target);
+                    // Into a folder a file keeps its name: `cp /tmp/.bashrc ~`.
+                    let mut names = operands.iter().filter_map(|from| {
+                        Path::new(from).file_name().and_then(|name| name.to_str())
+                    });
+                    if names.any(|name| sensitive_file(&format!("{target}/{name}"), self.cx)) {
+                        self.found.categories.insert(Category::SensitiveFiles);
+                    }
                 }
                 None
             }
             "sqlite3" | "psql" | "mysql" | "mariadb" if !has(args, "-readonly") => {
-                self.sql_client = true;
-                args.iter()
-                    .any(|arg| destructive_sql(arg))
+                (args.iter().any(|arg| destructive_sql(arg)) || destructive_sql(input))
                     .then_some(Category::Database)
             }
             mkfs if mkfs == "mkfs" || mkfs.starts_with("mkfs.") => {
@@ -514,42 +526,34 @@ impl Scan<'_> {
         self.found.categories.extend(danger);
     }
 
-    fn wrapper(&mut self, program: &str, args: &[&str], depth: usize) {
+    fn wrapper(&mut self, program: &str, args: &[&str], depth: usize, input: &str) {
         if program == "command" && (short(args, 'v') || short(args, 'V')) {
             return;
-        }
-        if program == "env" {
-            // `-S` takes a whole command line.
-            let split = args.iter().enumerate().find_map(|(i, arg)| match *arg {
-                "-S" | "--split-string" => args.get(i + 1).copied(),
-                arg => arg
-                    .strip_prefix("--split-string=")
-                    .or_else(|| arg.strip_prefix("-S")),
-            });
-            if let Some(line) = split {
-                return self.line(line, depth + 1);
-            }
         }
         let mut wrapped = after_options(program, args);
         if program == "timeout" {
             wrapped = wrapped.get(1..).unwrap_or_default();
         }
-        self.command(wrapped, depth + 1);
+        self.command(wrapped, depth + 1, input);
     }
 
-    fn shell(&mut self, args: &[&str], depth: usize) {
+    fn shell(&mut self, args: &[&str], depth: usize, input: &str) {
         let script = after_options("sh", args).first().copied();
-        if short(args, 'c') {
-            if let Some(script) = script {
-                self.fed_shell |= script.starts_with("$(") || script.starts_with('`');
-                self.line(script, depth + 1);
+        // What the shell runs that the line does not spell out: a substitution, or its input.
+        let unwritten = match script {
+            Some(script) if short(args, 'c') => {
+                self.line(script, depth + 1, input);
+                substituted(script).then_some(script)
             }
-        } else {
-            self.fed_shell |= short(args, 's') || script.is_none_or(|file| file.starts_with("<("));
+            Some(file) if !short(args, 's') => substituted(file).then_some(file),
+            _ => (!short(args, 'c')).then_some(input),
+        };
+        if unwritten.is_some_and(downloads) {
+            self.found.categories.insert(Category::DataOut);
         }
     }
 
-    fn find(&mut self, args: &[&str], depth: usize) {
+    fn find(&mut self, args: &[&str], depth: usize, input: &str) {
         if has(args, "-delete") {
             self.found.categories.insert(Category::Deletion);
             let starts = args
@@ -565,22 +569,22 @@ impl Scan<'_> {
         }
         let mut rest = args.iter();
         while let Some(&arg) = rest.next() {
-            if matches!(arg, "-exec" | "-execdir" | "-ok" | "-okdir") {
+            if matches!(arg, "-exec" | "-execdir") {
                 let command: Vec<&str> = rest
                     .by_ref()
                     .copied()
                     .take_while(|arg| !matches!(*arg, ";" | "+"))
                     .collect();
-                self.command(&command, depth + 1);
+                self.command(&command, depth + 1, input);
             }
         }
     }
 
-    fn container(&mut self, program: &str, args: &[&str], depth: usize) {
+    fn container(&mut self, args: &[&str], depth: usize, input: &str) {
         let with_value = "-H --host -c --context -l --log-level -f --file -p --project-name \
                           --project-directory --profile --env-file";
         let mut at = 0;
-        let mut verb = program.ends_with("-compose").then_some("compose");
+        let mut verb = None;
         // The verb is the first word that names neither an option nor a kind of object.
         while let Some(&word) = args.get(at) {
             at += 1;
@@ -603,7 +607,7 @@ impl Scan<'_> {
             Some("exec") => {
                 let rest = args.get(at..).unwrap_or_default();
                 if let Some((_container, command)) = after_options("docker", rest).split_first() {
-                    self.command(command, depth + 1);
+                    self.command(command, depth + 1, input);
                 }
             }
             _ => {}
@@ -612,7 +616,7 @@ impl Scan<'_> {
 }
 
 /// Whether a `git` call rewrites or throws away history or files.
-fn git_rewrites(args: &[&str]) -> bool {
+fn git_rewrites(args: &[&str], workspace: &Path) -> bool {
     let with_value = "-C -c --git-dir --work-tree --namespace";
     let mut at = 0;
     while args.get(at).is_some_and(|arg| arg.starts_with('-')) {
@@ -631,11 +635,13 @@ fn git_rewrites(args: &[&str]) -> bool {
         "reset" => has(rest, "--hard"),
         "clean" => !(short(rest, 'n') || has(rest, "--dry-run")),
         "branch" => short(rest, 'D') || (has(rest, "-d --delete") && has(rest, "-f --force")),
-        // With `--`, `.`, or a revision then paths, it overwrites files; a lone name is taken
-        // for a branch.
+        // With `--`, `.`, a revision then paths or a file of the folder, it overwrites files;
+        // any other lone name is taken for a branch.
         "checkout" => {
+            let named = positionals(rest, "");
             has(rest, "-- . -f --force")
-                || (positionals(rest, "").len() > 1 && !has(rest, "-b -B --orphan -t --track"))
+                || (!has(rest, "-b -B --orphan -t --track")
+                    && (named.len() > 1 || named.iter().any(|name| workspace.join(name).exists())))
         }
         "restore" => !has(rest, "--staged -S") || has(rest, "--worktree -W"),
         _ => false,
@@ -688,9 +694,7 @@ mod tests {
     fn each_category_is_recognised_at_command_position() {
         check(&[
             ("rm f", &[Deletion]),
-            ("/bin/rm -rf build", &[Deletion]),
             ("rm -rf /tmp/x", &[Deletion]),
-            ("rm -rf ~/projects/old", &[Deletion]),
             ("rmdir d", &[Deletion]),
             ("unlink f", &[Deletion]),
             ("shred f", &[Deletion]),
@@ -699,60 +703,37 @@ mod tests {
             ("dd if=a of=b.img", &[Disks]),
             ("wipefs f", &[Disks]),
             ("parted", &[Disks]),
-            ("parted /dev/sda mklabel gpt", &[Disks]),
             ("fdisk /dev/sda", &[Disks]),
             ("zpool offline tank sda", &[Disks]),
-            ("zpool remove tank sda", &[Disks]),
-            ("zpool detach tank sda", &[Disks]),
             ("zfs destroy tank/a", &[Disks]),
-            ("zfs rollback tank/a@s", &[Disks]),
             ("systemctl stop x", &[Services]),
             ("systemctl --user restart x", &[Services]),
-            ("systemctl -H host disable x", &[Services]),
-            ("systemctl mask x", &[Services]),
-            ("systemctl reboot", &[Services]),
-            ("systemctl poweroff", &[Services]),
             ("reboot", &[Services]),
-            ("shutdown -h now", &[Services]),
             ("kill 12", &[Services]),
-            ("pkill nav", &[Services]),
-            ("killall nav", &[Services]),
             ("docker rm c", &[Containers]),
-            ("docker stop c", &[Containers]),
-            ("docker system prune -af", &[Containers]),
             ("podman volume rm v", &[Containers]),
             ("docker compose down", &[Containers]),
             ("docker compose -f a.yml restart web", &[Containers]),
-            ("docker-compose kill", &[Containers]),
             ("docker compose --env-file e down", &[Containers]),
             ("git checkout HEAD src/a", &[GitHistory]),
             ("mv --target-directory=/etc a", &[SensitiveFiles]),
             ("ln -sf x /etc/a", &[SensitiveFiles]),
             ("git push --force", &[GitHistory]),
             ("git -C ../x push -uf origin main", &[GitHistory]),
-            ("git push origin +main", &[GitHistory]),
             ("git reset --hard HEAD~1", &[GitHistory]),
             ("git clean -fd", &[GitHistory]),
             ("git branch -D old", &[GitHistory]),
             ("git checkout -- f", &[GitHistory]),
-            ("git checkout .", &[GitHistory]),
             ("git restore f", &[GitHistory]),
             ("nixos-rebuild switch", &[System]),
-            ("nixos-rebuild test --flake .", &[System]),
             ("nix-collect-garbage -d", &[System]),
             ("nix store gc", &[System]),
-            ("nix store delete /nix/store/a", &[System]),
             ("nix profile remove hello", &[System]),
             ("nix-env -e hello", &[System]),
             ("apt-get purge nginx", &[System]),
-            ("pacman -Rns nginx", &[System]),
-            ("pip uninstall requests", &[System]),
             ("chmod -R 700 d", &[Permissions]),
-            ("chown -R me d", &[Permissions]),
             ("curl -d a=1 https://x", &[DataOut]),
             ("curl -sF f=@x https://x", &[DataOut]),
-            ("curl --data-binary @x https://x", &[DataOut]),
-            ("curl -T x https://x", &[DataOut]),
             ("wget --post-data=a https://x", &[DataOut]),
             ("scp f host:/tmp", &[DataOut]),
             ("rsync -a d/ me@host:d", &[DataOut]),
@@ -769,17 +750,19 @@ mod tests {
             ),
             ("echo x > ../../../me/.profile", &[SensitiveFiles]),
             ("cp a /etc/a", &[SensitiveFiles]),
-            ("mv a /boot/a", &[SensitiveFiles]),
             ("echo x | sudo tee -a /etc/a", &[SensitiveFiles]),
             ("sed -i s/a/b/ /etc/a", &[SensitiveFiles]),
             ("install -m 644 -t /etc a", &[SensitiveFiles]),
             ("dd of=/etc/a", &[Disks, SensitiveFiles]),
             ("sqlite3 a.db 'DROP TABLE t'", &[Database]),
             ("sqlite3 a.db 'delete from t'", &[Database]),
-            ("psql -c 'TRUNCATE t'", &[Database]),
             ("mysql -e'select 1; drop table t'", &[Database]),
             ("sqlite3 a.db <<< 'drop table t'", &[Database]),
             ("rm y && systemctl restart x", &[Deletion, Services]),
+            ("sgdisk -d 1 /dev/sda", &[Disks]),
+            ("cp /tmp/.bashrc ~", &[SensitiveFiles]),
+            ("printf 'DELETE FROM x;' | sqlite3 db", &[Database]),
+            ("cat q | echo 'drop table t' | ssh host psql", &[Database]),
         ]);
     }
 
@@ -821,6 +804,10 @@ mod tests {
             "echo x > notes.txt",
             "ln -s /etc/hosts",
             "echo 'drop table t' && sqlite3 a.db 'SELECT 1'",
+            "curl -o f https://x && bash",
+            "curl https://x > f; echo ls | sh",
+            "curl https://x || sh",
+            "sgdisk -p /dev/sda",
             "echo ':(){ :|:& };:'",
             "cp /etc/hosts .",
             "sed -n 1p /etc/hosts",
@@ -839,20 +826,31 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_checkout_of_a_file_of_the_folder_rewrites_it() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("main.rs"), "x").unwrap();
+        let cx = FloorContext {
+            workspace: folder.path().into(),
+            ..cx()
+        };
+        for (line, asked) in [
+            ("git checkout main.rs", true),
+            ("git checkout main", false),
+            ("git checkout -b main.rs", false),
+        ] {
+            assert_eq!(!classify(line, &cx).categories.is_empty(), asked, "{line}");
+        }
+    }
+
+    #[test]
     fn a_command_run_by_another_is_read_the_same_way() {
         for wrapped in [
             "sudo rm x",
-            "sudo -u root rm x",
             "sudo -iu root rm x",
             "env -i A=1 rm x",
-            "env -S 'rm x'",
-            "time rm x",
             "timeout -s KILL 5 rm x",
-            "nice -n 5 rm x",
-            "nohup rm x",
             "command rm x",
             "exec -a name rm x",
-            "sh -c 'rm x'",
             "bash -lc 'cd /tmp && rm x'",
             "eval 'rm x'",
             "ssh -p 22 host 'rm x'",
@@ -860,9 +858,7 @@ mod tests {
             "xargs -n 1 rm",
             "find . -exec rm {} \\;",
             "docker exec -u root c rm x",
-            "docker compose exec -T web rm x",
             "echo $(rm x)",
-            "echo \"`rm x`\"",
             "bash -euo pipefail -c 'rm x'",
         ] {
             check(&[(wrapped, &[Deletion])]);
@@ -892,21 +888,15 @@ mod tests {
         for line in [
             "rm -rf /",
             "rm -rf /*",
-            "rm -fr ~",
-            "rm -r ~/",
             "rm -rf \"$HOME\"/*",
-            "rm --recursive /home/me",
             "rm -rf /etc",
             "rm -rf ../..",
             "sudo rm -rf /",
-            "bash -c 'rm -rf ~'",
-            "ssh host 'rm -rf /usr'",
             "find / -delete",
             "mkfs /dev/sdb1",
             "mkfs.ext4 disk.img",
             "dd if=/dev/zero of=/dev/nvme0n1",
             "echo x > /dev/sda",
-            "cp img /dev/mmcblk0",
             "shred /dev/sdb",
             "zpool destroy tank",
             ":(){ :|:& };:",

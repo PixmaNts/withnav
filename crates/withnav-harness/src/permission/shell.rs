@@ -20,6 +20,8 @@ pub struct ShellCommand {
     pub words: Vec<String>,
     pub prefix: Vec<String>,
     pub redirections: Vec<Redirection>,
+    /// The words of the commands whose output is piped into this one.
+    pub piped_in: Vec<String>,
     pub opaque: bool,
 }
 
@@ -423,6 +425,7 @@ pub fn split(line: &str) -> Vec<ShellCommand> {
             words: Vec::new(),
             prefix: Vec::new(),
             redirections: Vec::new(),
+            piped_in: Vec::new(),
             opaque: true,
         }],
     }
@@ -463,6 +466,7 @@ struct Pending {
     plain: Vec<bool>,
     redirections: Vec<Redirection>,
     children: Vec<ShellCommand>,
+    piped_in: Vec<String>,
 }
 
 impl Pending {
@@ -518,6 +522,7 @@ impl Pending {
                 rule_text,
                 words: std::mem::take(&mut self.words),
                 redirections: std::mem::take(&mut self.redirections),
+                piped_in: std::mem::take(&mut self.piped_in),
                 opaque: false,
             });
         }
@@ -587,7 +592,16 @@ impl Parser<'_> {
                 if c != '\n' && !has_command {
                     return Err(());
                 }
+                let pipe = c == '|' && !self.rest()[1..].starts_with('|');
+                let piped_in = if pipe {
+                    [&pending.piped_in[..], &pending.words[..]].concat()
+                } else {
+                    Vec::new()
+                };
                 pending.finish(self.raw(start), self.identify, &mut commands)?;
+                if pipe {
+                    pending.piped_in = piped_in;
+                }
                 self.advance()?;
                 let mut binary = c == '|';
                 if (c == '|' && matches!(self.peek(), Some('|' | '&')))

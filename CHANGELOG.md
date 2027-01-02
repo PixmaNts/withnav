@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.17.1] - 2027-01-02
+
 ### Changed
 
 - **Bosco**: by default, asks only before what is dangerous. Reading, searching, writing a file, creating a task

@@ -2734,6 +2734,8 @@ mod tests {
         }
     }
 
+    // Only a Linux host names folders: a Windows path does not survive a shell line.
+    #[cfg(unix)]
     #[test]
     fn a_shell_line_is_asked_before_changing_the_hosts_folders() {
         let mut f = fixture();
@@ -2782,6 +2784,8 @@ mod tests {
         }
     }
 
+    // Only a Linux host names folders: a Windows path does not survive a shell line.
+    #[cfg(unix)]
     #[test]
     fn a_question_after_a_cd_names_the_file_not_the_script() {
         let mut f = fixture();

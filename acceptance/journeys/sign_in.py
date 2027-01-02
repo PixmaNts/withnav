@@ -184,14 +184,17 @@ def behind_a_proxy(report, world, model):
     )
 
     bosco.pair()
-    sentence = "Note cette tâche."
-    model.replies[sentence] = Call("task_create", {"title": "Par le proxy", "category": "essai"})
+    sentence = "Relis le tableau trois fois."
+    # The third identical read in a row is confirmed by the owner, whatever the rules allow.
+    read = {"state": "todo"}
+    third = Call("tasks_read", read)
+    model.replies[sentence] = Call("tasks_read", read, then=Call("tasks_read", read, then=third))
     # `say` answers the question while the stream is open: an answer held until its end would never
     # show the question, and the turn would not end.
     asked, results = bosco.say("bosco", sentence)
     report.check(
         "through the proxy a conversation shows its question while the turn waits, then finishes",
-        asked == ["task_create"] and "task_create" in results,
+        asked == ["tasks_read"] and "tasks_read" in results,
         f"asked {asked}, results {results}",
     )
     route = "personas/bosco/conversations"

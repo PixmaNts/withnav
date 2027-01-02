@@ -36,7 +36,7 @@ describe("a tool step that keeps a text", () => {
     expect(section.textContent).toContain("path = 'notes.md'")
     expect(section.textContent).toContain("au plus 4000 octets ; un texte plus long est coupé et page.truncated vaut vrai")
     expect(section.textContent).toContain("au plus 10 octets ; un texte plus long fait échouer l’étape")
-    expect(section.textContent).toContain("reste dans le dossier de travail du persona")
+    expect(section.textContent).toContain("dans le dossier de travail du persona comme en dehors")
   })
 
   it("offers Activer and names the persona, without an empty MCP list", () => {

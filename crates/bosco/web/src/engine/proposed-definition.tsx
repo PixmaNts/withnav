@@ -114,7 +114,7 @@ export function TextCallFacts({ call }: { call: TextCall }) {
 }
 
 /** What a native tool may do in a workflow run, where nobody can answer a question. */
-export const NATIVE_LIMITS = "Un outil natif ne fait que lire et reste dans le dossier de travail du persona. Le persona doit encore l’avoir à chaque exécution. Tout ce qui vous aurait demandé votre accord est refusé."
+export const NATIVE_LIMITS = "Un outil natif ne fait que lire, dans le dossier de travail du persona comme en dehors. Le persona doit encore l’avoir à chaque exécution. Un fichier secret, et ce qu’une de vos règles refuse ou demande, n’est pas lu."
 
 /** Where a `fetch` may go when nobody can be asked, in a tool step as in an agent step. */
 export const AGENT_FETCH = "Cette étape peut lire n’importe quelle page du web, redirections comprises, sans règle par site. Une règle écrite qui refuse ou qui demande l’en empêche. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte."
@@ -148,7 +148,7 @@ function TextRequest({ reading: { proposed } }: RequestProps) {
 }
 
 /** What activating a workflow that calls MCP tools does and does not allow. */
-export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil. Un outil que son serveur déclare en lecture seule passe, sauf si une règle refuse ou demande ; un autre demande une règle écrite qui autorise l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
 
 /** What activating a workflow that calls an app does: the approval is the whole grant. */
 export const APP_LIMITS = "Activer autorise cette version à lire ou écrire dans les données de ces apps, par ces actions seulement. Rien ne part vers l’extérieur. Si une app change et que l’appel ne convient plus, l’exécution ne le fait pas et dit pourquoi."

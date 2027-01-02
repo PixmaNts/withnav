@@ -66,9 +66,9 @@ fn reach(host: &HostCore, scope: &RuleScope) -> (&'static str, Option<String>, V
     )
 }
 
-/// The action a workflow tool right is called under, when a written rule is what lets it run: an
-/// MCP tool, or the native `fetch`. The other native tools read inside the persona's folder, where
-/// no rule is needed, and are refused elsewhere whatever the rules say.
+/// The action a workflow tool right is called under, when a written rule may be what lets it run:
+/// an MCP tool, or the native `fetch`, which needs one for an address the definition does not
+/// write or that is not public. The other native tools only read, with no rule.
 fn called_action(right: &WorkflowRightItem) -> Option<String> {
     if right.kind != WorkflowRightKind::Tool {
         return None;
@@ -175,6 +175,8 @@ async fn rules(
                 .iter()
                 .filter(|other| {
                     other.id != item.id
+                        // Every kind of dangerous action is under the one action `danger`.
+                        && (item.action != "danger" || other.pattern == item.pattern)
                         && matching
                             .get(&item.action)
                             .is_some_and(|ids| ids.contains(&other.id))

@@ -65,6 +65,20 @@ What was planned goes on, and the [questions still wait](answering.md#after-a-re
 - Read the whole call before you allow it.
 - Be wary of a « Toujours autoriser » on a tool that sends.
 
+## What the question does not see
+
+Bosco recognises a [risky call](answering.md#what-you-are-asked) by the command as written, not by what it will do.
+
+- The content of a script or of a `python -c` is not read.
+- Replacing the content of a file asks nothing.
+- A variable that names a sensitive file is not recognised. In Bosco’s folders only recognised writes are stopped (redirection, `tee`, `cp`, `mv`, `rm`, `sed -i`): `sqlite3`, `awk`, a script or any other detour goes through; this guards against accidents, it does not confine. After two `cd` through one of these folders, a question may be asked for nothing. Once deletion is allowed for good, `rm -rf "$folder/"*` runs even if the variable is empty.
+- A web address can carry data out.
+- Handing work to an outside agent asks nothing.
+- `git checkout file` goes through if the file is already deleted.
+- Searching a folder for a word (`grep`) also returns the lines of a file that one of your rules refuses to read.
+- Reading through a looping link asks nothing (the read fails by itself).
+- Conversely, a text that quotes `rm` or `drop` may be taken for the action.
+
 ## What Bosco cannot do yet
 
 | Limit | Instead |

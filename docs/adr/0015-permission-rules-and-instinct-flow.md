@@ -3,7 +3,8 @@
 Date: 2026-10-13
 
 Status: Accepted — implemented. Amended 2026-11-25 (parallel metacognition review, below) and
-2026-11-26 (live consequence criterion, at the end). Supersedes [ADR 0010](0010-per-call-permission-review.md).
+2026-11-26 (live consequence criterion) and 2026-12-31 (a host that asks only before what is
+dangerous), at the end. Supersedes [ADR 0010](0010-per-call-permission-review.md).
 Amends [ADR 0008](0008-primary-agents-and-resumable-tool-authorization.md) (the role guard) and
 [ADR 0013](0013-instinct-flow-engine-crate.md) (what a flow may decide). Tracked in issue #11.
 
@@ -523,3 +524,80 @@ a written `deny`, the fixed floor and the protected check come first, as ever.
 Unreadable rules refuse such a call: a list is consent only beside the rules that could refuse it.
 Elsewhere only a written `allow` rule (or a read inside the folder) lets the call run.
 
+# Amendment (2026-12-31): a host may ask only before what is dangerous
+
+A personal assistant asked for nearly everything: without a decision model, any call no rule covered
+was a question, mostly for reads, its own folder or what had just been asked for, and "Always" was
+not offered for the shell or `fetch`. A host may therefore invert the default for a session: every
+call runs but the dangerous ones. Bosco does so for its personas' turns. `nav` and the direct steps
+of an approved list (workflow, app, display) are unchanged.
+
+## Order
+
+Steps 6 to 9 of "Decision order" are replaced; the steps before them stand.
+
+1. A written `deny` refuses, reads inside the folder included.
+2. A catastrophe is refused and nothing allows it: recursive deletion of `/`, the home or a system
+   folder, `mkfs`, a raw write to a disk, `zpool destroy`, a fork bomb.
+3. No "Always" lifts these and the decision model does not answer them: a credential, a path that
+   cannot be resolved, a written `ask`, a call repeated or maybe already made. A recognised write by the
+   shell into the host's own folders (its configuration, its persona definitions, its data, the
+   session's own folder excepted) takes the protected check as a write to WithNav's configuration does: it goes on when the decision model
+   finds that the owner explicitly asked for it, and asks otherwise.
+4. Each category of danger the call carries and no `danger <category>` rule allows yet is left:
+   deletion, disks and volumes, services and processes, containers, git history, system and
+   packages, file rights, data going out, sensitive files (`/etc`, `/boot`, `/dev`, shell startup
+   files, user systemd units), database. An MCP tool its server does not declare read-only is a
+   category of its own. None left: the call runs.
+5. With nobody there, it is refused with its reason. Otherwise the decision model, if one is set,
+   may approve it and never refuses it; else one question names all the categories left, and the
+   parallel review (amendment 2026-11-25) may allow it once while it waits.
+
+"Always" saves those categories for every persona, tasks included. An `allow` rule on a call other
+than `bash` covers it; on `bash` it covers no danger. A `skill` call, and every call when the rules
+cannot be opened, is decided as elsewhere.
+
+The shell is read by the existing command splitting, and only command positions count, including a
+command that another runs (`sudo`, `bash -c`, `ssh host '…'`, `xargs`, `find -exec`, `$(…)`). A line
+the splitting cannot read is searched for the same names in its text.
+
+Outside a conversation (amendment 2026-12-27), a host that asks for no read in a conversation also
+asks for none there: a workflow's step and a kept answer read a file inside or outside the folder
+and an MCP tool its server declares read-only with no rule. A credential and a written `ask` or
+`deny` still stop them, inside the folder too; writing outside it stays refused to a workflow. A
+public page needs no rule either when a kept answer reads again the address a conversation read, or
+when the approved definition of a step writes its site; an address a step computes outside those
+sites needs a written rule, as a workflow with nobody watching must not go where a mail told it to
+([0037](0037-workflow-native-tools-and-text.md)). An address that is not public still needs a rule
+naming its host.
+
+## Accepted limits
+
+This guards against accidents; it is not a sandbox.
+
+- The code of a script or an interpreter (`python -c`, `./script.sh`) is not read.
+- On a line that cannot be read, the search can be wrong: `for x in a; do echo rm; done` asks for a
+  deletion, and a heredoc quoting `mkfs` is refused.
+- Replacing the content of a file outside the folder asks nothing.
+- A variable that names a sensitive file (`> "$target"`) is not recognised.
+- `rm -rf "$dir/"*` with an empty variable reaches `/` without being seen as a catastrophe: once
+  deletion is "Always", it runs.
+- `agent_delegate` runs without a question, even to an outside agent in bypass mode: the shell
+  already runs code that is not read. A written `ask` rule remains possible.
+- A `fetch` can carry data out in its address; there is no URL filter. A written `deny` remains
+  possible.
+- `SELECT 'drop'` is taken for a destructive statement.
+- `git checkout <file>` is recognised only when the file is there (in the folder, or with
+  `git -C`): a tracked file already deleted is restored without a question, as is
+  `cd repo && git checkout <file>`.
+- "Always" on an MCP tool is the global rule of that tool, so it also covers a direct workflow step
+  that calls it.
+- A `grep` run on a folder returns the content of a file there that a written rule denies: the rule
+  is matched against the path the call names.
+- Reading through a link that loops, or in a folder that cannot be opened, asks nothing and fails by
+  itself; writing there asks.
+- In the host's folders only recognised writes are stopped (redirection, `tee`, `cp`, `mv`, `rm`,
+  `sed -i`…, a plain `cd` followed, `~`, `$HOME` and `$PWD` read): `sqlite3`, a write inside `awk`, a
+  script given the path or any other detour changes them unseen. This is a guard against accidents,
+  not a sandbox. After two `cd` through such a folder a line is judged from both, and may ask for
+  nothing.

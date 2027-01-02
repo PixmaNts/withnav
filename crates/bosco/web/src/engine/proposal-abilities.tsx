@@ -48,11 +48,11 @@ function abilities(reading: Reading): Ability[] {
     const { id, tool, task, ask, seen } = step
     if (tool?.native) {
       if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, sur les seuls sites écrits dans sa définition.")
-      else add("files", BookOpenIcon, `Lit des fichiers du dossier de travail de ${persona}.`)
+      else add("files", BookOpenIcon, `Lit des fichiers au nom de ${persona}, dans son dossier de travail ou en dehors.`)
     } else if (tool && appInServer(String(tool.server))) {
       const writes = tool.access !== "read"
       add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>{writes ? "Écrit dans" : "Lit dans"} l’app <B>{appInServer(String(tool.server))}</B> (action <B>{tool.name}</B>).</>)
-    } else if (tool) add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>Appelle l’outil <B>{tool.name}</B> du serveur <B>{tool.server}</B>, au nom de {persona}, si une règle écrite l’autorise.</>)
+    } else if (tool) add(`mcp:${tool.server}/${tool.name}`, PlugIcon, <>Appelle l’outil <B>{tool.name}</B> du serveur <B>{tool.server}</B>, au nom de {persona}. S’il ne fait pas que lire, une règle écrite doit l’autoriser.</>)
     const agent = asks.get(id)
     if (agent) {
       const outside = agent.tools.filter((tool) => agentToolActsOutside(tool) && !change.reading_tools?.includes(tool))

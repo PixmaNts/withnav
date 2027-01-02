@@ -15,6 +15,7 @@ use withnav_harness::session::SessionId;
 use super::CHUNK;
 use super::question::{Question, Written, call_question, units};
 use crate::agent_asks::{Untold, part};
+use crate::grants::{danger_words, reason_words};
 use crate::host::PermissionAsk;
 use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
@@ -278,33 +279,19 @@ fn tool_words(tool: &str) -> String {
         .unwrap_or_else(|| format!("utiliser {}", display::tool_name(tool)))
 }
 
-/// The harness's reason as the page's question says it (`permissionReasonFr` in `chat-words.ts`).
-fn reason_words(reason: &str) -> String {
-    if reason == "no permission rule covers this call" {
-        return "Aucune règle ne dit si cet appel est permis : à vous de décider.".to_owned();
-    }
-    if reason.starts_with("the file was changed after this was asked") {
-        return "Le fichier a été modifié depuis la demande : autoriser maintenant remplacera son \
-                contenu."
-            .to_owned();
-    }
-    let again = reason
-        .strip_suffix(" times in a row with the same arguments")
-        .and_then(|rest| rest.split_once(" was called "));
-    match again {
-        Some((tool, times)) => format!(
-            "« {tool} » est appelé pour la {times}e fois de suite avec les mêmes paramètres : la \
-             réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » \
-             l’arrête, avec ceux prévus juste après lui."
-        ),
-        None => reason.to_owned(),
-    }
-}
-
 /// What « Toujours » would allow, in one short sentence, from the harness's label: `None` when
 /// that does not say it whole, and then it is not offered here.
 fn reach(label: &str, tool: &str, persona: &str, folder: &str) -> Option<String> {
     let (scope, rule) = label.strip_prefix("Always (")?.split_once("): ")?;
+    if let Some(categories) = rule.strip_prefix("danger ") {
+        let categories: Vec<String> = categories.split("; danger ").map(danger_words).collect();
+        let categories = categories.join(", ");
+        let said = format!(
+            "« Toujours » autorisera sans redemander toute action de ce genre ({categories}), pour \
+             tous les personas, tâches comprises."
+        );
+        return (units(&said) <= 400).then_some(said);
+    }
     let resource = rule.strip_prefix(tool)?.strip_prefix(' ')?;
     let calls = match resource {
         "*" => "tous les appels à cet outil".to_owned(),
@@ -315,6 +302,9 @@ fn reach(label: &str, tool: &str, persona: &str, folder: &str) -> Option<String>
         _ => return None,
     };
     let whom = match scope {
+        "global" if tool.starts_with("mcp__") => {
+            "pour tous les personas, dans tous les dossiers, tâches et workflows compris".to_owned()
+        }
         "global" => "pour tous les personas, dans tous les dossiers".to_owned(),
         "project" => format!("pour tous les personas qui travaillent dans le dossier {folder}"),
         "agent" => format!("pour le persona {persona}, dans tous les dossiers"),

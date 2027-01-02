@@ -50,7 +50,7 @@ One word, one meaning.
 |---|---|---|
 | **Proposal** | What Bosco prepared and that does not exist before your agreement. It does not expire | A workflow to activate |
 | **Right** | What a persona or a workflow may use | Read a web page |
-| **Rule** | Your « always » or « never » answer for a kind of call | Always read the weather |
+| **Rule** | Your « always » or « never » answer for a kind of action | Always allow deletion |
 
 ## Extending
 

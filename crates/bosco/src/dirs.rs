@@ -263,7 +263,7 @@ impl BoscoDirs {
     /// Why `root` cannot be a persona's working folder, if it cannot: it is equal to, inside or
     /// containing the configuration, data or definitions folder, one of `withnav`'s directories
     /// or one of `others` (the other personas' roots), or it lies, as written or resolved,
-    /// under a folder holding a `.git` entry, where the harness's discovery would climb into
+    /// below a folder holding a `.git` entry, where the harness's discovery would climb into
     /// the checkout's own files. Compared as written and resolved. A `.git` entry counts only in
     /// folders inside `boundary`, when given: a test's temporary folder may itself lie in a
     /// checkout it does not control.
@@ -304,10 +304,12 @@ impl BoscoDirs {
             }
         }
         // Sessions run in the root as written and the harness's discovery climbs that path, so
-        // both the written and the resolved ancestors are searched.
+        // both the written and the resolved ancestors are searched. Not the root itself: the
+        // climb stops at its own `.git`, and a `git init` there must not stop Bosco.
         for path in [root, resolved.as_path()] {
             if let Some(checkout) = path
                 .ancestors()
+                .skip(1)
                 .take_while(|dir| boundary.is_none_or(|b| dir.starts_with(b)))
                 .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
             {
@@ -724,6 +726,9 @@ mod tests {
         assert_eq!(refusal(base.join("roots/bosco")), None);
         assert_eq!(refusal(dirs.persona_roots.join("ops")), None);
         assert_eq!(refusal(base.join("notes/budget")), None);
+        // Discovery stops at a `.git` of the root itself, so it reads nothing above it.
+        std::fs::create_dir_all(base.join("roots/bosco/.git")).unwrap();
+        assert_eq!(refusal(base.join("roots/bosco")), None);
         for (root, said) in [
             (dirs.config_dir.join("notes"), "configuration"),
             (dirs.data_dir.clone(), "data"),

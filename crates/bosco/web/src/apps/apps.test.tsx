@@ -43,7 +43,7 @@ beforeEach(() => {
     return reply(answer.status ?? 200, answer.body)
   })
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); forgetApps(); location.hash = "" })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); forgetApps(); location.hash = "" })
 
 // A dialog and a sheet are top-layer popovers, which jsdom does not show: what is in one is found among the hidden.
 const popup = (part: string) => waitFor(() => { const found = document.querySelector<HTMLElement>(part); if (!found) throw new Error(`no ${part}`); return within(found) })
@@ -227,6 +227,9 @@ describe("the trigger of an app", () => {
   const list = (trigger: object) => () => ({ body: { items: [{ ...BUDGET, triggers: [{ ...TRIGGER, ...trigger }] }] } })
 
   it("says when it runs, what went wrong, and lets him start it or pause it", async () => {
+    // On the day of one of the trigger's dates the page writes the hour alone: fix today.
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-06-01T12:00:00+02:00"))
     answers["/api/v1/apps"] = list({})
     answers["/api/v1/apps/budget/trigger"] = () => ({ status: 204 })
     await open()

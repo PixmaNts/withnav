@@ -27,6 +27,32 @@ Bosco asks you something in four ways. This page says where to see it, what each
 - **« Ignorer »** (ignore) means « not now »: neither yes nor no. Bosco knows he has no answer and may ask again.
 - A message written in the conversation answers its question. On Telegram, that is how you answer.
 
+## What you are asked
+
+**Everything goes through, except what is recognised as risky.** Reading, searching the web, writing a file, creating a task or a reminder: no question. A command, a tool or a write is stopped when it falls in one of these categories:
+
+| Category (as the page names it) | Examples |
+|---|---|
+| « suppression » (deletion) | `rm`, `find -delete` |
+| « disques et volumes » (disks and volumes) | `wipefs`, `zpool offline`, `zfs destroy` |
+| « services et processus » (services and processes, stopping and restarting the machine included) | restarting a service, `kill`, `reboot`, `shutdown` |
+| « conteneurs » (containers) | `docker rm`, `docker stop` |
+| « historique git » (git history) | `git push --force`, `git reset --hard` |
+| « système et paquets » (system and packages) | `nixos-rebuild switch`, uninstalling |
+| « droits des fichiers » (file rights) | `chmod -R`, `chown -R` |
+| « envoi de données » (sending data) | `curl -d`, `scp` to another machine |
+| « fichiers sensibles » (sensitive files) | writing in `/etc`, `~/.bashrc` |
+| « base de données » (database) | `DROP`, `DELETE` without `WHERE` |
+
+A tool of an MCP server that its server does not declare read-only is stopped too.
+
+- **« Toujours autoriser : suppression »** holds for **every** deletion, by every persona, in conversations and tasks.
+- **« Toujours autoriser »** on a tool of an MCP server holds for every call of it, everywhere: every persona, conversations, tasks, and the workflow steps that call it, which no longer fail for lack of a rule.
+- A command that writes into Bosco’s folders (settings, persona definitions, data) asks you, with no « Toujours », unless the « Décision » model finds you had asked for it; reading them asks nothing.
+- A command that names a secret file (key, `.env`), or one that an « ask » rule of yours targets, asks you every time, with no « Toujours ».
+- A few actions are refused whatever you answered: erasing `/`, your home folder or a system folder recursively, formatting a disk.
+- This guards against accidents, it **does not confine**: see [the limits](troubleshooting.md#what-the-question-does-not-see).
+
 ## Answer a permission
 
 Read what the persona wants to do, then choose.
@@ -34,14 +60,13 @@ Read what the persona wants to do, then choose.
 | Button | Effect |
 |---|---|
 | **« Une fois »** (once) | This call goes. Next time, Bosco asks again. |
-| **« Toujours autoriser »** (always allow) | It goes, and Bosco saves a **rule**: he will not ask again for this case. The button says which. It is not always offered. |
+| **« Toujours autoriser »** (always allow) | It goes, and Bosco saves a **rule**: he will not ask again for this kind of action. The button says which. It is not always offered. |
 | **« Refuser »** (refuse) | Nothing goes. You can write why; the persona looks for another way. |
 | « Ignorer » | Nothing goes, without it being a refusal. |
 
 - Writing « oui » allows nothing. A message sent while a permission waits sets it aside: the call does not go.
 - To take back an « always »: [remove a right](personas.md#remove-a-right-you-gave).
-- Bosco asks nothing for what stays with him: reading your tasks, showing an answer, asking a question, preparing a proposal.
-- If you set a model for **« Décision »** (decision) or **« Réflexion d’arrière-plan »** (background thinking) (« Administration », « Rôles »), Bosco may decide in your place. **« Me laisser décider »** (let me decide) gives the hand back to you.
+- If you set a model for **« Décision »** (decision) (« Administration », « Rôles »), it may approve in your place a risky call your message asks for. It never refuses by itself. If it does not approve, a model set for **« Réflexion d’arrière-plan »** (background thinking) may still approve the call once while the question waits: **« Me laisser décider »** (let me decide) gives the hand back to you.
 
 On Telegram, the buttons are **« Autoriser une fois »** (allow once), **« Toujours »** (always) and « Refuser ». A call too long for one message, or one that holds hidden characters, can only be refused from there: allow it in the page.
 

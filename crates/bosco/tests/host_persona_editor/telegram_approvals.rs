@@ -138,7 +138,7 @@ fn marker(host: &Host, name: &str) -> std::path::PathBuf {
 }
 
 fn touch(path: &std::path::Path) -> String {
-    bash(&format!("touch {}", path.display()))
+    bash(&format!("truncate -s0 {}", path.display()))
 }
 
 /// The owner answers the waiting request of the place's conversation on the page.
@@ -186,14 +186,19 @@ async fn the_question_says_the_whole_call_and_one_press_runs_it_once() {
     assert_eq!(
         asked.text(),
         format!(
-            "Le persona Budget demande à exécuter une commande.\nCommande :\ntouch {}\n\
+            "Le persona Budget demande à exécuter une commande.\nCommande :\ntruncate -s0 {}\n\
              Dossier : {}\n\
-             Aucune règle ne dit si cet appel est permis : à vous de décider.",
+             Action à risque : suppression.\n\
+             « Toujours » autorisera sans redemander toute action de ce genre (suppression), pour \
+             tous les personas, tâches comprises.",
             ran.display(),
             folder(&host).display()
         )
     );
-    assert_eq!(asked.buttons(), ["Autoriser une fois", "Refuser"]);
+    assert_eq!(
+        asked.buttons(),
+        ["Autoriser une fois", "Toujours", "Refuser"]
+    );
     assert_eq!(asked.body["message_thread_id"], json!(BUDGET));
     for choice in ["o", "a", "r"] {
         assert!(asked.data(choice).len() <= 64);
@@ -579,13 +584,13 @@ async fn a_call_that_cannot_be_read_as_it_is_can_only_be_refused() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
-    let long = format!("touch {} # {}", ran.display(), "x".repeat(5000));
+    let long = format!("truncate -s0 {} # {}", ran.display(), "x".repeat(5000));
     // Held whole by the harness (4 KiB), and still more than a message holds.
-    let mut longer_than_the_question = format!("touch {} # ", ran.display());
+    let mut longer_than_the_question = format!("truncate -s0 {} # ", ran.display());
     longer_than_the_question.push_str(&"y".repeat(4000 - longer_than_the_question.len()));
-    let hidden = format!("touch {} # \u{202e}fdp.exe", ran.display());
-    let invisible = format!("touch {} # a\u{2060}b", ran.display());
-    let odd_space = format!("touch {}\u{a0}x", ran.display());
+    let hidden = format!("truncate -s0 {} # \u{202e}fdp.exe", ran.display());
+    let invisible = format!("truncate -s0 {} # a\u{2060}b", ran.display());
+    let odd_space = format!("truncate -s0 {}\u{a0}x", ran.display());
     for (id, (command, why)) in [
         (long, "ne tient pas en entier"),
         (longer_than_the_question, "ne tient pas en entier"),
@@ -614,35 +619,25 @@ async fn a_call_that_cannot_be_read_as_it_is_can_only_be_refused() {
 async fn always_is_offered_and_taken_only_where_the_page_offers_it() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
-    let ran = marker(&host, "ran");
-    say(&bot, &channel, budget(10, &touch(&ran))).await;
+    // A secret file named by a command is asked each time.
+    say(&bot, &channel, budget(10, &bash("rm -f .env"))).await;
     assert_eq!(
         question(&bot).await.buttons(),
         ["Autoriser une fois", "Refuser"]
     );
     say(&bot, &channel, budget(12, "/new")).await;
 
-    let write = r#"call write {"path": "notes.md", "content": "un\ndeux"}"#;
-    say(&bot, &channel, budget(13, write)).await;
+    let ran = marker(&host, "ran");
+    say(&bot, &channel, budget(13, &touch(&ran))).await;
     let asked = question(&bot).await;
     assert_eq!(
         asked.buttons(),
         ["Autoriser une fois", "Toujours", "Refuser"]
     );
-    for part in [
-        "demande à écrire un fichier.",
-        "Chemin : notes.md",
-        "Contenu :\nun\ndeux",
-        "« Toujours » autorisera sans redemander cet outil sur le seul fichier /",
-        "pour le persona Budget seulement, dans le dossier /",
-    ] {
-        assert!(asked.text().contains(part), "{part}: {}", asked.text());
-    }
     say(&bot, &channel, asked.press(14, "a")).await;
-    let found = host.personas.roster().persona("budget").cloned().unwrap();
-    assert!(host.personas.workspace(&found).join("notes.md").exists());
+    assert!(ran.exists());
     say(&bot, &channel, budget(15, "/new")).await;
-    say(&bot, &channel, budget(16, write)).await;
+    say(&bot, &channel, budget(16, &touch(&ran))).await;
     assert_eq!(questions(&bot).await.len(), 2, "the rule was saved");
 }
 
@@ -746,7 +741,13 @@ async fn a_further_request_gets_a_new_question_and_the_old_one_is_spent() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
-    model_runs(&host, "Deux fois", &format!("touch {}", ran.display()), 2).await;
+    model_runs(
+        &host,
+        "Deux fois",
+        &format!("truncate -s0 {}", ran.display()),
+        2,
+    )
+    .await;
     say(&bot, &channel, budget(10, "Deux fois")).await;
     let first = question(&bot).await;
     say(&bot, &channel, first.press(11, "r")).await;
@@ -800,7 +801,7 @@ async fn a_stored_secret_is_hidden_on_the_question() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     keeps_a_secret(&bot, &host, &channel).await;
-    model_runs(&host, "Avec la cle", &format!("echo {SECRET}"), 1).await;
+    model_runs(&host, "Avec la cle", &format!("rm -f {SECRET}"), 1).await;
     say(&bot, &channel, budget(11, "Avec la cle")).await;
     let asked = question(&bot).await;
     assert!(!asked.text().contains(SECRET), "{}", asked.text());
@@ -818,6 +819,7 @@ async fn a_secret_in_the_file_reached_leaves_no_approval_either() {
     let outside = folder(&host).parent().unwrap().join(SECRET);
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, folder(&host).join("lien")).unwrap();
+    host.written_rule("write", withnav_harness::permission::rules::Effect::Ask);
     let call = r#"call write {"path": "lien/note.md", "content": "un"}"#;
     say(&bot, &channel, budget(11, call)).await;
     let asked = question(&bot).await;
@@ -828,7 +830,7 @@ async fn a_secret_in_the_file_reached_leaves_no_approval_either() {
 
 /// A command that writes one more line in `path` each time it runs.
 fn count(path: &std::path::Path) -> String {
-    bash(&format!("echo x >> {}", path.display()))
+    bash(&format!("echo x >> {} && rm -f nothing", path.display()))
 }
 
 fn runs(path: &std::path::Path) -> usize {
@@ -910,7 +912,7 @@ async fn a_question_does_not_answer_once_its_place_left_the_settings() {
 async fn a_command_is_shown_to_the_letter_with_its_folder() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
-    let command = "cat <<'FIN'\n  deux  espaces\n\tune tabulation\nFIN";
+    let command = "cat <<'FIN'\n  deux  espaces\n\tune tabulation\nFIN\nrm -f rien";
     model_runs(&host, "Plusieurs lignes", command, 1).await;
     say(&bot, &channel, budget(10, "Plusieurs lignes")).await;
     let asked = question(&bot).await;
@@ -921,7 +923,9 @@ async fn a_command_is_shown_to_the_letter_with_its_folder() {
         asked.text(),
         format!(
             "Le persona Budget demande à exécuter une commande.\nCommande :\n{command}\n\
-             Dossier : {}\nAucune règle ne dit si cet appel est permis : à vous de décider.",
+             Dossier : {}\nAction à risque : suppression.\n\
+             « Toujours » autorisera sans redemander toute action de ce genre (suppression), pour \
+             tous les personas, tâches comprises.",
             folder.display()
         )
     );
@@ -958,7 +962,7 @@ async fn the_arguments_of_a_tool_keep_their_types() {
     assert!(
         asked.text().contains(
             "« Toujours » autorisera sans redemander tous les appels à cet outil, pour tous \
-             les personas, dans tous les dossiers."
+             les personas, dans tous les dossiers, tâches et workflows compris."
         ),
         "{}",
         asked.text()
@@ -969,27 +973,30 @@ async fn the_arguments_of_a_tool_keep_their_types() {
 async fn a_file_call_says_the_file_it_reaches_and_that_it_leaves_the_folder() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
-    let call = r#"call write {"path": "../dehors.md", "content": "un"}"#;
+    // A system file: asked for, never answered here.
+    let call = r#"call write {"path": "../../../../../../../etc/dehors.md", "content": "un"}"#;
     say(&bot, &channel, budget(10, call)).await;
     let asked = question(&bot).await;
     let found = host.personas.roster().persona("budget").cloned().unwrap();
-    let folder = host.personas.workspace(&found).canonicalize().unwrap();
-    let target = folder.parent().unwrap().join("dehors.md");
+    assert!(host.personas.workspace(&found).is_dir());
+    let target = std::path::Path::new("/etc/dehors.md");
     for part in [
         format!("Fichier visé : {}", target.display()),
         "⚠️ Hors du dossier du persona.".to_owned(),
     ] {
         assert!(asked.text().contains(&part), "{part}: {}", asked.text());
     }
-    assert_eq!(asked.buttons(), ["Autoriser une fois", "Refuser"]);
+    assert_eq!(
+        asked.buttons(),
+        ["Autoriser une fois", "Toujours", "Refuser"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rule_that_was_not_saved_is_not_said_saved() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
-    let write = r#"call write {"path": "notes.md", "content": "un"}"#;
-    say(&bot, &channel, budget(10, write)).await;
+    say(&bot, &channel, budget(10, &touch(&marker(&host, "ran")))).await;
     let asked = question(&bot).await;
     rusqlite::Connection::open(host.dirs.data_dir.join("withnav.db"))
         .unwrap()
@@ -1007,8 +1014,7 @@ async fn a_rule_that_was_not_saved_is_not_said_saved() {
         ),
         "{said}"
     );
-    let found = host.personas.roster().persona("budget").cloned().unwrap();
-    assert!(host.personas.workspace(&found).join("notes.md").exists());
+    assert!(marker(&host, "ran").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -618,7 +618,7 @@ async fn who_reads_names_the_ticked_agent() {
     host.personas.close().await;
 }
 
-// Given no rule of the owner's about agent_delegate and no « Décision » model
+// Given the owner's rule asking for agent_delegate
 // When Bosco calls it
 // Then the question is asked and nothing starts before the owner answers
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -633,6 +633,7 @@ async fn nothing_starts_before_the_question_is_answered() {
         StatusCode::OK
     );
     let host = host.restart(&[Persona::Bosco]).await;
+    host.ask_first("agent_delegate");
     let id = host.create_for("bosco").await;
     assert_eq!(host.say(&id, "Fais ranger").await.status(), StatusCode::OK);
     let frames = host

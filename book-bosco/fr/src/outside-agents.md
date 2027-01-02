@@ -83,7 +83,7 @@ Bosco le voit dans les conversations ouvertes ensuite, pas dans celles déjà ou
 
 ### Confier un travail et le suivre
 
-Demandez-le dans une conversation avec Bosco. Une autorisation peut vous demander votre accord avant que le travail parte, selon vos règles et le modèle « Décision ». L’agent reçoit le but écrit par Bosco et vos mots de ce message, rien d’autre de Bosco.
+Demandez-le dans une conversation avec Bosco. **Le travail part sans vous demander**, sauf si une de vos règles « demander » le vise, y compris vers un agent en mode « Bypass ». L’agent reçoit le but écrit par Bosco et vos mots de ce message, rien d’autre de Bosco.
 
 Le travail est une tâche dans « Travail » et continue en arrière-plan. La tâche montre ensuite la réponse de l’agent, les outils qu’il a utilisés, son mode et sa version. Cette réponse est un texte venu de l’extérieur : relisez avant de vous y fier.
 

@@ -154,8 +154,7 @@ pub const EXCLUDED_TOOLS: [&str; 6] = [
 
 /// The tools that reach past the persona's files: a general shell and direct network access.
 /// A persona holds one only when its definition names it ([`crate::grants`] says in which turns);
-/// every call goes through the permission flow, and one that would ask is refused when nobody is
-/// there.
+/// a dangerous call is asked, and refused when nobody is there.
 pub const OUTSIDE_TOOLS: [&str; 2] = ["bash", "fetch"];
 
 /// A group of native tools, as the owner grants them: whole, or a selection by exact name.

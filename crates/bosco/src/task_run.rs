@@ -4,11 +4,10 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bosco_core::api::web::{Provenance, TaskDetail};
+use bosco_core::api::web::TaskDetail;
 use bosco_engine::{DelegationEnd, Engine, EngineError, NewTask};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use withnav_harness::agent::host::SuppliedRequest;
 use withnav_harness::permission::decisions;
 use withnav_harness::session::SessionId;
 
@@ -16,7 +15,7 @@ use crate::grants::Confinement;
 use crate::host::HostError;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
-use crate::task_turns::{Opening, TaskTurn};
+use crate::task_turns::TaskTurn;
 use crate::tools::{Failure, Refusal};
 
 /// How long a task turn may run before it is stopped and its task failed.
@@ -83,13 +82,8 @@ pub(crate) struct Turn {
 }
 
 /// Opens a new conversation of `target` in its own service, as a conversation the owner starts
-/// (its root, model, definition), and registers it as a task turn before its first prompt, with
-/// what it is opened with.
-async fn open_turn(
-    host: &HostCore,
-    target: &Persona,
-    opening: Opening,
-) -> Result<Turn, OpenTaskError> {
+/// (its root, model, definition), and registers it as a task turn before its first prompt.
+async fn open_turn(host: &HostCore, target: &Persona) -> Result<Turn, OpenTaskError> {
     let (Some(service), Some(root), Some(served)) =
         (host.service(target), host.root(target), host.served(target))
     else {
@@ -102,7 +96,7 @@ async fn open_turn(
         .create_session_as(&root, host.model.as_deref(), false, Some(target.id()))
         .await
         .map_err(|error| OpenTaskError::Failed(format!("{}: {error}", target.id())))?;
-    let task = served.tasks.open(&id.to_string(), opening);
+    let task = served.tasks.open(&id.to_string());
     Ok(Turn {
         service,
         id,
@@ -162,7 +156,6 @@ pub(crate) enum OpenTaskError {
 pub(crate) async fn open_task_turn(
     host: &Arc<HostCore>,
     target: &Persona,
-    opening: Opening,
     cancel: &CancellationToken,
 ) -> Result<Turn, OpenTaskError> {
     if cancel.is_cancelled() {
@@ -170,8 +163,7 @@ pub(crate) async fn open_task_turn(
     }
     let opening_host = host.clone();
     let opening_target = target.clone();
-    let mut pending =
-        tokio::spawn(async move { open_turn(&opening_host, &opening_target, opening).await });
+    let mut pending = tokio::spawn(async move { open_turn(&opening_host, &opening_target).await });
     match tokio::time::timeout(LEASE_MARGIN, &mut pending).await {
         Ok(Ok(Ok(turn))) => Ok(turn),
         Ok(Ok(Err(error))) => Err(error),
@@ -263,15 +255,10 @@ pub(crate) enum Job {
     Scheduled {
         claim: Claim,
         scheduled_task: String,
-        title: String,
         goal: String,
     },
     /// A delegation: its task is created under the conversation once it is open.
-    Delegated {
-        caller: SessionId,
-        goal: String,
-        title: Option<String>,
-    },
+    Delegated { goal: String, title: Option<String> },
 }
 
 /// What a launched task turn came to.
@@ -290,36 +277,21 @@ enum ClaimSource {
 }
 
 struct Prepared {
-    opening: Opening,
     source: &'static str,
     prompt: String,
     evidence: Vec<String>,
     task: ClaimSource,
 }
 
-async fn prepare(host: &HostCore, target: &Persona, job: Job) -> Prepared {
+fn prepare(target: &Persona, job: Job) -> Prepared {
     match job {
         Job::Started { claim, task, start } => {
             let source = match start {
                 TaskStart::Owner => "task:owner",
                 TaskStart::Board => "task:auto",
             };
-            // What he wrote, or read before starting it himself, is his request. What a persona
-            // wrote and the board started is context only, and a workflow's fields, which may
-            // carry text from outside, never are a request.
-            let written = matches!(
-                task.item.provenance,
-                Provenance::Owner | Provenance::Persona
-            ) && task.item.creator.kind != "workflow";
-            let request = (written
-                && (task.item.creator.kind == "owner" || start == TaskStart::Owner))
-                .then(|| SuppliedRequest {
-                    captain: format!("{}\n{}", task.item.title, task.item.description),
-                    wording: None,
-                });
             let prompt = task_instruction(&task, start);
             Prepared {
-                opening: Opening { request },
                 source,
                 prompt,
                 evidence: Vec::new(),
@@ -329,33 +301,14 @@ async fn prepare(host: &HostCore, target: &Persona, job: Job) -> Prepared {
         Job::Scheduled {
             claim,
             scheduled_task,
-            title,
             goal,
         } => Prepared {
-            // Only the owner schedules a persona's turn (his form, or a proposal he accepted), so
-            // the title and goal he validated then are his request.
-            opening: Opening {
-                request: Some(SuppliedRequest {
-                    captain: format!("{title}\n{goal}"),
-                    wording: None,
-                }),
-            },
             source: SOURCE_SCHEDULE,
             prompt: format!("{SCHEDULE_BRIEF}{goal}"),
             evidence: vec![format!("scheduled_task:{scheduled_task}")],
             task: ClaimSource::Claimed(claim),
         },
-        Job::Delegated {
-            caller,
-            goal,
-            title,
-        } => {
-            let request = crate::delegation::owner_words(host, caller)
-                .await
-                .map(|captain| SuppliedRequest {
-                    captain,
-                    wording: Some(goal.clone()),
-                });
+        Job::Delegated { goal, title } => {
             let title = match title.as_deref().map(str::trim) {
                 Some(title) if !title.is_empty() => title.to_owned(),
                 _ => goal
@@ -375,7 +328,6 @@ async fn prepare(host: &HostCore, target: &Persona, job: Job) -> Prepared {
                 result_request: false,
             };
             Prepared {
-                opening: Opening { request },
                 source: SOURCE_DELEGATION,
                 prompt: format!("{DELEGATION_BRIEF}{goal}"),
                 evidence: Vec::new(),
@@ -400,13 +352,12 @@ pub(crate) async fn launch(
         Mode::Unattended
     };
     let Prepared {
-        opening,
         source,
         prompt,
         evidence,
         task,
-    } = prepare(host, target, job).await;
-    let turn = match open_task_turn(host, target, opening, cancel).await {
+    } = prepare(target, job);
+    let turn = match open_task_turn(host, target, cancel).await {
         Ok(turn) => turn,
         Err(error) => {
             let ClaimSource::Claimed(claim) = &task else {

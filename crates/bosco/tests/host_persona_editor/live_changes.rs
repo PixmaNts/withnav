@@ -469,8 +469,11 @@ async fn a_conversation_setting_reaches_the_open_conversation() {
             Duration::from_secs(5),
         );
     let id = host.create("budget").await;
-    let note = host.personas.workspace(Persona::Budget).join("note.md");
-    let write = format!("call write {}", json!({"path": note, "content": "one"}));
+    // A system file, so that the call is asked.
+    let write = format!(
+        "call write {}",
+        json!({"path": "/etc/hosts/note.md", "content": "one"})
+    );
     host.turn_all("budget", &id, &write).await;
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
 

@@ -1,8 +1,7 @@
 //! What an answer may give a display, and what can be read again without the owner. Both take the
 //! closed list of Bosco's own reads and the outside tools whose server declares them read-only;
-//! anything else may act: a workflow that would run again, a message that would leave twice. To be
-//! made again alone, an outside or file read also needs a written rule of the owner, as any call
-//! nobody attends.
+//! anything else may act: a workflow that would run again, a message that would leave twice. A
+//! written rule that asks or denies stops a read made again alone; nothing else needs a rule.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -219,7 +218,7 @@ async fn outside(
             granted,
             arguments,
             &cancel,
-            Consent::Written,
+            Consent::Read,
         ),
     )
     .await;
@@ -246,6 +245,11 @@ async fn outside(
 }
 
 fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
+    // The address is the one a conversation already read: reading it again needs no rule.
+    let site = call.args["url"]
+        .as_str()
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .map(|url| url.origin().ascii_serialization());
     ToolRequest {
         step: None,
         persona: persona.id().to_owned(),
@@ -254,7 +258,7 @@ fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
         arguments: call.args.as_object().cloned().unwrap_or_default(),
         only_reads: true,
         requester: REQUESTER.to_owned(),
-        sites: Default::default(),
+        sites: site.into_iter().collect(),
         timeout: TIMEOUT,
     }
 }
@@ -288,7 +292,7 @@ fn refused(tool: &str, failure: &ToolFailure) -> String {
             format!("{} a refusé la demande.", named(tool))
         }
         ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => format!(
-            "{} demande votre accord à chaque fois : autorisez-le « toujours » pour que Bosco puisse le relire seul.",
+            "Bosco ne peut pas relire {} sans vous : une de vos règles le demande ou le refuse, ou il vise un fichier secret ou une adresse de votre réseau.",
             named(tool)
         ),
     }

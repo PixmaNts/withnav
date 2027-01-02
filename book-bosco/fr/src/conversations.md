@@ -55,7 +55,7 @@ Un « Avertissement du modèle » n’est pas un avertissement de Bosco : il 
 
 3. Donnez un nom, choisissez « Aujourd’hui » ou une page à elle, puis cliquez sur « Garder ».
 
-- Une façon fermée dit pourquoi. Souvent, la lecture demande votre accord : autorisez-la avec « Toujours autoriser ».
+- Une façon fermée dit pourquoi. Une page web, un fichier ou un outil MCP déclaré en lecture seule se relit sans règle. Un fichier secret, ce qu’une de vos règles refuse ou demande, et une adresse de votre réseau ne se relisent pas.
 - « Lue le » est la date des chiffres. Si une relecture échoue, l’ancienne réponse reste, avec la raison.
 - « Renommer », « Donner une page » et « Retirer » sont sous chaque réponse gardée.
 

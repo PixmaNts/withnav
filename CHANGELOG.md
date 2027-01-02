@@ -6,6 +6,34 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.17.1] - 2027-01-02
+
+### Changed
+
+- **Bosco**: by default, asks only before what is dangerous. Reading, searching, writing a file, creating a task
+  or a reminder go through, in conversations and in tasks. A deletion, a service restarted, a forced
+  git push, data sent out and the other categories ask one question, and « Toujours autoriser » lets
+  the whole category through for every persona; Administration › Droits lists and removes it. In a
+  task, what would be asked is refused and the task says what and why. A few catastrophes, such as
+  erasing `/` or formatting a disk, are never run. A written deny still wins. `nav` changes in one point: `dd` of a secret file asks there too.
+- **Bosco**: two kinds of question. A confirmation comes back every time, with no « Toujours
+  autoriser » and no model to answer it: a command naming a secret, a file that cannot be checked,
+  a written « ask » rule, a call repeated or maybe already made. A danger may be approved by the
+  decision model, when one is set and your message asks for the action.
+- **Bosco**: the question, on the page and on Telegram, says in French what is at risk and what
+  « Toujours » would allow, with or without a decision model.
+- **Bosco**: a command that writes into its own folders (settings, persona definitions, data) is
+  asked, unless the decision model finds you asked for it, and refused to a task; reading them asks
+  nothing.
+- **Bosco**: a task's result names the file it was refused to write, and no longer offers to run by
+  hand what is never run.
+- **Bosco**: work handed to an outside agent starts without a question unless a rule asks for it.
+- **Bosco**: a workflow's step and a kept answer read without an « allow » rule, as a conversation
+  does: a file in or outside the persona's folder, a tool its server declares read-only, the public
+  sites written in the workflow and, for a kept answer, the page it was drawn from. Credentials and
+  written « ask » or « deny » rules still stop them. An address a step computes from data, and one of
+  your network, still need a rule.
+
 ## [0.17.0] - 2026-12-31
 
 ### Changed

@@ -9,15 +9,17 @@
 //! A tool is described only when the persona's service admits exactly one tool of that name on
 //! that server, under an unambiguous wire name, and the persona is granted it now: that exact
 //! (server, tool) pair or its whole server in the definition in effect, and its wire name by
-//! the grants the service's gate reads. The call itself checks everything again, live, and runs
-//! only on a written `allow` rule. Whether it only reads is what the tool says of itself: a native
+//! the grants the service's gate reads. The call itself checks everything again, live; an MCP
+//! call that may act runs only on a written `allow` rule. Whether it only reads is what the tool says of itself: a native
 //! one in its code, an MCP one through what its server declares (`readOnlyHint`).
 //!
 //! A native tool is one of the closed list a workflow step may name, all of which only read. It is
 //! called without a session: the persona's definition and grants must hold it now, its host gate
-//! judges the call, a file outside the persona's folder is refused since the owner is not there to
-//! allow it, a `fetch` of a site the approved definition writes needs no written rule, and the harness decides it as it does every call made outside a conversation
-//! ([`withnav_harness::session::Service::may_call_alone`]). Its answer is always text.
+//! judges the call, and the harness decides it as it does every call made outside a conversation
+//! ([`withnav_harness::session::Service::may_call_alone`]). It only reads, so it needs no written
+//! rule, inside the persona's folder or outside it, nor on the sites the approved definition
+//! writes; a `fetch` of any other address needs one. A credential and a written `ask` or `deny`
+//! stop it. Its answer is always text.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -234,18 +236,19 @@ struct FetchRules {
     core: Arc<HostCore>,
     persona: Persona,
     requester: String,
-    /// The sites the approved definition shows, for a tool step or a display, whose persona
-    /// must still hold `fetch`; `None` for an agent step, whose approved version is the grant
-    /// of any public address.
+    /// The sites read with no rule, for a tool step (those the approved definition shows) or a
+    /// kept answer (that of the address it read), whose persona must still hold `fetch`; `None`
+    /// for an agent step, whose approved version is the grant of any public address.
     sites: Option<BTreeSet<String>>,
 }
 
 impl FetchRules {
-    /// What the approval already consents to for `url`.
+    /// An address computed outside those sites needs a written rule: a workflow with nobody
+    /// watching does not go where a mail told it to.
     fn consent(&self, url: &str) -> Consent {
         match &self.sites {
-            None => Consent::Listed,
-            Some(sites) if url.parse().is_ok_and(|url| on_sites(sites, &url)) => Consent::Listed,
+            None => Consent::Read,
+            Some(sites) if url.parse().is_ok_and(|url| on_sites(sites, &url)) => Consent::Read,
             Some(_) => Consent::Written,
         }
     }
@@ -488,8 +491,9 @@ impl StepState {
     }
 }
 
-/// Whether the outside tool `wire` could be called now with `args`, nobody watching: granted to
-/// `persona` by the exact pair, and covered by a written `allow` rule. Nothing is called.
+/// Whether the outside read `wire` could be made now with `args`, nobody watching: granted to
+/// `persona` by the exact pair, and no written rule asks or denies. The caller has checked that
+/// its server declares that it changes nothing. Nothing is called.
 pub(crate) async fn may_call_mcp(
     core: &Arc<HostCore>,
     persona: &Persona,
@@ -506,26 +510,10 @@ pub(crate) async fn may_call_mcp(
             "the persona is not granted this exact tool now".into(),
         ));
     }
-    may_call_alone(core, persona, wire, args).await
+    may_read_own(core, persona, wire, args).await
 }
 
-/// Whether a written `allow` rule covers a call of `tool` with `args`, nobody watching. The rules
-/// alone: the caller has checked that `persona` holds the tool. Nothing is called.
-pub(crate) async fn may_call_alone(
-    core: &Arc<HostCore>,
-    persona: &Persona,
-    tool: &str,
-    args: &Value,
-) -> Result<(), ToolFailure> {
-    let call = (tool, args, None);
-    match ruled(core, persona, "check", call, Consent::Written).await {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(ToolFailure::Refused("no written rule allows it".into())),
-        Err(withheld) => Err(failure(&withheld.refusal)),
-    }
-}
-
-/// Whether the rules let one of Bosco's own reads or drawings be made again, nobody watching: it
+/// Whether the rules let a read or a drawing be made again, nobody watching: it
 /// changes and sends nothing, so only a written `ask` or `deny` stops it. The caller has checked
 /// that `persona` holds the tool. Nothing is called.
 pub(crate) async fn may_read_own(
@@ -579,7 +567,8 @@ pub(crate) async fn call_native(
         binding: None,
         workspace: root.clone(),
         writable_roots: vec![root.clone()],
-        readable_roots: vec![],
+        // The judged target may be read wherever it is; the tool still refuses a credential.
+        readable_roots: call.target.iter().cloned().collect(),
         secrets: None,
     };
     let cancel = CancellationToken::new();
@@ -652,31 +641,27 @@ async fn prepare_native<'a>(
     };
     let persona = call.gate()?;
     let tool = if request.name == "fetch" {
-        // Decided for each request it makes, the first included; whoever only asks is told now.
-        if asking {
-            let first = json!({"url": call.args["url"]});
-            let judged = ("fetch", &first, None);
-            ruled(core, &persona, &request.requester, judged, Consent::Written)
-                .await
-                .map_err(|withheld| failure(&withheld.refusal))?;
-        }
-        Box::new(FetchTool::guarded(Arc::new(FetchRules {
+        let rules = FetchRules {
             core: Arc::clone(core),
             persona,
             requester: request.requester.clone(),
             sites: Some(request.sites.clone()),
-        })))
+        };
+        // Decided for each request it makes, the first included; whoever only asks is told now.
+        if asking {
+            let first = json!({"url": call.args["url"]});
+            let consent = rules.consent(first["url"].as_str().unwrap_or_default());
+            let judged = ("fetch", &first, None);
+            ruled(core, &rules.persona, &request.requester, judged, consent)
+                .await
+                .map_err(|withheld| failure(&withheld.refusal))?;
+        }
+        Box::new(FetchTool::guarded(Arc::new(rules)))
     } else {
         let decided = (request.name.as_str(), &call.args, call.target.as_deref());
-        ruled(
-            core,
-            &persona,
-            &request.requester,
-            decided,
-            Consent::Written,
-        )
-        .await
-        .map_err(|withheld| failure(&withheld.refusal))?;
+        ruled(core, &persona, &request.requester, decided, Consent::Read)
+            .await
+            .map_err(|withheld| failure(&withheld.refusal))?;
         tool
     };
     Ok((tool, call))
@@ -809,8 +794,9 @@ impl HostTools {
             },
             request.arguments,
             &cancel,
+            // A read needs no rule here either: a conversation asks for none, so none is made.
             if request.only_reads {
-                Consent::WrittenRead
+                Consent::Read
             } else {
                 Consent::Written
             },

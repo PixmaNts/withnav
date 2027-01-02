@@ -175,6 +175,17 @@ still applies and the permission flow may allow it, otherwise you are asked. Byp
 and Always is unavailable; decisions cannot be recorded. **Written deny rules are invisible in
 this mode.** Fix the database and start a new session to restore them. Yolo remains unchecked.
 
+## Hosts that ask only before what is dangerous
+
+`nav` asks when no rule covers a call. A host built on the same harness may instead let every call
+run but the dangerous ones: Bosco does so for its personas. There, a written `deny` still refuses, a
+few catastrophes (recursive deletion of `/`, the home or a system folder, `mkfs`, a raw write to a
+disk) are never run, a credential or a written `ask` asks every time, and a dangerous call asks once
+per category, such as deletion or services. **Always** then lets that whole category through. It is
+a guard against accidents, not a sandbox: the code of a script is not read.
+[ADR 0015](https://github.com/PixmaNts/withnav/blob/main/docs/adr/0015-permission-rules-and-instinct-flow.md)
+gives the order, the categories and the accepted limits.
+
 ## Answering a prompt
 
 | Answer | Meaning |

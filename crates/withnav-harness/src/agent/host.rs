@@ -27,6 +27,7 @@ use super::compaction::SUMMARY_PROMPT;
 use super::definitions::Agents;
 use super::prompt::SYSTEM_CONTRACT;
 use crate::flows::profile::FlowProfile;
+use crate::permission::floor::HostFolders;
 
 /// Which registry tools a host's sessions may hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +91,15 @@ pub enum GatePoint {
     SaveRule,
 }
 
+/// What a host that lets every call run but the dangerous ones says about one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Guarded {
+    /// Someone is there to answer a question.
+    pub attended: bool,
+    /// The tool is the host's own, not a server's whose calls may change something.
+    pub own_tool: bool,
+}
+
 /// What a [`ToolGate`] is asked about. The session and agent come from the harness, never from
 /// the model's arguments.
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +135,10 @@ pub enum GateVerdict {
 pub enum RefusedBy {
     /// A rule the Captain wrote, as `action resource`.
     Rule(String),
+    /// A catastrophe, never run; says what was recognised.
+    Catastrophe(String),
+    /// A call that needs the owner's answer, and why.
+    Needs(String),
     /// The fixed floor: a credential.
     Credential,
     /// The fixed floor: a path that cannot be resolved, or the product's own files.
@@ -137,16 +151,6 @@ pub enum RefusedBy {
     NoJudge,
     /// The Captain's written rules could not be read.
     UnreadableRules,
-}
-
-/// The request a session's permission flows judge its calls against, when the host knows it
-/// better than the transcript does: a turn whose messages another agent or a task wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SuppliedRequest {
-    /// The Captain's own words, or a text he read and started.
-    pub captain: String,
-    /// What an agent made of them: context that identifies the work, never authority.
-    pub wording: Option<String>,
 }
 
 /// One thing the built-in permission flow found against a call. No score nor threshold.
@@ -170,6 +174,18 @@ pub struct Refusal {
 /// one gate instance answers for a whole conversation tree. An implementation fails closed: an
 /// error, an unknown session or an unavailable source is a [`GateVerdict::Refuse`].
 pub trait ToolGate: Send + Sync + std::fmt::Debug {
+    /// Whether the decision lets `session`'s calls of `tool` run unless they are dangerous or a
+    /// written rule says otherwise; `None`, the default, decides every call as WithNav does.
+    fn guards(&self, _session: &str, _tool: &str) -> Option<Guarded> {
+        None
+    }
+
+    /// The host's own folders, which a shell line is asked before changing; `None`, the
+    /// default: none.
+    fn folders(&self) -> Option<HostFolders> {
+        None
+    }
+
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
 
     /// The text the model reads for a call the permission decision did not let run. For a
@@ -188,11 +204,6 @@ pub trait ToolGate: Send + Sync + std::fmt::Debug {
 
     /// What a call of `tool` will do, in a sentence for the question that asks to allow it.
     fn summary(&self, _tool: &str) -> Option<String> {
-        None
-    }
-
-    /// The request of `session`'s turn; `None` leaves what the transcript says.
-    fn request(&self, _session: &str) -> Option<SuppliedRequest> {
         None
     }
 

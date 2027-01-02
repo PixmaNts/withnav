@@ -10,13 +10,14 @@
 //! it only reads. It does not expand globs or variables, and it is not a
 //! sandbox.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{collections::VecDeque, path::Component};
 
 use serde_json::Value;
 
-use super::shell::ShellCommand;
+use super::shell::{Redirection, ShellCommand};
 use crate::provider::ToolCall;
 
 /// Credential names are host facts, independent of a model's classification.
@@ -95,6 +96,20 @@ pub struct FloorContext {
     /// Holds `withnav.db` and its write-ahead files.
     pub data_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
+    /// An empty string in a shell line names no file. Set for a guarded call, where asking
+    /// about it would refuse a task over a heredoc; `nav` keeps asking.
+    pub skip_empty_words: bool,
+    /// `None` in `nav`.
+    pub host: Option<HostFolders>,
+}
+
+/// A host's own folders, where a shell line is asked before a write the floor recognises: a
+/// redirection, a writer's operand, an output option. Naming them asks nothing.
+#[derive(Debug, Clone, Default)]
+pub struct HostFolders {
+    pub protected: Vec<PathBuf>,
+    /// The session's own folder, which may lie under one of them.
+    pub own: PathBuf,
 }
 
 /// The system temporary directories: `std::env::temp_dir()` and, on Unix, `/tmp`.
@@ -194,7 +209,19 @@ fn protected_targets(cx: &FloorContext) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 fn protected_resolved(path: &Path, cx: &FloorContext) -> bool {
-    let (files, roots) = protected_targets(cx);
+    let (files, mut roots) = protected_targets(cx);
+    if let Some(host) = &cx.host {
+        #[cfg(windows)]
+        let own = crate::tools::win_path::path_identity(path).is_ok_and(|path| {
+            crate::tools::win_path::path_identity(&host.own)
+                .is_ok_and(|own| crate::tools::win_path::path_within(&path, &own))
+        });
+        #[cfg(unix)]
+        let own = path.starts_with(&host.own);
+        if !own {
+            roots.extend(host.protected.iter().cloned());
+        }
+    }
     #[cfg(windows)]
     {
         let identity = |path: &Path| crate::tools::win_path::path_identity(path);
@@ -312,7 +339,23 @@ fn resolve(path: &str, cx: &FloorContext, follow_last: bool) -> Option<PathBuf> 
     if path.is_empty() || path.contains('\0') {
         return None;
     }
-    let expanded: Option<PathBuf> = None;
+    // For a host that keeps folders, the two spellings of the home and `$PWD` are read too.
+    let expanded = cx.host.as_ref().and_then(|_| {
+        [("$HOME", cx.home.as_ref()), ("${HOME}", cx.home.as_ref())]
+            .into_iter()
+            .chain([
+                ("$PWD", Some(&cx.workspace)),
+                ("${PWD}", Some(&cx.workspace)),
+            ])
+            .find_map(|(name, folder)| {
+                let rest = path.strip_prefix(name)?;
+                let rest = match rest {
+                    "" => "",
+                    _ => rest.strip_prefix('/')?,
+                };
+                Some(folder?.join(rest))
+            })
+    });
     let joined = if let Some(expanded) = expanded {
         expanded
     } else if path == "~" {
@@ -392,18 +435,53 @@ pub fn check(call: &ToolCall, commands: &[ShellCommand], cx: &FloorContext) -> F
     match call.name.as_str() {
         "read" | "grep" | "glob" => native(call, cx, false),
         "write" | "edit" => native(call, cx, true),
-        "bash" => commands
-            .iter()
-            .map(|command| bash(command, cx))
-            .min_by_key(|floor| match floor {
-                Floor::Credential(_) => 0,
-                Floor::Unresolved(_) => 1,
-                Floor::Protected(_) => 2,
-                Floor::NamesProtected(_) => 3,
-                Floor::None => 4,
-            })
-            .unwrap_or(Floor::None),
+        "bash" => {
+            // With a host's folders to keep, a `cd` is followed: in `cd there && sed -i … file`
+            // nothing else names them. The split line does not say which `cd` is a subshell's,
+            // so a folder one went to is kept beside those before, never in their place.
+            let mut folders = vec![Cow::Borrowed(cx)];
+            commands
+                .iter()
+                .flat_map(|command| {
+                    let floors: Vec<Floor> =
+                        folders.iter().map(|here| bash(command, here)).collect();
+                    if cx.host.is_some() {
+                        let entered: Vec<PathBuf> = folders
+                            .iter()
+                            .filter_map(|here| entered(command, here))
+                            .collect();
+                        for workspace in entered {
+                            // Bounded: each relative `cd` could otherwise double them.
+                            if folders.len() < 16
+                                && folders.iter().all(|here| here.workspace != workspace)
+                            {
+                                folders.push(Cow::Owned(FloorContext {
+                                    workspace,
+                                    ..cx.clone()
+                                }));
+                            }
+                        }
+                    }
+                    floors
+                })
+                .min_by_key(|floor| match floor {
+                    Floor::Credential(_) => 0,
+                    Floor::Unresolved(_) => 1,
+                    Floor::Protected(_) => 2,
+                    Floor::NamesProtected(_) => 3,
+                    Floor::None => 4,
+                })
+                .unwrap_or(Floor::None)
+        }
         _ => Floor::None,
+    }
+}
+
+/// The folder a plain `cd <folder>` goes to.
+fn entered(command: &ShellCommand, cx: &FloorContext) -> Option<PathBuf> {
+    match command.words.as_slice() {
+        [cd, folder] if !command.opaque && cd == "cd" => resolve_path(folder, cx),
+        _ => None,
     }
 }
 
@@ -561,13 +639,20 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// The words of an opaque command, split like a shell would without
-/// understanding it: separators and redirection characters end a word outside
-/// quotes, quoted text and escaped characters stay inside it with their
-/// quotes removed, and nothing is expanded. A quoted path with spaces is one
-/// word. The command stays opaque for rules and "Always".
-fn scan_words(raw: &str) -> Vec<String> {
-    let mut words = Vec::new();
+/// A piece of a line read as plain text.
+pub(super) enum Token {
+    Word(String),
+    /// A separator: what follows belongs to another command.
+    End,
+    /// A `>`: the next word is written.
+    Write,
+}
+
+/// A line split like a shell would without understanding it: separators and redirection
+/// characters end a word outside quotes, quoted text and escaped characters stay inside it with
+/// their quotes removed, and nothing is expanded. A quoted path with spaces is one word.
+pub(super) fn scan(raw: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
     let mut word = String::new();
     let mut started = false;
     let mut quote: Option<char> = None;
@@ -596,8 +681,13 @@ fn scan_words(raw: &str) -> Vec<String> {
             }
             (None, c) if c.is_whitespace() || ";|&()<>`".contains(c) => {
                 if started {
-                    words.push(std::mem::take(&mut word));
+                    tokens.push(Token::Word(std::mem::take(&mut word)));
                     started = false;
+                }
+                if c == '>' {
+                    tokens.push(Token::Write);
+                } else if c == '\n' || ";|&()`".contains(c) {
+                    tokens.push(Token::End);
                 }
             }
             (None, c) => {
@@ -607,9 +697,20 @@ fn scan_words(raw: &str) -> Vec<String> {
         }
     }
     if started {
-        words.push(word);
+        tokens.push(Token::Word(word));
     }
-    words
+    tokens
+}
+
+/// The words of an opaque command. The command stays opaque for rules and "Always".
+fn scan_words(raw: &str) -> Vec<String> {
+    scan(raw)
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Word(word) => Some(word),
+            Token::End | Token::Write => None,
+        })
+        .collect()
 }
 
 fn source_words(command: &ShellCommand) -> Vec<String> {
@@ -657,6 +758,15 @@ fn reads_only_redirection(op: &str) -> bool {
     )
 }
 
+/// `2>&1`, `>&2` or `2>&-`: the target is a descriptor, no file is written.
+pub(super) fn duplicates_descriptor(redirection: &Redirection) -> bool {
+    redirection.op.ends_with('&')
+        && redirection
+            .target
+            .chars()
+            .all(|c| c == '-' || c.is_ascii_digit())
+}
+
 fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     #[cfg(windows)]
     let normalized = {
@@ -673,9 +783,12 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     #[cfg(windows)]
     let command = &normalized;
     #[cfg(windows)]
-    let all = command.words.clone();
+    let mut all = command.words.clone();
     #[cfg(unix)]
-    let all = source_words(command);
+    let mut all = source_words(command);
+    if cx.skip_empty_words {
+        all.retain(|word| !word.is_empty());
+    }
     let (program, rest, operands) = operands(command, &all);
     let program = program.as_deref().map(basename);
     // Every literal file the command names or writes, found before any check
@@ -685,11 +798,17 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
         .redirections
         .iter()
         .map(|redirection| redirection.target.as_str());
+    // `dd` names its files as `if=` and `of=`, behind `sudo` or in a loop too.
+    let dd = all.iter().filter_map(|word| {
+        word.strip_prefix("if=")
+            .or_else(|| word.strip_prefix("of="))
+    });
     if let Some(word) = operands
         .iter()
         .map(String::as_str)
         .chain(redirected)
         .chain(outputs.iter().copied())
+        .chain(dd)
         .find(|word| names_credential(word, cx))
     {
         return Floor::Credential(word.to_owned());
@@ -716,13 +835,16 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
     let written: Vec<&str> = command
         .redirections
         .iter()
-        .filter(|redirection| !reads_only_redirection(&redirection.op))
+        .filter(|redirection| {
+            !reads_only_redirection(&redirection.op) && !duplicates_descriptor(redirection)
+        })
         .map(|redirection| redirection.target.as_str())
         .chain(outputs.iter().copied())
         .chain(writer.iter().flatten().copied())
         .chain(all.iter().flat_map(|word| sql_written_files(word)))
         .collect();
-    for word in written {
+    // Last first: a writer's files follow its script, and the question names one of them.
+    for word in written.into_iter().rev() {
         if not_a_windows_path(word, cx) {
             continue;
         }
@@ -760,6 +882,13 @@ fn bash(command: &ShellCommand, cx: &FloorContext) -> Floor {
         return Floor::Protected("nav permissions".into());
     }
     if !reads_only && writer.is_none() {
+        // A host's folders are kept against the writes recognised above alone: naming one is
+        // how it is read. Its paths are still resolved, `$HOME` included.
+        let mut cx = cx.clone();
+        if let Some(host) = &mut cx.host {
+            host.protected.clear();
+        }
+        let cx = &cx;
         // Naming a protected file anywhere in the command, inside a quoted
         // script or SQL text too, leaves the question to the flow.
         if let Some(name) = all.iter().flat_map(|word| path_tokens(word)).find(|token| {
@@ -1265,6 +1394,7 @@ mod tests {
             config_dir: Some(root.join("config")),
             data_dir: Some(root.join("data")),
             home: Some(root.join("home")),
+            ..FloorContext::default()
         };
         Fixture { _dir: dir, cx }
     }

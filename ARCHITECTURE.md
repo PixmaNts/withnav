@@ -89,7 +89,7 @@ tests need is gated on `any(test, feature = "test-support")` and `#[doc(hidden)]
 | Module | Owns | Does not own |
 | --- | --- | --- |
 | `mcp/` | global stdio and Streamable HTTP MCP servers: configuration under `mcp` in `config.json` (`config.rs`), the shared `McpManager`, bounded discovery and tool-list refresh, process-group supervision and the HTTP connection (`connection.rs`), provider-safe `mcp__<server>__<tool>` names and schemas, cancellable bounded calls (`tool.rs`), the `list_resources`/`read_resource` tools of a server that offers resources (`resource.rs`), its prompts as `/<server>:<prompt>` commands: discovery, argument checks, the bounded prompt block (`prompt.rs`), output redaction (`redaction.rs`), the clients' redacted status snapshot and its change `watch` | permission policy (an MCP tool called by an agent is decided like any other), session persistence, OAuth, publishing to sessions (`session/mcp.rs`), applying an idle session's registry refresh (`bus/runtime/mcp_tools.rs`) |
-| `permission/` | the permission model of ADR 0015, shared by the agent loop and `nav permissions`: the SQLite tables in `withnav.db` (`store.rs`), rules and their matching (`rules.rs`), the decision history (`decisions.rs`), skill and flow validations (`validation.rs`), shell splitting and arity prefixes (`shell.rs`), the fixed floor (`floor.rs`) and the decision order (`decide.rs`: a pure `decide` over a `PermissionFlows` trait, plus `DoomTracker`) | running tools, flows, events |
+| `permission/` | the permission model of ADR 0015, shared by the agent loop and `nav permissions`: the SQLite tables in `withnav.db` (`store.rs`), rules and their matching (`rules.rs`), the decision history (`decisions.rs`), skill and flow validations (`validation.rs`), shell splitting and arity prefixes (`shell.rs`), the fixed floor (`floor.rs`), what a shell line or a written file puts at risk, by category, for a host that lets everything else run (`danger.rs`) and the decision order (`decide.rs`: a pure `decide` over a `PermissionFlows` trait, plus `DoomTracker`) | running tools, flows, events |
 | `memory/` | the memory register in `withnav.db` (`MemoryStore`, `store.rs`: its own connection, WAL, 5 s busy timeout, immediate write transactions): memory items and their append-only versions with expected-version writes, widening checks and current-only search (`items.rs`); projects identified by their git common directory or folder (`projects::identity`, git bounded by a 2 s deadline), groups, the one active project of a session, proposed/applied/rejected membership changes and their history (`projects.rs`) | permissions, flows and the agent: it imports none of them and its text never enters the permission input, so memory can never authorize a tool call; commands, routes and tools; redacting secrets (its callers do, before storing) |
 | `flows/` | the flow store (built-in, global and workspace definitions, validation-gated loading, reload marker; `store.rs`), the runtime that evaluates a trigger, aggregates the permission verdicts and runs the compiled-in protected check (`runtime.rs`), the host's flow profile (`profile.rs`: the catalogue, built-ins, inputs read from workspace files and the legacy pipeline conversion a store and runtime load with; `FlowProfile::withnav` keeps WithNav's, another host passes its own through `HostComposition::flows`), the built-in flows (`builtin/`), run records, redaction, the decision client to Instinct | the decision order, which lives in `permission/`; the navigator's intent reader and editor evaluator |
 | `app/` | `nav` command dispatch; `entry.rs` selects stderr-only LSP logging; `lsp.rs` dispatches editor startup and offline replay | language-server wiring and replay reports, which live in `navigator/` |
@@ -379,6 +379,16 @@ unless a written rule asks or denies; `Own` (the memory scope controls) reads no
 and `intent` only rewrites the sections of `.withnav/intent.md` it owns (no path argument): they are
 not decided.
 
+A host may guard a session instead (`ToolGate::guards`, `Control::Guarded`, Bosco's persona turns):
+every call runs but the dangerous ones. After the written `deny`, a catastrophe is refused; after the
+floor, a written `ask` asks; then each category the
+call carries (`permission/danger.rs`, a server's tool not declared read-only being one of its own) and
+no `danger <category>` rule allows yet is asked, or refused when nobody is there. An "Always" saves
+those rules for every persona. The permission flow is consulted only for such a call with someone
+there, and may approve it, never refuse it. A host also names its own folders (`ToolGate::folders`):
+a write there that the floor recognises takes the protected check, as for `config.json`; naming them
+asks nothing, and a plain `cd folder` is followed.
+
 The flows are reached through `PermissionFlows`, implemented by `authorize::SessionFlows` over the
 session's `ToolCallFlows`: `flow` is `FlowRuntime::permission_pre_call` with the payload
 `rule_effect`, `rule`, `commands {raw, normalized, prefix}`, `inside_project`, `protected`, the
@@ -501,7 +511,8 @@ same 409. With `shadow` nothing is published. Each review writes one line to
 are decided by the same `permission::decide`, with nobody to ask (`session/alone.rs`:
 `Service::may_call_alone` decides, `Service::call_alone` sends one MCP call). `Consent` says what
 the caller's frame holds: a written rule alone, or a list the Captain accepted (`Control::Listed`,
-also how a bounded turn's calls go through `authorize`).
+also how a bounded turn's calls go through `authorize`). Bosco's steps and kept answers take that
+list for everything that only reads.
 
 **Secret request to answer.** `request_secret` (`tools/secret.rs`, never in a child or read-only
 registry) is a human call like `ask`: a valid call makes `classify_with` yield
@@ -618,8 +629,8 @@ definitions are nav agent files `<config>/personas/<id>.md` (`dirs.rs`: `persona
 optional strict `<config>/bosco.json` moves either, absolute paths only, and a definition's
 `root` moves one persona's). It refuses a directory equal to, inside or containing WithNav's
 configuration or data directory, as resolved with the overrides above, and a persona root that
-overlaps Bosco's configuration, data or definitions folder, another root, or lies in a
-Git checkout (`BoscoDirs::root_refusal_below`). The data folder
+overlaps Bosco's configuration, data or definitions folder, another root, or lies below a
+Git checkout, its own `.git` aside (`BoscoDirs::root_refusal_below`). The data folder
 holds `bosco.db` (conversations), the harness's permission and memory database under its fixed
 name `withnav.db` (rules, decisions, validations; Bosco's own file, not WithNav's),
 captures and logs; each conversational persona's conversations are in `<data>/personas/<persona>.db`,
@@ -1027,7 +1038,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Telegram. The
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/phone_question.rs` writes a permission request.
-  Whether a question offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
+  Whether a question offers Always is the harness's: it sends the rules the answer would save, none
+  for a question that comes back every time. `grants.rs::reason_words` says its reason in French.
   The questions of workflows are `telegram/run_questions.rs`; an outside agent's are in
   `telegram/question.rs`, which keeps no copy of the question.
 
@@ -1161,9 +1173,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `web/rights.rs` shows both.
 
 - A workflow's `tool` step reaches MCP servers and the granted native tools through
-  `persona_tools.rs`, on a written `allow` rule only, since nobody is there to answer; a `fetch` of a site the accepted
-  definition writes needs none. A `fetch`
-  listed in an `agent` step needs no rule for a public address: the approved version is the consent. A `fetch`
+  `persona_tools.rs`. A read needs no rule (a file anywhere but a credential, an MCP tool declared
+  read-only, a public page of a site the accepted definition writes); an MCP call that may act, and a
+  `fetch` of any other address, run on a written `allow` rule only, since nobody is there to answer.
+  A `fetch` listed in an `agent` step needs no rule for a public address. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
   host. Text that came from outside keeps its mark through `bosco-core`'s
@@ -1212,8 +1225,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through with the owner present,
-  where nav's permission flow decides unchanged and the owner's answer route accepts Allow once or
-  Reject, and in a task turn that is not scheduled, where a call that would be asked is refused;
+  and in its task turns, where the guarded decision (above) asks only for what is dangerous and a
+  call that would be asked is refused when nobody is there;
   `session_tools.rs` replaces an installed `bash` with
   `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits
   Bosco's credentials. Shipped skills per persona (`crates/bosco/src/shipped_skills.rs`,

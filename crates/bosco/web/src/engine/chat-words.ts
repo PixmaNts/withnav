@@ -10,8 +10,29 @@ const SOURCE: Record<string, string> = {
   layer_preference: "la préférence de niveau", model_default: "le réglage du modèle", override: "un choix pour cette conversation",
 }
 
-/** The questions asked most, with what each answer does. Any other reason stays as the runtime says it. */
-export function permissionReasonFr(reason: string): string {
+/** The kinds of dangerous action, by the name the runtime and a saved « Toujours » give them. */
+const DANGER_FR: Record<string, string> = {
+  deletion: "suppression", disks: "disques et volumes", services: "services et processus (arrêt et redémarrage de la machine compris)", containers: "conteneurs",
+  git_history: "historique git", system: "système et paquets", permissions: "droits des fichiers",
+  data_out: "envoi de données", sensitive_files: "fichiers sensibles", database: "base de données",
+}
+
+export const dangerFr = (name: string) => DANGER_FR[name] ?? name.replace(/^mcp__(.+?)__(.+)$/, "l’outil $2 ($1), qui peut modifier quelque chose")
+
+/** The reasons asked most, in words. Any other stays as the runtime says it. */
+export function permissionReasonFr(raw: string): string {
+  // The decision model's scores are for the trace, not for the owner.
+  const reason = raw.replace(/ \(scores: .*\)$/s, "")
+  const risk = /^this call is dangerous: (.+)$/.exec(reason)
+  if (risk) return `Action à risque : ${risk[1]!.split(", ").map(dangerFr).join(", ")}.`
+  if (reason === "a permission rule asks for this call") return "Une de vos règles demande votre accord pour cet appel."
+  if (reason === "this call needs your approval") return "Cet appel demande votre accord à chaque fois."
+  const secret = /^(.+) is a credential; /s.exec(reason)
+  if (secret) return `${secret[1]} est un fichier secret : votre accord est demandé à chaque fois.`
+  const unknown = /^(.+) cannot be resolved, so /s.exec(reason)
+  if (unknown) return `${unknown[1]} ne peut pas être vérifié : on ne sait pas quel fichier il désigne.`
+  const own = /^(.+?) is WithNav's own /s.exec(reason)
+  if (own) return `${own[1]} fait partie de la configuration ou de la base de Bosco : votre accord est demandé.`
   if (reason === "no permission rule covers this call") return "Aucune règle ne dit si cet appel est permis : à vous de décider."
   if (reason.startsWith("the file was changed after this was asked")) return "Le fichier a été modifié depuis la demande : autoriser maintenant remplacera son contenu."
   const again = /^(\S+) was called (\d+) times in a row with the same arguments$/.exec(reason)

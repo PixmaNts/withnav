@@ -362,7 +362,11 @@ async fn fetch(
                 Ok(judged) => Some(judged),
                 Err(refusal) => return *refusal,
             },
-            None => None,
+            // A test's stand-in serves a call of a conversation too.
+            None => url.host_str().and_then(|host| {
+                let address = destination::stood_in(host)?;
+                client_builder().resolve(host, address).build().ok()
+            }),
         };
         let resp = match judged
             .as_ref()

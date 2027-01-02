@@ -32,9 +32,9 @@ Bosco does not have that right at the start. In « Personas », open Bosco, then
 
 The proposal says it before your click.
 
-- **Read the public sites written in the workflow**, such as the weather page of your town. Another site, a site computed from a datum or an address of your network asks for a rule.
+- **Read files**, in the persona’s folder or outside it, and **the public sites written in the workflow**, such as the weather page of your town: no rule to write. A secret file, and what one of your rules refuses or asks for, is not read. Another site, a site computed from a datum (an address taken from a mail, for instance) or an address of your network asks for a rule.
 - **Write to you on Telegram**, only if it announces it. Otherwise its questions wait in « Aujourd’hui ».
-- **Call a tool** of an MCP server: that also needs a rule. Allow that tool first, for the same persona, with « Toujours autoriser » in a conversation. Without a rule, the step fails and says why.
+- **Call a tool** of an MCP server. A tool its server declares read-only goes through, unless one of your rules refuses or asks for it. Another one also needs a rule: allow that tool first with « Toujours autoriser » in a conversation. Without a rule, the step fails and says why.
 - **Have a persona work**, with the tools listed.
 
 A workflow stops for a question only where it planned to. See [answer a workflow](answering.md#answer-a-workflow).

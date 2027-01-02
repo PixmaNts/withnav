@@ -57,7 +57,7 @@ describe("an approval proposal", () => {
       { id: "pick", ask: { context: "1", options: ["garder", "jeter"], on_answer: { garder: [], jeter: [] }, on_refused: [] } },
     ], { rights_delta: { added: ["mcp:banque/transactions", "native:fetch"], removed: [] } }))
     expect(mayDo()).toEqual([
-      "Appelle l’outil transactions du serveur banque, au nom de Shopper, si une règle écrite l’autorise.",
+      "Appelle l’outil transactions du serveur banque, au nom de Shopper. S’il ne fait pas que lire, une règle écrite doit l’autoriser.",
       "Lit des pages web, sur les seuls sites écrits dans sa définition.",
       "Fait travailler Shopper avec les outils bash, read : 3 tours au plus, 64 jetons de réponse, 15 s. Avec bash, il peut agir à l’extérieur.",
       "Pose une question à un modèle (vendor/m).",
@@ -133,7 +133,7 @@ describe("an approval proposal", () => {
     ["a search", { task: { find: { category: "'c'" } } }, "Cherche parmi vos tâches."],
     ["a routed search", { find_tasks: { category: "'c'", none: [], one: [], several: [] } }, "Cherche parmi vos tâches."],
     ["an MCP tool", { tool: { server: "s", name: "n", arguments: {}, result: { a: { type: "string" } } } }, "Appelle l’outil n du serveur s"],
-    ["a native tool", { tool: { native: "read", arguments: { path: "'a'" }, text: { max_bytes: 9, too_long: "refuse" } } }, "Lit des fichiers du dossier de travail de Shopper."],
+    ["a native tool", { tool: { native: "read", arguments: { path: "'a'" }, text: { max_bytes: 9, too_long: "refuse" } } }, "Lit des fichiers au nom de Shopper, dans son dossier de travail ou en dehors."],
     ["a persona", { agent: { goal: "g", arguments: {}, tools: [], max_turns: 1, max_output_tokens: 64, timeout_s: 15 } }, "un seul tour, 64 jetons de réponse, 15 s"],
     ["a decision", { decide: { question: "q", arguments: {}, answers: { a: [], unsure: [] } } }, "Pose une question à un modèle"],
     ["a question", { ask: { context: "1", options: ["a"], on_answer: { a: [] }, on_refused: [] } }, "laisser la question expirer"],

@@ -22,9 +22,11 @@ tools answer with plain text, which failed the step after the call had been made
   validation, whatever the persona holds.
 - **The same checks as an MCP call.** The right `native:<name>` belongs to the approved version and
   is checked in the transaction that records the call. The persona's definition, grants, gate and
-  permission rules are read at each call, and the folder limit is the one of unattended turns. A
-  question to the owner is a refusal. A read inside the folder needs no written rule, as in a
-  conversation; `fetch` does, save for what the approval showed (next point).
+  permission rules are read at each call. A question to the owner is a refusal. A read of a file
+  needs no written rule, inside the folder or outside it, as in a conversation; `fetch` does, save
+  for what the approval showed (next point).
+  *(Amended 2026-12-31: until then a file outside the folder was refused; see
+  [0015](0015-permission-rules-and-instinct-flow.md).)*
 - **A fetch nobody attends goes only where a rule was written for it** (owner, 2026-12-22). In a
   conversation the owner sees each address; a workflow may take it from a mail or a page, and one
   broad rule would then open his home server. So each request, redirects included, is checked with

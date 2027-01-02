@@ -14,14 +14,13 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::actor::{AgentActor, ParentCaptain};
-use crate::agent::flow_hook::RecentMessage;
 use crate::agent::flow_hook::{
     FlowVerdict, PermissionCallContext, PermissionCommand, ProtectedCheck, RuleResult as FlowRule,
     RunScores, TOOL_TRAIL_CALLS, ToolCallContext, ToolCallFlows, ValidatedSkill,
     captain_messages_with_cut, current_request_with_cut, delegation_with_cut, recent_with_cut,
     tool_trail_with_cut,
 };
-use crate::agent::host::{Finding, Refusal, RefusedBy, SuppliedRequest};
+use crate::agent::host::{Finding, Refusal, RefusedBy};
 use crate::agent::permissions::{PermissionRequest, Scope};
 use crate::permission::{
     decide::{
@@ -87,7 +86,6 @@ struct SessionFlows<'s> {
     /// The transcript no longer holds the turn's start where it was: the request and the trail
     /// are then reported as cut.
     turn_start_lost: bool,
-    supplied: Option<SuppliedRequest>,
     evidence: OnceLock<Evidence>,
     cancel: CancellationToken,
 }
@@ -167,19 +165,14 @@ impl Evidence {
 impl SessionFlows<'_> {
     fn evidence(&self) -> &Evidence {
         self.evidence.get_or_init(|| {
-            let mut evidence = Evidence::read(
+            Evidence::read(
                 self.transcript,
                 self.parent_captain,
                 self.captain_skill.as_deref(),
                 self.review,
                 self.turn_start,
                 self.turn_start_lost,
-            );
-            if let Some(supplied) = &self.supplied {
-                (evidence.current_request, evidence.current_request_cut) =
-                    supplied_request(supplied);
-            }
-            evidence
+            )
         })
     }
 
@@ -279,32 +272,6 @@ impl PermissionFlows for SessionFlows<'_> {
     }
 }
 
-/// A supplied request in the shape of one read from a transcript: the agent's wording first, as
-/// the proposal the Captain's words are read against. The Captain's words are never cut.
-fn supplied_request(supplied: &SuppliedRequest) -> (Vec<RecentMessage>, bool) {
-    const BYTES: usize = 8 * 1024;
-    if supplied.captain.len() > BYTES {
-        return (Vec::new(), true);
-    }
-    let mut request = Vec::new();
-    let mut cut = false;
-    if let Some(wording) = &supplied.wording {
-        if wording.len() + supplied.captain.len() > BYTES {
-            cut = true;
-        } else {
-            request.push(RecentMessage {
-                author: "agent",
-                text: wording.clone(),
-            });
-        }
-    }
-    request.push(RecentMessage {
-        author: "captain",
-        text: supplied.captain.clone(),
-    });
-    (request, cut)
-}
-
 /// Where the floor and the rules look for this actor.
 pub(super) fn floor_context(actor: &AgentActor) -> FloorContext {
     FloorContext {
@@ -322,6 +289,8 @@ pub(super) fn floor_context(actor: &AgentActor) -> FloorContext {
         config_dir: actor.permission_dirs.config.clone(),
         data_dir: actor.permission_dirs.data.clone(),
         home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        host: actor.host.gate.as_ref().and_then(|gate| gate.folders()),
+        ..FloorContext::default()
     }
 }
 
@@ -348,6 +317,16 @@ fn control(actor: &AgentActor, tool: &str) -> Control {
         Control::Bypass
     } else if actor.listed || approval == Some(Approval::Unasked) {
         Control::Listed
+    } else if let Some(guarded) = actor
+        .host
+        .gate
+        .as_ref()
+        .and_then(|gate| gate.guards(&actor.permission_session, tool))
+    {
+        Control::Guarded {
+            attended: guarded.attended,
+            harmless: guarded.own_tool || actor.only_reads(tool),
+        }
     } else {
         Control::Normal
     }
@@ -510,11 +489,6 @@ pub(super) async fn authorize_bound(
         review: actor.review,
         turn_start,
         turn_start_lost,
-        supplied: actor
-            .host
-            .gate
-            .as_ref()
-            .and_then(|gate| gate.request(&actor.permission_session)),
         evidence: OnceLock::new(),
         cancel: actor.cancel.clone(),
     };
@@ -580,10 +554,11 @@ pub(super) async fn authorize_bound(
         .take()
         .filter(|note| !note.is_empty())
     {
+        // A guarded question says what is at risk, which the flow's note would hide.
         match &mut decision.verdict {
             Verdict::Deny { message, .. } => *message = note,
-            Verdict::AskCaptain { reason, .. } => *reason = note,
-            Verdict::Run { .. } => {}
+            Verdict::AskCaptain { reason, .. } if decision.trace.needs.is_none() => *reason = note,
+            Verdict::AskCaptain { .. } | Verdict::Run { .. } => {}
         }
     }
     // A call that may already have been made is the Captain's to allow, whatever allows it: no
@@ -631,13 +606,18 @@ pub(super) async fn authorize_bound(
                     }
                     RefusedBy::Rule(named)
                 }
-                None => RefusedBy::Judgement(findings(&decision)),
+                None => match catastrophe(&decision) {
+                    Some(what) => RefusedBy::Catastrophe(what.to_owned()),
+                    None => RefusedBy::Judgement(findings(&decision)),
+                },
             };
             let message = actor
                 .host_refusal(call, &Refusal { asks: false, by })
                 .unwrap_or(message);
             settle_row(actor, call, &decision, previous, Outcome::Denied, None);
-            let by = if decision.trace.effect == Some(Effect::Deny) {
+            let by = if catastrophe(&decision).is_some() {
+                "floor"
+            } else if decision.trace.effect == Some(Effect::Deny) {
                 "rule"
             } else {
                 "flow"
@@ -1094,12 +1074,24 @@ fn findings(decision: &Decision) -> Vec<Finding> {
         .collect()
 }
 
+/// The catastrophe that refused the call, if one did.
+fn catastrophe(decision: &Decision) -> Option<&str> {
+    decision
+        .trace
+        .floor
+        .as_deref()?
+        .strip_prefix("catastrophe: ")
+}
+
 /// What would put this call to a human.
 fn asked_by(decision: &Decision) -> RefusedBy {
     let trace = &decision.trace;
     let floor = trace.floor.as_deref();
     if floor.is_some_and(|floor| floor.starts_with("credential")) {
         return RefusedBy::Credential;
+    }
+    if let Some(needs) = &trace.needs {
+        return RefusedBy::Needs(needs.clone());
     }
     match trace.flow_verdict {
         Some("ask_captain") => RefusedBy::Judgement(findings(decision)),

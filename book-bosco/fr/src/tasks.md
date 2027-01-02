@@ -52,7 +52,7 @@ Chaque tâche est un appel au modèle, peut-être facturé. Au départ : une t�
 
 Chaque passage est une tâche, avec sa réponse : « voir la tâche » l’ouvre.
 
-- **Une tâche programmée agit comme les autres tâches sans vous**, avec les droits du persona, `bash` et `fetch` compris ([sans vous](personas.md)). Aucune question : ce qui demanderait votre accord est refusé. Le titre et le but que vous validez sont votre demande : un but large (« réponds aux mails ») peut couvrir un envoi qu’un message piégé suggère.
+- **Une tâche programmée agit comme les autres tâches sans vous**, avec les droits du persona, `bash` et `fetch` compris ([sans vous](personas.md)). Aucune question : ce qui demanderait votre accord est refusé. Tout ce qui n’est pas [reconnu risqué](answering.md#ce-qui-vous-est-demandé) passe, adresses web et outils déclarés en lecture seule compris : un message piégé peut en suggérer.
 - « Arrêter les prochains » met fin à une tâche répétée. « Annuler » retire une tâche unique.
 - Une réponse gardée « Redemandée » figure dans la même liste.
 - Elle ne part que si Bosco tourne. Si elle a manqué plusieurs passages, elle ne part qu’une fois au retour de Bosco.

@@ -20,6 +20,8 @@ pub struct ShellCommand {
     pub words: Vec<String>,
     pub prefix: Vec<String>,
     pub redirections: Vec<Redirection>,
+    /// The words of the commands whose output is piped into this one.
+    pub piped_in: Vec<String>,
     pub opaque: bool,
 }
 
@@ -173,7 +175,7 @@ pub const ARITY: &[(&str, usize)] = &[
     ("yarn run", 3),
 ];
 
-fn assignment(word: &str) -> bool {
+pub(super) fn assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };
@@ -184,7 +186,7 @@ fn assignment(word: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-fn basename(word: &str) -> &str {
+pub(super) fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
@@ -195,7 +197,7 @@ fn wrapper(word: &str) -> bool {
     )
 }
 
-fn wrapper_option_value(program: &str, option: &str) -> bool {
+pub(super) fn wrapper_option_value(program: &str, option: &str) -> bool {
     match basename(program) {
         "sudo" => matches!(
             option,
@@ -240,6 +242,7 @@ fn wrapper_option_value(program: &str, option: &str) -> bool {
                 | "--max-chars"
         ),
         "exec" => option == "-a",
+        "timeout" => matches!(option, "-s" | "-k" | "--signal" | "--kill-after"),
         _ => false,
     }
 }
@@ -413,15 +416,7 @@ pub fn split(line: &str) -> Vec<ShellCommand> {
     if line.trim().is_empty() {
         return Vec::new();
     }
-    let (text, offsets) = lexical_text(line);
-    let mut parser = Parser {
-        text: &text,
-        source: line,
-        offsets: &offsets,
-        pos: 0,
-        backticks: 0,
-    };
-    match parser.list(None, 0) {
+    match parse(line, true) {
         Ok(commands) if !commands.is_empty() => commands,
         _ => vec![ShellCommand {
             raw: line.to_owned(),
@@ -430,12 +425,34 @@ pub fn split(line: &str) -> Vec<ShellCommand> {
             words: Vec::new(),
             prefix: Vec::new(),
             redirections: Vec::new(),
+            piped_in: Vec::new(),
             opaque: true,
         }],
     }
 }
 
+/// The words and redirections of each command, without identifying the program for rules: a
+/// line that runs another command (`bash -c`, `xargs`) is read here. `None` when the grammar
+/// cannot read the line.
+pub(super) fn words(line: &str) -> Option<Vec<ShellCommand>> {
+    parse(line, false).ok()
+}
+
+fn parse(line: &str, identify: bool) -> Result<Vec<ShellCommand>, ()> {
+    let (text, offsets) = lexical_text(line);
+    Parser {
+        text: &text,
+        source: line,
+        offsets: &offsets,
+        pos: 0,
+        backticks: 0,
+        identify,
+    }
+    .list(None, 0)
+}
+
 struct Parser<'a> {
+    identify: bool,
     text: &'a str,
     source: &'a str,
     offsets: &'a [usize],
@@ -449,10 +466,16 @@ struct Pending {
     plain: Vec<bool>,
     redirections: Vec<Redirection>,
     children: Vec<ShellCommand>,
+    piped_in: Vec<String>,
 }
 
 impl Pending {
-    fn finish(&mut self, raw: &str, commands: &mut Vec<ShellCommand>) -> Result<(), ()> {
+    fn finish(
+        &mut self,
+        raw: &str,
+        identify: bool,
+        commands: &mut Vec<ShellCommand>,
+    ) -> Result<(), ()> {
         // Compound control syntax needs a grammar rather than guessed commands.
         if self.words.first().is_some_and(|word| {
             matches!(
@@ -486,7 +509,11 @@ impl Pending {
                 .map(|(_, word)| word.clone())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let (prefix, rule_text) = command_identity(&self.words, &self.plain)?;
+            let (prefix, rule_text) = if identify {
+                command_identity(&self.words, &self.plain)?
+            } else {
+                (Vec::new(), None)
+            };
             self.plain.clear();
             commands.push(ShellCommand {
                 raw: raw.to_owned(),
@@ -495,6 +522,7 @@ impl Pending {
                 rule_text,
                 words: std::mem::take(&mut self.words),
                 redirections: std::mem::take(&mut self.redirections),
+                piped_in: std::mem::take(&mut self.piped_in),
                 opaque: false,
             });
         }
@@ -536,14 +564,14 @@ impl Parser<'_> {
                 if needs_command {
                     return Err(());
                 }
-                pending.finish(self.raw(start), &mut commands)?;
+                pending.finish(self.raw(start), self.identify, &mut commands)?;
                 self.advance()?;
                 return Ok(commands);
             }
             if c.is_whitespace() && c != '\n' {
                 self.advance()?;
             } else if c == '#' {
-                pending.finish(self.raw(start), &mut commands)?;
+                pending.finish(self.raw(start), self.identify, &mut commands)?;
                 while self.peek().is_some_and(|c| c != '\n') {
                     self.advance()?;
                 }
@@ -564,7 +592,16 @@ impl Parser<'_> {
                 if c != '\n' && !has_command {
                     return Err(());
                 }
-                pending.finish(self.raw(start), &mut commands)?;
+                let pipe = c == '|' && !self.rest()[1..].starts_with('|');
+                let piped_in = if pipe {
+                    [&pending.piped_in[..], &pending.words[..]].concat()
+                } else {
+                    Vec::new()
+                };
+                pending.finish(self.raw(start), self.identify, &mut commands)?;
+                if pipe {
+                    pending.piped_in = piped_in;
+                }
                 self.advance()?;
                 let mut binary = c == '|';
                 if (c == '|' && matches!(self.peek(), Some('|' | '&')))
@@ -585,7 +622,7 @@ impl Parser<'_> {
                 if self.rest().starts_with("((") {
                     return Err(());
                 }
-                pending.finish(self.raw(start), &mut commands)?;
+                pending.finish(self.raw(start), self.identify, &mut commands)?;
                 self.advance()?;
                 commands.extend(self.list(Some(if c == '(' { ')' } else { '}' }), depth + 1)?);
                 needs_command = false;
@@ -609,7 +646,7 @@ impl Parser<'_> {
         if stop.is_some() || needs_command {
             return Err(());
         }
-        pending.finish(self.raw(start), &mut commands)?;
+        pending.finish(self.raw(start), self.identify, &mut commands)?;
         Ok(commands)
     }
 

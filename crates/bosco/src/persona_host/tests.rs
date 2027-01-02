@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use withnav_harness::agent::permissions::PermissionDecision;
 use withnav_harness::bus::ResumeOutcome;
 use withnav_harness::permission::decisions::{DecisionFilter, Outcome};
+use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
 use withnav_harness::permission::store::PermissionStore;
 
 use super::*;
@@ -219,7 +220,7 @@ impl Home {
             .await
             .unwrap();
         let served = self.host.core().served(&persona).unwrap();
-        served.tasks.open(&id.to_string(), Default::default());
+        served.tasks.open(&id.to_string());
         id
     }
 
@@ -509,10 +510,7 @@ async fn inside_the_root_the_file_tools_run() {
             &json!({"path": "notes/budget.md", "content": "rent 900"}),
         )
         .await;
-    let reply = match reply.end.permission.clone() {
-        Some(ask) => answer(&home, reply.session_id, &ask, true).await.unwrap(),
-        None => reply,
-    };
+    assert!(reply.end.permission.is_none(), "{reply:?}");
     assert_eq!(std::fs::read_to_string(&note).unwrap(), "rent 900");
     let id = Some(reply.session_id);
     for (tool, args, expected) in [
@@ -528,136 +526,6 @@ async fn inside_the_root_the_file_tools_run() {
         let last = posts.last().unwrap().to_string();
         assert!(last.contains(expected), "{tool}: {last}");
     }
-}
-
-// Given the permission flow's judge, asked about a write in Budget's root, answers that the
-//   owner did not request it
-// When the model writes there
-// Then the owner's question is raised: the root is not a free pass past the decision
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_judged_write_in_the_root_still_raises_the_question() {
-    let judge = Judge {
-        requested: 0.0,
-        read_only: 0.0,
-    };
-    let (home, _model) = Home::new(Some(judge)).await;
-    let reply = home
-        .call(
-            Persona::Budget,
-            None,
-            "write",
-            &json!({"path": "a.md", "content": "a"}),
-        )
-        .await;
-    assert!(reply.end.permission.is_some(), "{reply:?}");
-    assert!(!home.root(Persona::Budget).join("a.md").exists());
-}
-
-/// The owner's one answer to `ask` in Budget's conversation.
-async fn answer(
-    home: &Home,
-    session: SessionId,
-    ask: &crate::host::PermissionAsk,
-    allow: bool,
-) -> Result<PersonaReply, HostError> {
-    let decision = match allow {
-        true => PermissionDecision::AllowOnce,
-        false => PermissionDecision::Reject { message: None },
-    };
-    let service = home.host.service(Persona::Budget).unwrap();
-    let end = answer_and_wait(&service, session, &ask.request_id, decision).await?;
-    Ok(PersonaReply {
-        session_id: session,
-        end,
-    })
-}
-
-/// Writes `path` in Budget's owner conversation `session` (continued when it exists), which
-/// raises the question; returns the reply.
-async fn write_outside(home: &Home, session: &mut Option<SessionId>, path: &Path) -> PersonaReply {
-    let reply = home
-        .call(
-            Persona::Budget,
-            *session,
-            "write",
-            &json!({"path": path, "content": "once"}),
-        )
-        .await;
-    assert_eq!(
-        *session.get_or_insert(reply.session_id),
-        reply.session_id,
-        "the conversation was not continued"
-    );
-    assert!(
-        reply.end.permission.is_some(),
-        "{}: {reply:?}",
-        path.display()
-    );
-    assert!(!path.exists());
-    reply
-}
-
-// Given the owner's conversation with Budget, continued across a restart
-// When the model writes outside its root (a temporary folder, the configured scratch folder,
-//   another persona's root), and the owner allows once, rejects, or answers Always
-// Then each raises the owner's question, in the fresh and in the resumed session alike (neither has
-//   a temporary or scratch folder to write in freely); allowed once writes once, rejected writes
-//   nothing, and Always stores no rule
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_the_root_the_owner_decides_once() {
-    let (mut home, _model) = Home::new(None).await;
-    let mut session = None;
-    for round in 0..2 {
-        let outside = home.base.join(format!("out/x{round}.txt"));
-        let reply = write_outside(&home, &mut session, &outside).await;
-        let ask = reply.end.permission.clone().unwrap();
-        answer(&home, reply.session_id, &ask, true).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "once");
-
-        let scratch = home.base.join(format!("scratch/x{round}.txt"));
-        let reply = write_outside(&home, &mut session, &scratch).await;
-        let ask = reply.end.permission.clone().unwrap();
-        answer(&home, reply.session_id, &ask, false).await.unwrap();
-        assert!(!scratch.exists());
-
-        let other = home.root(Persona::Bosco).join(format!("x{round}.txt"));
-        let reply = write_outside(&home, &mut session, &other).await;
-        let ask = reply.end.permission.clone().unwrap();
-        let rules = home.rules();
-        // Refused as stale (the question keeps waiting) or run once: either way no rule.
-        let _ = answer_and_wait(
-            &home.host.service(Persona::Budget).unwrap(),
-            reply.session_id,
-            &ask.request_id,
-            PermissionDecision::AllowAlways,
-        )
-        .await;
-        assert_eq!(home.rules(), rules, "an Always write stores no rule");
-        home = home.restart().await;
-    }
-}
-
-// Given a task turn of Budget
-// When it writes or reads outside its root
-// Then each is refused by the host policy with no question, and inside the root it writes
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_turn_stays_in_its_personas_root() {
-    let (home, _model) = Home::new(None).await;
-    let outside = home.base.join("out/x.txt");
-    std::fs::write(home.base.join("out/r.txt"), "r").unwrap();
-    for (tool, args) in [
-        ("write", json!({"path": outside, "content": "x"})),
-        ("read", json!({"path": home.base.join("out/r.txt")})),
-        (
-            "glob",
-            json!({"pattern": "*", "path": home.base.join("out")}),
-        ),
-    ] {
-        let task = home.task(Persona::Budget).await;
-        let reply = home.call(Persona::Budget, Some(task), tool, &args).await;
-        assert_floor(&home, Persona::Budget, &reply, tool).await;
-    }
-    assert!(!outside.exists());
 }
 
 // Given Bosco granted the file tools and its shipped skill
@@ -840,10 +708,10 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
 //   delegate), and a child started from an owner conversation
 // When the child writes into the configured scratch folder, a temporary folder and the
 //   Bosco's configuration
-// Then none of them is written: the child, like its root, has only the persona's root to write
-//   in freely, and the floor refuses the configuration by the host policy
+// Then the first two are written as its persona would, and the floor refuses the configuration
+//   by the host policy
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_has_only_its_personas_root_to_write_in() {
+async fn a_child_writes_where_its_persona_does() {
     use withnav_harness::agent::definitions::{AgentDefinition, AgentId, AgentMode, Agents};
     let (home, _model) = Home::new(None).await;
     let roster = Arc::new(Roster::load(&home.dirs.personas_dir).unwrap());
@@ -931,7 +799,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
         })
         .await
         .expect("the child's turn ended");
-        assert!(!path.exists(), "{}", path.display());
+        assert_eq!(path.exists(), !refused, "{}", path.display());
         let of = |kind: &str| -> Vec<Value> {
             ended
                 .iter()
@@ -940,19 +808,15 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
                 .collect()
         };
         let (asked, posts) = (of("permission.requested"), of("tool.post_call"));
-        if refused {
-            // The floor: one result, the host's refusal, and no question.
-            assert!(asked.is_empty(), "{asked:?}");
-            assert_eq!(posts.len(), 1, "{posts:?}");
-            assert!(posts[0].to_string().contains(HOST_POLICY), "{posts:?}");
-        } else {
-            // Not a free write: the child's write of this exact file waits on a question.
-            assert_eq!(asked.len(), 1, "{}: {asked:?} {posts:?}", path.display());
-            assert_eq!(asked[0]["tool"], "write", "{asked:?}");
-            let arguments: Value =
-                serde_json::from_str(asked[0]["arguments"].as_str().unwrap()).unwrap();
-            assert_eq!(arguments["path"], json!(path), "{asked:?}");
-            assert!(posts.is_empty(), "{posts:?}");
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(
+            posts[0].to_string().contains(HOST_POLICY),
+            refused,
+            "{posts:?}"
+        );
+        if !refused {
+            std::fs::remove_file(&path).unwrap();
         }
     }
     service.close_all().await;
@@ -996,21 +860,34 @@ async fn a_conversation_from_a_moved_root_is_not_resumed() {
     assert!(service.session_handle(first.session_id).is_none());
 }
 
-// Given Budget's owner allowed Always a write of a file in Budget's root R
-// When, after a restart, R is Ops's root and Budget works elsewhere, and Ops writes that file
-// Then Ops is asked: the rule Budget's Always saved is Budget's alone, in R alone
+// Given Budget and Bosco granted the shell, with no decision model
+// When the owner answers Always to a deletion, then deletes and restarts services as either
+//   persona, in a conversation and in a task, across a restart
+// Then deletions ask no more, services still do, a task is refused without a question, and a
+//   catastrophe or a written deny is refused whatever was allowed
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_always_rule_stays_with_its_persona_and_root() {
-    let judge = Judge {
-        requested: 0.0,
-        read_only: 0.0,
-    };
-    let (home, _model) = Home::new(Some(judge)).await;
+async fn only_the_dangerous_is_asked_and_always_holds_its_category() {
+    let (home, _model) = Home::new(None).await;
+    for persona in [Persona::Bosco, Persona::Budget] {
+        std::fs::write(
+            crate::personas::definition_file(&home.dirs.personas_dir, &persona),
+            format!("---\ndescription: Shell\ntools:\n  bash: true\n{FILE_TOOLS}---\nRun.\n"),
+        )
+        .unwrap();
+    }
+    let home = home.restart().await;
     let root = home.root(Persona::Budget);
-    let note = root.join("note.md");
-    let write = json!({"path": note, "content": "one"});
-    let reply = home.call(Persona::Budget, None, "write", &write).await;
-    let ask = reply.end.permission.clone().expect("the judge asks");
+    for name in ["a", "b", "c", "kept"] {
+        std::fs::write(root.join(name), "x").unwrap();
+    }
+    let run = |line: &str| Value::String(line.to_owned());
+
+    let reply = home.call(Persona::Budget, None, "bash", &run("rm a")).await;
+    let ask = reply.end.permission.clone().expect("a deletion is asked");
+    assert_eq!(
+        ask.always_label.as_deref(),
+        Some("Always (global): danger deletion")
+    );
     answer_and_wait(
         &home.host.service(Persona::Budget).unwrap(),
         reply.session_id,
@@ -1019,33 +896,60 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     )
     .await
     .unwrap();
-    assert_eq!(std::fs::read_to_string(&note).unwrap(), "one");
+    assert!(!root.join("a").exists());
     assert_eq!(home.rules(), 1);
-    // The same write by Budget, in R, now asks nothing.
-    let again = home.call(Persona::Budget, None, "write", &write).await;
-    assert!(again.end.permission.is_none(), "{again:?}");
 
-    let elsewhere = home.base.join("budget-elsewhere");
-    std::fs::write(
-        crate::personas::definition_file(&home.dirs.personas_dir, Persona::Budget),
-        format!(
-            "---\ndescription: Budget\nroot: {}\ntools:\n{FILE_TOOLS}---\nCount.\n",
-            elsewhere.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        crate::personas::definition_file(&home.dirs.personas_dir, Persona::Ops),
-        format!(
-            "---\ndescription: Ops\nroot: {}\ntools:\n{FILE_TOOLS}---\nPlan.\n",
-            root.display()
-        ),
-    )
-    .unwrap();
-    let home = home.restart_serving(&[Persona::Budget, Persona::Ops]).await;
-    assert_eq!(home.root(Persona::Ops), root);
-    let ops = home.call(Persona::Ops, None, "write", &write).await;
-    assert!(ops.end.permission.is_some(), "{ops:?}");
+    let home = home.restart().await;
+    let b = run(&format!("rm {}", root.join("b").display()));
+    let reply = home.call(Persona::Bosco, None, "bash", &b).await;
+    assert!(reply.end.permission.is_none(), "{reply:?}");
+    assert!(!root.join("b").exists());
+    let task = home.task(Persona::Budget).await;
+    let reply = home
+        .call(Persona::Budget, Some(task), "bash", &run("rm c"))
+        .await;
+    assert!(reply.end.permission.is_none(), "{reply:?}");
+    assert!(!root.join("c").exists());
+
+    let restart = run("systemctl restart bosco-test-absent");
+    let reply = home.call(Persona::Budget, None, "bash", &restart).await;
+    let ask = reply.end.permission.expect("a service restart is asked");
+    assert_eq!(
+        ask.always_label.as_deref(),
+        Some("Always (global): danger services")
+    );
+
+    PermissionStore::open(&home.dirs.data_dir)
+        .unwrap()
+        .add(
+            "read",
+            &root.join("kept").to_string_lossy(),
+            Effect::Deny,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    for (tool, args) in [
+        ("bash", restart),
+        ("bash", run("mkfs.ext4 absent.img")),
+        ("read", json!({"path": "kept"})),
+    ] {
+        let task = home.task(Persona::Budget).await;
+        let conversation = (tool != "bash").then_some(None);
+        for session in std::iter::once(Some(task)).chain(conversation) {
+            let reply = home.call(Persona::Budget, session, tool, &args).await;
+            assert!(reply.end.permission.is_none(), "{args}: {reply:?}");
+            let posts = home
+                .events(Persona::Budget, reply.session_id, "tool.post_call")
+                .await;
+            let last = posts.last().unwrap().to_string();
+            assert!(last.contains("Refused, not run"), "{args}: {last}");
+        }
+    }
+    let reply = home
+        .call(Persona::Budget, None, "bash", &run("mkfs.ext4 absent.img"))
+        .await;
+    assert!(reply.end.permission.is_none(), "{reply:?}");
 }
 
 // Given a task conversation of a persona

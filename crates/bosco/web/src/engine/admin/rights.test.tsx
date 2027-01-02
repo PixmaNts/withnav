@@ -124,6 +124,17 @@ describe("Droits", () => {
     expect(calls.find((call) => call.method === "POST")).toMatchObject({ path: "/api/v1/admin/rights/workflows/lire/withdraw", body: { kind: "tool", target: "native:read" } })
   })
 
+  it("names the kind of action an Always lets through, in French", async () => {
+    const DANGER = { ...RULE, id: 11, action: "danger", pattern: "git_history", affects: [] }
+    serve(() => ({ status: 200, body: { ...VIEW, rules: [DANGER] } }))
+    show()
+    await screen.findByText(/Actions à risque : historique git/)
+    expect(item("rule-11").textContent).not.toMatch(/danger|git_history/)
+    withdraw("rule-11")
+    expect(item("rule-11").textContent).toMatch(/vous la demandera.*« Décision ».*refusée/s)
+    expect(item("rule-11").textContent).not.toMatch(/danger|git_history/)
+  })
+
   it("removes a saved rule, naming the workflows it may stop", async () => {
     const calls = serve((call) => (call.method === "GET" ? { status: 200, body: VIEW } : { status: 204 }))
     show()

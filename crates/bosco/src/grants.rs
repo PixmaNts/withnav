@@ -6,9 +6,11 @@
 //! A grant never installs a tool nor answers a permission question: it only lets a call the
 //! harness would run anyway go on. A file tool (`read`, `grep`, `glob`, `write`, `edit`) is
 //! checked on the target the harness bound it to as well ([`Confinement`]): never a protected
-//! folder or a credential, inside the persona's root, or outside it only in the owner's own
-//! conversation, where the harness's decision (a rule, the permission flow, the owner's question)
-//! still applies.
+//! folder or a credential. Outside the persona's root every read goes on to the harness's
+//! decision, and so does a write in a persona's turn; a workflow's write stops there.
+//!
+//! A persona's turns are guarded ([`ToolGate::guards`]): the decision lets every call run but the
+//! dangerous ones ([`withnav_harness::permission::danger`]) and what a written rule stops.
 //!
 //! A task turn (a delegation, a task of the board, a scheduled one) is a conversation with nobody
 //! there, whoever started it: [`crate::task_turns`] holds it, and the gate asks it first.
@@ -21,11 +23,10 @@ use std::time::Duration;
 use bosco_core::confinement;
 use bosco_core::execution::{Cut, EffectClass, PAUSE_BEFORE_AGAIN};
 use withnav_harness::agent::host::{
-    Finding, GatePoint, GateQuery, GateVerdict, Refusal, RefusedBy, SuppliedRequest, ToolCeiling,
-    ToolGate,
+    Finding, GatePoint, GateQuery, GateVerdict, Guarded, Refusal, RefusedBy, ToolCeiling, ToolGate,
 };
 use withnav_harness::bus::event::EventEnvelope;
-use withnav_harness::permission::floor::{self, FloorContext};
+use withnav_harness::permission::floor::{self, FloorContext, HostFolders};
 use withnav_harness::tools::{ToolResult, path_key};
 
 use withnav_harness::tools::secret::REQUEST_SECRET_TOOL;
@@ -73,8 +74,91 @@ fn accepted(by: &RefusedBy) -> &'static str {
     match by {
         RefusedBy::Rule(_) => "what the rule does not forbid",
         RefusedBy::NoJudge | RefusedBy::UnreadableRules => "your file tools inside your folder",
+        RefusedBy::Needs(_) => "what is not dangerous",
         _ => "reading or listing, or a change that deletes and overwrites nothing",
     }
+}
+
+/// A kind of dangerous action in the owner's words, by the name the harness and a saved
+/// « Toujours » give it (`dangerFr` in the page's `chat-words.ts`).
+pub(crate) fn danger_words(name: &str) -> String {
+    let words = match name {
+        "deletion" => "suppression",
+        "disks" => "disques et volumes",
+        "services" => "services et processus (arrêt et redémarrage de la machine compris)",
+        "containers" => "conteneurs",
+        "git_history" => "historique git",
+        "system" => "système et paquets",
+        "permissions" => "droits des fichiers",
+        "data_out" => "envoi de données",
+        "sensitive_files" => "fichiers sensibles",
+        "database" => "base de données",
+        tool if tool.starts_with("mcp__") => {
+            let tool = bosco_core::display::tool_name(tool);
+            return format!("l’outil {tool}, qui peut modifier quelque chose");
+        }
+        other => other,
+    };
+    words.to_owned()
+}
+
+/// The harness's reason as the owner reads it (`permissionReasonFr` in the page's
+/// `chat-words.ts`); one it has no words for stays as it is.
+pub(crate) fn reason_words(reason: &str) -> String {
+    // The decision model's scores are for the trace, not for the owner.
+    let reason = reason
+        .split_once(" (scores: ")
+        .map_or(reason, |(reason, _)| reason);
+    if let Some(names) = reason.strip_prefix("this call is dangerous: ") {
+        let names: Vec<String> = names.split(", ").map(danger_words).collect();
+        return format!("Action à risque : {}.", names.join(", "));
+    }
+    match reason {
+        "no permission rule covers this call" => {
+            return "Aucune règle ne dit si cet appel est permis : à vous de décider.".to_owned();
+        }
+        "a permission rule asks for this call" => {
+            return "Une de vos règles demande votre accord pour cet appel.".to_owned();
+        }
+        "this call needs your approval" => {
+            return "Cet appel demande votre accord à chaque fois.".to_owned();
+        }
+        _ => {}
+    }
+    if let Some((target, _)) = reason.split_once(" is a credential; ") {
+        return format!("{target} est un fichier secret : votre accord est demandé à chaque fois.");
+    }
+    if let Some((target, _)) = reason.split_once(" cannot be resolved, so ") {
+        return format!(
+            "{target} ne peut pas être vérifié : on ne sait pas quel fichier il désigne."
+        );
+    }
+    if let Some((target, _)) = reason.split_once(" is WithNav's own ") {
+        return format!(
+            "{target} fait partie de la configuration ou de la base de Bosco : votre accord est demandé."
+        );
+    }
+    if reason.starts_with("the file was changed after this was asked") {
+        return "Le fichier a été modifié depuis la demande : autoriser maintenant remplacera son \
+                contenu."
+            .to_owned();
+    }
+    let again = reason
+        .strip_suffix(" times in a row with the same arguments")
+        .and_then(|rest| rest.split_once(" was called "));
+    match again {
+        Some((tool, times)) => format!(
+            "« {tool} » est appelé pour la {times}e fois de suite avec les mêmes paramètres : la \
+             réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » \
+             l’arrête, avec ceux prévus juste après lui."
+        ),
+        None => reason.to_owned(),
+    }
+}
+
+/// What a call was about, for the owner to recognise it: its command, address or file.
+fn named(args: &serde_json::Value) -> Option<&str> {
+    command_of(args).or_else(|| args.get("path")?.as_str())
 }
 
 /// What the model reads for a refusal, and the reason the owner reads.
@@ -84,6 +168,19 @@ fn words(by: &RefusedBy) -> (String, String) {
             "the owner's written rule",
             format!("the rule `{rule}` forbids it"),
             format!("votre règle « {rule} » l'interdit"),
+        ),
+        RefusedBy::Catastrophe(what) => (
+            "the fixed floor",
+            format!("it is {what}, which is never run"),
+            "il détruirait le système ou un disque".to_owned(),
+        ),
+        RefusedBy::Needs(why) => (
+            "the permission rules",
+            format!("{why}, and nobody is here to allow it"),
+            format!(
+                "il lui fallait votre accord. {}",
+                reason_words(why).trim_end_matches('.')
+            ),
         ),
         RefusedBy::Credential => (
             "the fixed floor",
@@ -182,14 +279,24 @@ impl Confinement {
         })
     }
 
+    /// What a shell line of this persona is asked before changing: the folders no file tool
+    /// touches, its own excepted.
+    fn folders(&self) -> HostFolders {
+        HostFolders {
+            protected: self.protected.clone(),
+            own: self.canonical_root.clone(),
+        }
+    }
+
     /// The root the persona works in, resolved.
     pub fn canonical_root(&self) -> &Path {
         &self.canonical_root
     }
 
-    /// Why the file call in `query` may not go on, if it may not; `attended` says whether the
-    /// owner is there to be asked about a file outside the root.
-    fn refusal(&self, query: &GateQuery<'_>, attended: bool) -> Option<String> {
+    /// Why the file call in `query` may not go on, if it may not. A file outside the root is
+    /// read by anyone; `writes_outside` says whether it may be changed too: by a persona's
+    /// turn, not by a workflow's.
+    fn refusal(&self, query: &GateQuery<'_>, writes_outside: bool) -> Option<String> {
         let writes = matches!(query.tool, "write" | "edit");
         let search = matches!(query.tool, "grep" | "glob");
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -277,17 +384,7 @@ impl Confinement {
         {
             return Some("skill and agent instruction folders are never written".into());
         }
-        let confined = confinement::within(&path_key(target), &self.root_key);
-        // A write's lasting rule is saved only for a file in the root: the harness then proposes
-        // the exact tool and file, scoped to the root, and no rule for the folder around it.
-        if writes && query.point == GatePoint::SaveRule && !confined {
-            return Some(
-                "a write outside the persona's root can be allowed once only, never as a lasting \
-                 rule"
-                    .into(),
-            );
-        }
-        if confined || attended {
+        if !writes || writes_outside || confinement::within(&path_key(target), &self.root_key) {
             return None;
         }
         Some(format!(
@@ -309,6 +406,10 @@ fn pause_before_again(only_reads: bool, sent: u32) -> Option<Duration> {
 pub(crate) struct WorkflowGate(pub Arc<Confinement>);
 
 impl ToolGate for WorkflowGate {
+    fn folders(&self) -> Option<HostFolders> {
+        Some(self.0.folders())
+    }
+
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
         if query.point != GatePoint::Offer
             && FILE_TOOLS.contains(&query.tool)
@@ -389,6 +490,19 @@ impl GrantGate {
 }
 
 impl ToolGate for GrantGate {
+    // Every turn of a persona runs what is not dangerous; a workflow's step has its own gate.
+    fn guards(&self, session: &str, tool: &str) -> Option<Guarded> {
+        self.persona.as_ref()?;
+        Some(Guarded {
+            attended: self.task(session).is_none(),
+            own_tool: crate::workflow_tools::is_workflow_tool(tool),
+        })
+    }
+
+    fn folders(&self) -> Option<HostFolders> {
+        Some(self.persona.as_ref()?.served.as_ref()?.files.folders())
+    }
+
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
         let Some(policy) = &self.persona else {
             return GateVerdict::Refuse("this profile has no tool".into());
@@ -429,7 +543,7 @@ impl ToolGate for GrantGate {
             && query.call_id.is_some()
         {
             let why = "les droits ou le dossier du persona l'interdisent";
-            task.refused(query.tool, None, why.to_owned());
+            task.refused(query.tool, named(query.args), why.to_owned(), false);
         }
         verdict
     }
@@ -442,9 +556,11 @@ impl ToolGate for GrantGate {
         refusal: &Refusal,
     ) -> Option<String> {
         let (said, owner) = words(&refusal.by);
+        // Offered for him to run by hand only where he could have allowed it.
+        let offered = refusal.asks && command_of(args).is_some();
         let had = self
             .task(session)
-            .and_then(|task| task.refused(tool, command_of(args), owner));
+            .and_then(|task| task.refused(tool, named(args), owner, offered));
         let Some(had) = had else {
             // The owner's conversation: his question for a question, the reason for a denial.
             return (!refusal.asks)
@@ -474,10 +590,6 @@ impl ToolGate for GrantGate {
     fn summary(&self, tool: &str) -> Option<String> {
         let does = crate::persona_update::act_words(tool)?;
         Some(format!("Cet appel va {does}."))
-    }
-
-    fn request(&self, session: &str) -> Option<SuppliedRequest> {
-        self.task(session)?.request()
     }
 
     fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
@@ -609,32 +721,18 @@ impl PersonaPolicy {
         {
             return GateVerdict::Refuse(why);
         }
-        if query.point == GatePoint::SaveRule && once_only(query.tool) {
-            return GateVerdict::Refuse("it can be allowed once only, never as a rule".into());
-        }
         if !FILE_TOOLS.contains(&query.tool) {
             return GateVerdict::Run;
         }
         let refusal = match served {
             None => Some(format!("{} has no working folder", persona.id())),
-            Some(served) => served.files.refusal(query, task.is_none()),
+            Some(served) => served.files.refusal(query, true),
         };
         match refusal {
             None => GateVerdict::Run,
             Some(reason) => GateVerdict::Refuse(reason),
         }
     }
-}
-
-/// Whether the question of `tool` allows one call only, on every client: Always stores an allow rule,
-/// which skips the permission flow for every later call, so one question would become standing
-/// consent. A file write is judged on its target instead ([`Confinement`]): in the persona's root
-/// the rule names that exact file.
-fn once_only(tool: &str) -> bool {
-    crate::engine_tools::WRITES.contains(&tool)
-        || OUTSIDE_TOOLS.contains(&tool)
-        || crate::note_runs::TOOLS.contains(&tool)
-        || crate::apps::OWNER_ASKED.contains(&tool)
 }
 
 /// The refusal of `query` that follows from where the conversation runs and what the tool
@@ -691,7 +789,6 @@ fn session_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_turns::Opening;
     use bosco_engine::{DelegationEnd, Engine};
     use serde_json::json;
     use std::sync::Mutex;
@@ -749,9 +846,43 @@ mod tests {
         let said = gate.refused("chat", "bash", &json!({}), &denied).unwrap();
         assert!(said.contains("written rule") && said.contains("bash rm *"));
         assert_eq!(gate.refused("chat", "bash", &json!({}), &asked), None);
-        tasks.open("task", Opening::default());
+        tasks.open("task");
         let said = gate.refused("task", "bash", &json!({}), &asked).unwrap();
         assert!(said.contains("beyond what the goal asks"), "{said}");
+    }
+
+    // Given a task turn refused a write, a catastrophe and a dangerous command it could be allowed
+    // When the task ends blocked
+    // Then the file is named, and only what the owner could allow is offered to be run by him
+    #[test]
+    fn a_task_names_the_file_and_never_offers_what_is_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (files, tasks) = served(Confinement::new(dir.path(), &[]).unwrap());
+        let gate = GrantGate::persona(Persona::Budget, Arc::new(Files), Some(files));
+        let turn = tasks.open("task");
+        let needs = Refusal {
+            asks: true,
+            by: RefusedBy::Needs("this call is dangerous: deletion".into()),
+        };
+        let never = Refusal {
+            asks: false,
+            by: RefusedBy::Catastrophe("a recursive deletion of /".into()),
+        };
+        gate.refused("task", "write", &json!({"path": "/etc/essai.conf"}), &needs);
+        gate.refused("task", "bash", &json!({"command": "rm -rf /"}), &never);
+        gate.refused("task", "bash", &json!({"command": "rm old"}), &needs);
+        let end = DelegationEnd::Done {
+            answer: "BLOQUÉ : à vous".into(),
+            evidence: vec![],
+        };
+        let DelegationEnd::Blocked { reason, .. } = turn.settle("Budget", end, &str::to_owned)
+        else {
+            panic!("the task is not blocked");
+        };
+        assert!(reason.contains("write : /etc/essai.conf"), "{reason}");
+        let (_, offered) = reason.split_once("lancez-les vous-même : ").unwrap();
+        assert!(offered.starts_with("rm old"), "{offered}");
+        assert!(!offered.contains("rm -rf /") && !offered.contains("/etc/essai.conf"));
     }
 
     /// A working task turn that ran `command`, without or with a result.
@@ -759,7 +890,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (files, tasks) = served(Confinement::new(dir.path(), &[]).unwrap());
         let gate = GrantGate::persona(Persona::Bosco, Arc::new(Outside), Some(files));
-        let task = tasks.open("task", Opening::default());
+        let task = tasks.open("task");
         let verdict = gate.check(&GateQuery {
             session: "task",
             agent: None,
@@ -974,11 +1105,9 @@ mod tests {
         );
         let (files, tasks) = served(Confinement::new(&place.root, &[]).unwrap());
         let gate = GrantGate::persona(Persona::Budget, Arc::new(Reads), Some(files));
-        tasks.open("delegated", Opening::default()).journal(
-            engine.clone(),
-            task.clone(),
-            generation,
-        );
+        tasks
+            .open("delegated")
+            .journal(engine.clone(), task.clone(), generation);
         let sample = place.root.join("sample.txt");
         std::fs::write(&sample, "sample").unwrap();
         let args = serde_json::json!({"path": sample});
@@ -1170,16 +1299,17 @@ mod tests {
     }
 
     // Given a target outside the root and outside every protected folder
-    // When the owner's conversation and a task turn call file tools on it
-    // Then the owner's goes on to the harness's decision and the task's is refused
+    // When the owner's conversation, a task turn and a workflow's step call file tools on it
+    // Then every read goes on to the harness's decision, and so does a persona's write; a
+    //   step's write is refused
     #[test]
-    fn outside_the_root_needs_the_owner() {
+    fn outside_the_root_a_workflow_step_reads_and_never_writes() {
         let p = place();
         let outside = p.base.join("out/x.txt");
-        for (task, runs) in [(false, true), (true, false)] {
+        for task in [false, true] {
             let (files, tasks) = confined(&p);
             if task {
-                tasks.open("s", Opening::default());
+                tasks.open("s");
             }
             let gate = GrantGate::persona(Persona::Budget, Arc::new(Files), Some(files));
             for tool in ["write", "read"] {
@@ -1191,7 +1321,19 @@ mod tests {
                     json!({"path": outside}),
                     None,
                 );
-                assert_eq!(verdict == GateVerdict::Run, runs, "{task} {tool}");
+                assert_eq!(verdict, GateVerdict::Run, "{task} {tool}");
+                let step = WorkflowGate(confined(&p).0.files);
+                let step = step.check(&GateQuery {
+                    session: "s",
+                    agent: None,
+                    point: GatePoint::Dispatch,
+                    call_id: None,
+                    tool,
+                    only_reads: tool == "read",
+                    args: &json!({"path": outside}),
+                    target: Some(&outside),
+                });
+                assert_eq!(refused(&step), tool == "write", "{tool}");
             }
             let inside = file_check(
                 &gate,
@@ -1202,27 +1344,6 @@ mod tests {
                 None,
             );
             assert_eq!(inside, GateVerdict::Run, "{task}");
-        }
-    }
-
-    // Given the owner's conversation
-    // When an Always answer would save a rule for a write or a read, outside and inside the root
-    // Then only a write outside the root is refused: inside it, and for any read, the rule may
-    //   be saved
-    #[test]
-    fn a_write_outside_the_root_is_never_allowed_as_a_rule() {
-        let p = place();
-        let gate = gate(&p);
-        let outside = json!({"path": p.base.join("out/x.txt")});
-        let inside = json!({"path": p.root.join("x.txt")});
-        let save = |tool, args: &serde_json::Value| {
-            file_check(&gate, &p, GatePoint::SaveRule, tool, args.clone(), None)
-        };
-        assert!(refused(&save("write", &outside)));
-        assert!(refused(&save("edit", &outside)));
-        assert_eq!(save("read", &outside), GateVerdict::Run);
-        for tool in ["write", "edit", "read"] {
-            assert_eq!(save(tool, &inside), GateVerdict::Run, "{tool}");
         }
     }
 
@@ -1239,15 +1360,14 @@ mod tests {
     // Given a persona granted bash and fetch
     // When each tool is checked at dispatch and when a rule would be saved, in the owner's
     //   conversation, in a running task turn and in that conversation once the turn is over
-    // Then the gate lets them through in the first two, where nav's flow then decides, and never
-    //   as a rule
+    // Then the gate lets them through in the first two, where the decision then judges each call
     #[test]
     fn the_shell_and_fetch_run_with_the_owner_or_in_a_running_task_turn() {
         let p = place();
         for (session, runs) in [("owner", true), ("task", true), ("over", false)] {
             let (files, tasks) = confined(&p);
             if session != "owner" {
-                let task = tasks.open(session, Opening::default());
+                let task = tasks.open(session);
                 if session == "over" {
                     let end = DelegationEnd::Done {
                         answer: "fait".into(),
@@ -1275,8 +1395,6 @@ mod tests {
                     runs,
                     "{session} {tool}"
                 );
-                // Allowed once only, wherever it runs: no question of it saves a rule.
-                assert!(refused(&check(GatePoint::SaveRule)), "{session} {tool}");
             }
         }
         let none = GrantGate::persona(Persona::Budget, Arc::new(Outside), None);
@@ -1392,7 +1510,7 @@ mod tests {
             })
         };
         assert_eq!(check("owner", "task_create"), GateVerdict::Run);
-        tasks.open("s", Opening::default());
+        tasks.open("s");
         // Before the writes: four refusals close a task turn.
         assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
         for tool in ["task_create", "workflow_propose", "workflow_test"] {
@@ -1419,7 +1537,7 @@ mod tests {
             Arc::new(crate::personas::Roster::builtin()),
             Some(files),
         );
-        tasks.open("delegated", Opening::default());
+        tasks.open("delegated");
         let check = |point: GatePoint, tool: &str| {
             gate.check(&GateQuery {
                 session: "delegated",
@@ -1458,7 +1576,7 @@ mod tests {
             Arc::new(crate::personas::Roster::builtin()),
             Some(files),
         );
-        tasks.open("delegated", Opening::default());
+        tasks.open("delegated");
         for tool in crate::settings_tools::TOOLS
             .into_iter()
             .chain(crate::connections::TOOLS)

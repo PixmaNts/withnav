@@ -2,6 +2,7 @@ import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
 import { act, ask, disconnected, lostAtGateway, MAYBE_DONE } from "./api"
 import { questionsChanged } from "../apps/client"
+import { dangerFr, permissionReasonFr } from "./chat-words"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
 // (crates/bosco/src/web/conversations.rs, under /api/v1/personas/{persona}/), read and changed with the paired cookie
@@ -150,6 +151,8 @@ export const toolName = (name: string) => name.replace(/^mcp__(.+?)__(.+)$/, "$2
 /** Always in French: a rule over the whole tool says no more; a narrower one keeps what it would store. */
 function alwaysFr(label: string, tool: string): string {
   const rules = label.replace(/^Always( \([^)]*\))?: /, "")
+  if (rules.startsWith("danger ")) return `Toujours autoriser : ${rules.split("; ").map((rule) => dangerFr(rule.slice("danger ".length))).join(", ")}`
+  if (rules === `${tool} *` && label.startsWith("Always (global): mcp__")) return "Toujours autoriser cet outil, partout"
   return rules === `${tool} *` ? "Toujours autoriser" : `Toujours autoriser : ${toolName(rules)}`
 }
 
@@ -163,7 +166,7 @@ const NOT_SAVED = "Ce tour n’a pas pu être enregistré : après un redémarra
 function asShown(line: string): string {
   if (!line.startsWith("data:")) return line
   try {
-    const event = JSON.parse(line.slice(5)) as { kind?: string; payload?: { name?: string; tool?: string; always_label?: string; error?: string } } | null
+    const event = JSON.parse(line.slice(5)) as { kind?: string; payload?: { name?: string; tool?: string; always_label?: string; reason?: string; error?: string } } | null
     const payload = event?.payload
     if (!event || !payload) return line
     if (event.kind === "command.result" && payload.name === "mcp_tools") payload.name = "tools_changed"
@@ -172,6 +175,11 @@ function asShown(line: string): string {
       const tool = payload.tool
       const label = payload.always_label
       if (label) payload.always_label = alwaysFr(label, tool)
+      // Said only where the button is: what it lets through reaches far beyond this call.
+      const reach = label?.startsWith("Always (global): danger ") ? "toute action de ce genre, pour tous les personas, tâches comprises"
+        : label?.startsWith("Always (global): mcp__") ? "tous les appels de cet outil, par tous les personas, dans les conversations, les tâches et les workflows"
+          : null
+      if (reach && payload.reason) payload.reason = `${permissionReasonFr(payload.reason)} « Toujours » autorisera sans redemander ${reach}.`
       payload.tool = toolName(tool)
       if (payload.tool === tool && payload.always_label === label) return line
     } else return line
@@ -263,8 +271,6 @@ export type DefinitionView = {
   auto_tasks_per_hour?: number | null
   /** The host's own note for the switch; the page shows its French wording instead. */
   auto_tasks_note?: string
-  /** Whether a « Décision » model is set to judge a command run without the owner. */
-  decision_model?: boolean
   /** Whether only the persona's model may read what it reads; absent from an older host. */
   only_model?: boolean
   /** The outside agents granted, and every declared one (Bosco's only); absent from an older host. */
